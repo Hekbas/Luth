@@ -10,7 +10,6 @@
 namespace Luth
 {
     void DrawListBuilder::Build(const RenderSnapshot& snapshot,
-                                const std::unordered_map<UUID, u32, UUIDHash>& materialSlotMap,
                                 const std::unordered_map<entt::entity, u32>& entityToSSBOIndex,
                                 DrawList& out)
     {
@@ -60,15 +59,14 @@ namespace Luth
                 auto material = AssetManager::GetAsset<Material>(meshSnap.materialUUID);
                 if (material)
                 {
-                    auto slotIt = materialSlotMap.find(material->Handle);
-                    if (slotIt != materialSlotMap.end())
-                        dc.materialSlot = slotIt->second;
+                    dc.materialSlot = meshSnap.materialSlot;
                     mode     = material->GetRenderMode();
                     cullMode = material->GetCullMode();
                     // Variant 0 = stock decode in RT + transparent (unregistered or beyond the variant cap);
                     // leave the raster override unset too so every tier agrees on stock. invariant: raster==RT.
-                    if (material->GetGraphVariant() != 0)
-                        dc.fragShaderUUID = material->GetGraphShaderUUID();
+                    // Read from the snapshot, the same game stage that uploaded the material's params + flags.
+                    if (meshSnap.graphShaderUUID.IsValid())
+                        dc.fragShaderUUID = meshSnap.graphShaderUUID;
                 }
             }
             dc.cullMode = cullMode;

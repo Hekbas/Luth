@@ -49,8 +49,7 @@ namespace Luth
         //   - On hash match:    do NOT delete prev; the same handles are reused (Set 0 b6 + GI geom table).
         //   - The instance buffer used as build input is allocated here + PushDeletion-d immediately
         //     (retires N+2 frames out).
-        // `materialSlotMap` resolves each instance's materialUUID -> Material-SSBO slot for the
-        // geometry table (built in the same packed-instance loop). Defaults to slot 0 (white) on miss.
+        // Each instance's Material-SSBO slot comes pre-resolved in MeshDrawSnapshot::materialSlot (0 = white).
         // `blasReadyGen` is folded into the reuse guard so a BLAS that first-builds late (identical instance
         // hash) still forces one rebuild that gathers it, instead of staying skipped until the mesh moves.
         // markEmitters (emissive-area-lights on AND ReSTIR DI on): sets vertexStride bit 31 on the geometry
@@ -60,7 +59,6 @@ namespace Luth
                                          std::span<const MeshDrawSnapshot> instances,
                                          u32 frameAbs,
                                          const TlasBuildResult& prev,
-                                         const std::unordered_map<UUID, u32, UUIDHash>& materialSlotMap,
                                          u64 blasReadyGen,
                                          bool markEmitters);
 

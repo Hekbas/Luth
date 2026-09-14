@@ -27,6 +27,7 @@ namespace Luth
         out.Clear();
 
         auto& registry = scene.Registry();
+        auto* renderingSystem = SystemRegistry::GetSystem<RenderingSystem>();
 
         // ---- Mesh draws ----
         // One row per (WorldTransform + MeshRenderer) entity with a valid model + mesh index. boneOffset is
@@ -54,6 +55,14 @@ namespace Luth
                 dst->worldMatrix  = wt.Matrix;
                 dst->modelUUID    = mr.ModelUUID;
                 dst->materialUUID = mr.MaterialUUID;
+                // Registered here, on the game stage that owns the slot map, so the row carries its slot.
+                if (renderingSystem && mr.MaterialUUID.IsValid())
+                    if (auto material = AssetManager::GetAsset<Material>(mr.MaterialUUID))
+                    {
+                        dst->materialSlot = renderingSystem->GetPipeline().EnsureMaterialRegistered(material);
+                        if (material->GetGraphVariant() != 0)
+                            dst->graphShaderUUID = material->GetGraphShaderUUID();
+                    }
                 dst->meshIndex    = mr.MeshIndex;
                 dst->isSkinned    = meshesData[mr.MeshIndex].IsSkinned;
                 dst->isDeformable = meshesData[mr.MeshIndex].IsDeformable;

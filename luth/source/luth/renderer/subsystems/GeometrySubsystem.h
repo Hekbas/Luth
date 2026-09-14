@@ -77,7 +77,6 @@ namespace Luth
         const Memory::GPUSubRegion& GetIndirectRegion()     const { return m_IndirectRegion; }
         u32                         GetGPUObjectCount()     const { return m_GPUObjectCount; }
 
-        const std::unordered_map<UUID, u32, UUIDHash>& GetMaterialSlotMap() const { return m_MaterialSlotMap; }
         const std::unordered_map<entt::entity, u32>&   GetEntityToSSBOIndex() const { return m_EntityToSSBOIndex; }
         const std::vector<entt::entity>&               GetEntityLookup() const { return m_EntityLookup; }
 
@@ -114,7 +113,8 @@ namespace Luth
         Memory::GPUSubRegion m_IndirectRegion{};
         u32                  m_GPUObjectCount = 0;
 
-        // Material registry + entity->SSBO index (rebuilt each render stage).
+        // Material registry: game stage only (EnsureMaterialRegistered); the render stage reads the slot
+        // from MeshDrawSnapshot. Entity->SSBO index is rebuilt each render stage.
         std::unordered_map<UUID, u32, UUIDHash>   m_MaterialSlotMap;
         std::unordered_map<entt::entity, u32>     m_EntityToSSBOIndex;
         std::vector<entt::entity>                 m_EntityLookup;
@@ -164,8 +164,8 @@ namespace Luth
         // lazily from ShaderLibrary in ResolveFragSpv; the stock pbr fragment is never stored here.
         std::unordered_map<UUID, std::vector<u32>, UUIDHash> m_GraphFragSpv;
 
-        // Materials whose graph has been lowered + compiled this run (once-guard for the lazy codegen
-        // trigger in EnsureMaterialRegistered). An editor edit clears a material's entry to re-emit.
+        // Materials whose graph compile has been requested this run (once-guard for the lazy codegen trigger
+        // in EnsureMaterialRegistered). Game stage only; the compile itself runs on the main-thread pump.
         std::unordered_set<UUID, UUIDHash> m_GraphCompiled;
     };
 }

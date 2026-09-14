@@ -508,7 +508,7 @@ namespace Luth
                 const bool markEmitters = rs->GetEmissiveLightSettings().enabled && rs->GetRestirSettings().enabled;
                 TlasBuildResult fresh = TlasBuilder::BuildTlas(
                     cmd, snapshot.meshes, static_cast<u32>(frameAbs), m_LastResult,
-                    m_Pipeline->GetMaterialSlotMap(), m_BlasReadyGeneration, markEmitters);
+                    m_BlasReadyGeneration, markEmitters);
                 if (!fresh.reused && m_LastResult.tlas != VK_NULL_HANDLE)
                 {
                     auto old       = m_LastResult.tlas;

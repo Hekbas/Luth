@@ -447,7 +447,6 @@ namespace Luth
         void BlitArchivedSlimToPreview(u32 archiveIdx, u32 mode, float scale);
 
         // Maps consumed by DrawListBuilder (populated by BuildGPUObjectBuffer).
-        const std::unordered_map<UUID, u32, UUIDHash>& GetMaterialSlotMap() const { return m_Geometry.GetMaterialSlotMap(); }
         const std::unordered_map<entt::entity, u32>& GetEntityToSSBOIndex() const { return m_Geometry.GetEntityToSSBOIndex(); }
 
         // Entity lookup table for mouse picking (index 0 = null sentinel; valid entities start at 1).

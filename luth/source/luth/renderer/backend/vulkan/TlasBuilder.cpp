@@ -248,7 +248,6 @@ namespace Luth
                                            std::span<const MeshDrawSnapshot> instances,
                                            u32 frameAbs,
                                            const TlasBuildResult& prev,
-                                           const std::unordered_map<UUID, u32, UUIDHash>& materialSlotMap,
                                            u64 blasReadyGen,
                                            bool markEmitters)
     {
@@ -298,8 +297,7 @@ namespace Luth
             bool isEmitter   = false;
             if (inst.materialUUID.IsValid())
             {
-                auto it = materialSlotMap.find(inst.materialUUID);
-                if (it != materialSlotMap.end()) matSlot = it->second;
+                matSlot = inst.materialSlot;
                 if (auto mat = AssetManager::GetAsset<Material>(inst.materialUUID))
                 {
                     const Material::RenderMode mode = mat->GetRenderMode();

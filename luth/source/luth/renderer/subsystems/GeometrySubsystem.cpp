@@ -21,6 +21,7 @@
 #include "luth/core/FrameData.h"
 #include "luth/core/RenderSnapshot.h"
 #include "luth/jobs/JobSystem.h"
+#include "luth/jobs/MainThreadPump.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
 #include "luth/resources/AssetManager.h"
 
@@ -534,11 +535,12 @@ namespace Luth
     u32 GeometrySubsystem::EnsureMaterialRegistered(std::shared_ptr<Material> material)
     {
         LH_PROFILE_FUNCTION();
-        // Lazily lower a graph material to its generated fragment shader on first encounter. This runs in
-        // the game-stage snapshot capture (off the render-recording path); the once-guard makes the Slang
-        // compile a one-time cost. An editor edit clears the guard entry to force a re-emit.
+        // Lazily lower a graph material to its generated fragment shader on first encounter. The compile
+        // mutates the material (params, shader UUID, variant) that the concurrent render stage reads, and a
+        // Slang compile cannot yield, so it runs on the main-thread pump between frames, when no stage is
+        // live. Until it lands the material renders stock in every tier, which keeps raster == RT.
         if (material->HasGraph() && m_GraphCompiled.insert(material->Handle).second)
-            MaterialGraphCodegen::GenerateAndCompile(*material);
+            MainThreadPump::Post([material]() { MaterialGraphCodegen::GenerateAndCompile(*material); });
 
         auto it = m_MaterialSlotMap.find(material->Handle);
         if (it != m_MaterialSlotMap.end()) return it->second;
@@ -615,12 +617,7 @@ namespace Luth
             const auto& aabb   = meshesData[meshSnap.meshIndex].BindPoseAABB;
             obj.boundingSphere = Vec4(aabb.Center(), Math::Length(aabb.Extents()));
 
-            u32 matSlot = 0;
-            if (meshSnap.materialUUID.IsValid()) {
-                auto it = m_MaterialSlotMap.find(meshSnap.materialUUID);
-                if (it != m_MaterialSlotMap.end()) matSlot = it->second;
-            }
-            obj.materialIndex = matSlot;
+            obj.materialIndex = meshSnap.materialSlot;
             obj.shadeMode     = static_cast<u32>(m_Pipeline->GetSystem().GetShadeMode());
             obj.entityID      = (u32)m_EntityLookup.size();
             obj.boneOffset    = meshSnap.boneOffset;
