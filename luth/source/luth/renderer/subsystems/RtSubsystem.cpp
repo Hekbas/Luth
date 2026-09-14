@@ -94,7 +94,8 @@ namespace Luth
             scratchCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             VkBuffer scratchBuf = VK_NULL_HANDLE;
             VmaAllocation scratchAlloc = VulkanAllocator::AllocateBuffer(
-                scratchCi, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, scratchBuf);
+                scratchCi, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, scratchBuf, GpuResourceClass::Count,
+                VulkanContext::Get().GetAsProperties().minAccelerationStructureScratchOffsetAlignment);
 
             VkBufferDeviceAddressInfo scratchAddrInfo{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
             scratchAddrInfo.buffer = scratchBuf;

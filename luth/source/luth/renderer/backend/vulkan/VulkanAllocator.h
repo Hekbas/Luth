@@ -42,8 +42,11 @@ namespace Luth
 
         static VmaAllocator Get();
 
+        // minAlignment > 0 raises the base-address alignment above what the buffer's memory requirements
+        // ask for. AS-build scratch needs it: its device address must be a multiple of
+        // minAccelerationStructureScratchOffsetAlignment, which buffer requirements do not encode.
         static VmaAllocation AllocateBuffer(const VkBufferCreateInfo& bufferInfo, VmaMemoryUsage usage, VkBuffer& outBuffer,
-                                            GpuResourceClass cls = GpuResourceClass::Count);
+                                            GpuResourceClass cls = GpuResourceClass::Count, VkDeviceSize minAlignment = 0);
         static VmaAllocation AllocateImage(const VkImageCreateInfo& imageInfo, VmaMemoryUsage usage, VkImage& outImage,
                                            GpuResourceClass cls = GpuResourceClass::Count);
 

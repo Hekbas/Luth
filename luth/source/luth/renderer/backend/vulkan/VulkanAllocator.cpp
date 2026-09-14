@@ -97,7 +97,8 @@ namespace Luth
         return s_Data->allocator;
     }
 
-    VmaAllocation VulkanAllocator::AllocateBuffer(const VkBufferCreateInfo& bufferInfo, VmaMemoryUsage usage, VkBuffer& outBuffer, GpuResourceClass cls)
+    VmaAllocation VulkanAllocator::AllocateBuffer(const VkBufferCreateInfo& bufferInfo, VmaMemoryUsage usage, VkBuffer& outBuffer,
+                                                  GpuResourceClass cls, VkDeviceSize minAlignment)
     {
         if (cls == GpuResourceClass::Count) cls = InferBufferClass(bufferInfo.usage);
 
@@ -106,7 +107,10 @@ namespace Luth
         allocInfo.pUserData = ClassTag(cls);
 
         VmaAllocation allocation;
-        vmaCreateBuffer(s_Data->allocator, &bufferInfo, &allocInfo, &outBuffer, &allocation, nullptr);
+        if (minAlignment > 0)
+            vmaCreateBufferWithAlignment(s_Data->allocator, &bufferInfo, &allocInfo, minAlignment, &outBuffer, &allocation, nullptr);
+        else
+            vmaCreateBuffer(s_Data->allocator, &bufferInfo, &allocInfo, &outBuffer, &allocation, nullptr);
 
         VmaAllocationInfo vmaAllocInfo;
         vmaGetAllocationInfo(s_Data->allocator, allocation, &vmaAllocInfo);
