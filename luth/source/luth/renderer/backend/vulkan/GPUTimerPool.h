@@ -63,6 +63,9 @@ namespace Luth
     private:
         VkQueryPool m_Pools[MAX_FRAMES_IN_FLIGHT] = {};
         VkQueryPool m_StatsPools[MAX_FRAMES_IN_FLIGHT] = {};
+        // Pass count each slot was recorded with. invariant: the slot ReadResults reads is the slot the
+        // same frame then records into, so a graph that changed shape since is detected, not mis-mapped.
+        u32   m_SlotPassCount[MAX_FRAMES_IN_FLIGHT] = {};
         u32   m_MaxPasses      = 0;
         u64   m_FrameCounter   = 0;
         float m_TimestampPeriod = 0.0f;

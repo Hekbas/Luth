@@ -819,6 +819,9 @@ namespace Luth
             vr.restirGiSpatial = {};
         }
 
+        if (vr.gpuTimers)
+            VulkanContext::Get().PushDeletion([timers = vr.gpuTimers]() { timers->Shutdown(); });
+
         if (vr.descPool != VK_NULL_HANDLE)
         {
             VulkanContext::Get().PushDeletion([pool = vr.descPool]() {

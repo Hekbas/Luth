@@ -184,6 +184,14 @@ namespace Luth
         RegisterNamedTextures();
     }
 
+    GPUTimerPool& RenderPipeline::ViewTimers()
+    {
+        if (!m_CurrentViewResources) return m_GPUTimers;
+        auto& t = m_CurrentViewResources->gpuTimers;
+        if (!t) { t = std::make_shared<GPUTimerPool>(); t->Init(256); }
+        return *t;
+    }
+
     void RenderPipeline::Shutdown()
     {
         LH_PROFILE_FUNCTION();
@@ -641,8 +649,9 @@ namespace Luth
         for (auto& p : m_GraphSnapshot.passes)
             if (!p.culled) nonCulledCount++;
 
-        m_GPUTimers.ReadStats(nonCulledCount, gpuStats);
-        m_GPUTimers.ReadResults(nonCulledCount, gpuTimes);
+        GPUTimerPool& timers = ViewTimers();
+        timers.ReadStats(nonCulledCount, gpuStats);
+        timers.ReadResults(nonCulledCount, gpuTimes);
         float totalMs = 0.0f;
         RG::GpuPipelineStats total{};
         u32 timerIdx = 0;
@@ -668,7 +677,7 @@ namespace Luth
             timerIdx++;
         }
         m_GraphSnapshot.totalGpuTimeMs = totalMs;
-        m_GraphSnapshot.gpuSpanMs      = m_GPUTimers.LastSpanMs();
+        m_GraphSnapshot.gpuSpanMs      = timers.LastSpanMs();
         m_GraphSnapshot.totalStats = total;
 
         // Wire the archive sink for this capture. The sink copies each tracked RT after the pass that writes it.
@@ -722,7 +731,7 @@ namespace Luth
         if (suppressDebuggerMetadata)
             m_System.GetFrameDebugger().state = DebuggerState::Inactive;
 
-        const bool hasComputeWork = Renderer::RecordGraph(recorders, rg, &m_GPUTimers);
+        const bool hasComputeWork = Renderer::RecordGraph(recorders, rg, &ViewTimers());
 
         if (suppressDebuggerMetadata)
             m_System.GetFrameDebugger().state = savedDbgState;

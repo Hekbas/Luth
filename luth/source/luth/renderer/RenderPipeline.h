@@ -86,6 +86,10 @@ namespace Luth
         u32 width  = 0;
         u32 height = 0;
 
+        // Per-view so a second view neither steals this view's N-2 slot nor maps its timings onto a graph of
+        // a different shape. Created on first record; shared_ptr only so the release can defer Shutdown.
+        std::shared_ptr<GPUTimerPool> gpuTimers;
+
         // Owns every descriptor set below; one vkDestroyDescriptorPool frees them all on release.
         VkDescriptorPool descPool = VK_NULL_HANDLE;
 
@@ -581,7 +585,8 @@ namespace Luth
     private:
         // ---- Graph snapshot + GPU timers + named-texture registry ----
         RG::RenderGraphSnapshot m_GraphSnapshot;
-        GPUTimerPool            m_GPUTimers;
+        GPUTimerPool            m_GPUTimers;   // fallback when no view resources are bound
+        GPUTimerPool& ViewTimers();
         std::unordered_map<std::string, std::shared_ptr<Texture>> m_NamedTextures;
 
         // ---- Shader hot-reload (engine + project dirs) ----
