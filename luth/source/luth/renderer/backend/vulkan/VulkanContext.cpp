@@ -31,6 +31,9 @@ namespace Luth
     void VulkanContext::SetDebugName(VkDescriptorSet h, const char* name)            { SetDebugName((u64)h, VK_OBJECT_TYPE_DESCRIPTOR_SET, name); }
     void VulkanContext::SetDebugName(VkAccelerationStructureKHR h, const char* name) { SetDebugName((u64)h, VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, name); }
 
+    static std::atomic<u32> s_ValidationErrors{ 0 };
+    u32 VulkanContext::ValidationErrorCount() { return s_ValidationErrors.load(std::memory_order_relaxed); }
+
     static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
         VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
         VkDebugUtilsMessageTypeFlagsEXT messageType,
@@ -38,7 +41,10 @@ namespace Luth
         void* pUserData)
     {
         if (messageSeverity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+        {
+            s_ValidationErrors.fetch_add(1, std::memory_order_relaxed);
             LH_LOG(Renderer, error, "Validation Layer: {0}", pCallbackData->pMessage);
+        }
         else if (messageSeverity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
             LH_LOG(Renderer, warn, "Validation Layer: {0}", pCallbackData->pMessage);
 

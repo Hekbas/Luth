@@ -30,6 +30,7 @@
 #include "luth/renderer/shader/ShaderLibrary.h"
 #include "luth/renderer/backend/vulkan/PipelineCache.h"
 #include "luth/renderer/backend/vulkan/VulkanSwapchain.h"
+#include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/subsystems/GeometrySubsystem.h"
 #include "luth/jobs/IOThread.h"
 #include "luth/memory/MemoryTracker.h"
@@ -51,6 +52,7 @@
 
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 
 namespace Luth
 {
@@ -199,6 +201,8 @@ namespace Luth
         m_Scene = std::make_shared<Scene>();
         SystemRegistry::Init();
         SystemRegistry::SetScene(m_Scene.get());
+        if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
+            RenderSettingsIO::CaptureDefaults(*rs);
 
         // Editor + Launcher (no-op in runtime-only builds with no hooks registered)
         if (auto* h = EditorHooks::Get())
@@ -257,6 +261,16 @@ namespace Luth
             if (m_Harness.halfGi   >= 0) rs->GetRestirGiSettings().halfResolution    = (m_Harness.halfGi   != 0);
             if (m_Harness.halfRefl >= 0) rs->GetReflectionsSettings().halfResolution = (m_Harness.halfRefl != 0);
 
+            if (m_Harness.shadeMode >= 0)
+                rs->SetShadeMode(static_cast<ShadeMode>(m_Harness.shadeMode));
+
+            if (m_Harness.reference)
+            {
+                rs->SetRenderMode(RenderMode::PathTrace);
+                rs->GetPathTraceSettings().fireflyClamp = 0.0f;
+                rs->GetPathTraceSettings().maxBounces   = HarnessSpec::k_ReferenceMaxBounces;
+            }
+
             for (const auto& assignment : m_Harness.overrides)
             {
                 if (!RenderSettingsIO::ApplyOverride(*rs, assignment)) {
@@ -283,6 +297,17 @@ namespace Luth
                 m_ScreenshotHarness = std::make_unique<ScreenshotHarness>(m_Harness);
                 if (m_Harness.WantsBenchmark())
                     m_FrameBenchmark = std::make_unique<FrameBenchmark>(m_Harness);
+                else if (m_Harness.WantsTiming() && m_Harness.WantsCapture())
+                {
+                    // Samples the back half of the capture warmup: converged enough to be steady, and the
+                    // capture still ends the run on its own schedule.
+                    HarnessSpec t  = m_Harness;
+                    t.benchPath    = t.timingPath;
+                    t.warmupFrames = std::max(1u, t.warmupFrames / 2);
+                    t.benchFrames  = UINT32_MAX;
+                    m_FrameBenchmark = std::make_unique<FrameBenchmark>(t);
+                    m_TimingOnly = true;
+                }
             }
             else
             {
@@ -510,7 +535,7 @@ namespace Luth
             {
                 if (m_ScreenshotHarness->Failed()) m_ExitCode = 1;
                 m_ShotDone = true;
-                if (!m_FrameBenchmark) m_Running = false;
+                if (!m_FrameBenchmark || m_TimingOnly) m_Running = false;
             }
 
             Renderer::EndFrame();
@@ -526,7 +551,7 @@ namespace Luth
             {
                 const bool ready = m_ScreenshotHarness && m_ScreenshotHarness->IsResolved()
                                 && !AssetManager::AnyLoading();
-                if (m_FrameBenchmark->Sample(ready)) m_Running = false;
+                if (m_FrameBenchmark->Sample(ready) && !m_TimingOnly) m_Running = false;
             }
 
             // Consumers re-request each frame they draw; clearing here is what makes a closed panel
@@ -542,6 +567,19 @@ namespace Luth
         // Serializes buffered rows only, so it is safe after teardown and belongs with the log flush.
         if (m_FrameBenchmark && !m_FrameBenchmark->Write() && m_ExitCode == 0)
             m_ExitCode = 1;
+
+        // A capture rendered through invalid API usage measured undefined behaviour, so it fails even when
+        // the image looks right. Distinct code so a script can tell it from a failed capture (1) or other
+        // logged errors (2). After Close so teardown errors count too.
+        if (m_Harness.IsActive())
+        {
+            const u32 valErrors = VulkanContext::ValidationErrorCount();
+            if (valErrors > 0)
+            {
+                LH_CORE_ERROR("Harness: {} Vulkan validation error(s) during the run", valErrors);
+                if (m_ExitCode == 0 || m_ExitCode == 2) m_ExitCode = 3;
+            }
+        }
 
         // After Close so teardown errors are counted; the exit code is final once Run returns.
         if (m_JsonLog)
@@ -685,7 +723,8 @@ namespace Luth
         if (!EditorHooks::Get())
         {
             if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
-                rs->ReloadSkybox(FileSystem::ResolveAsset("textures/environment.hdr"));
+                rs->ReloadSkybox(m_Harness.envPath.empty()
+                                 ? FileSystem::ResolveAsset("textures/environment.hdr") : m_Harness.envPath);
         }
 
         // Notify systems that depend on project paths (e.g. shader hot-reload watcher)
@@ -779,6 +818,9 @@ namespace Luth
             else if (wantsValue(i, "--shot"))   m_Harness.shotPath  = argv[++i];
             else if (wantsValue(i, "--log"))    m_Harness.logPath   = argv[++i];
             else if (wantsValue(i, "--bench"))  m_Harness.benchPath = argv[++i];
+            else if (wantsValue(i, "--timing")) m_Harness.timingPath = argv[++i];
+            else if (wantsValue(i, "--env"))    m_Harness.envPath    = argv[++i];
+            else if (std::strcmp(argv[i], "--reference") == 0) m_Harness.reference = true;
             else if (wantsValue(i, "--width"))  m_Harness.width  = toU32(argv[++i], m_Harness.width);
             else if (wantsValue(i, "--height")) m_Harness.height = toU32(argv[++i], m_Harness.height);
             else if (wantsValue(i, "--frames")) m_Harness.warmupFrames = toU32(argv[++i], m_Harness.warmupFrames);
@@ -793,6 +835,41 @@ namespace Luth
             else if (wantsValue(i, "--metrics"))   m_Harness.metricsPath  = argv[++i];
             else if (wantsValue(i, "--error-map")) m_Harness.errorMapPath = argv[++i];
             else if (wantsValue(i, "--spp"))       m_Harness.spp = toU32(argv[++i], m_Harness.spp);
+            else if (wantsValue(i, "--expect"))    m_Harness.expectLum = toF32(argv[++i], m_Harness.expectLum);
+            else if (wantsValue(i, "--ldr-metrics")) m_Harness.ldrMetricsPath = argv[++i];
+            else if (wantsValue(i, "--sequence"))  m_Harness.sequencePath = argv[++i];
+            else if (wantsValue(i, "--camera"))
+            {
+                const char* s = argv[++i];
+                auto& h = m_Harness;
+                h.hasCamera = std::sscanf(s, "%f,%f,%f,%f,%f,%f,%f", &h.camEye[0], &h.camEye[1], &h.camEye[2],
+                                          &h.camTarget[0], &h.camTarget[1], &h.camTarget[2], &h.camFovDeg) == 7;
+                if (!h.hasCamera) LH_CORE_ERROR("--camera expects ex,ey,ez,tx,ty,tz,fovDeg; got '{}'", s);
+            }
+            else if (wantsValue(i, "--seq-frames")) m_Harness.seqFrames = toU32(argv[++i], m_Harness.seqFrames);
+            else if (wantsValue(i, "--shade"))     m_Harness.shadeMode = static_cast<i32>(toU32(argv[++i], 0));
+            else if (wantsValue(i, "--dump"))
+            {
+                const std::string d = argv[++i];
+                const auto eq = d.find('=');
+                if (eq == std::string::npos) LH_CORE_ERROR("--dump expects <NamedTexture>=<path>; got '{}'", d);
+                else m_Harness.dumps.emplace_back(d.substr(0, eq), d.substr(eq + 1));
+            }
+            else if (wantsValue(i, "--seq-event"))
+            {
+                const std::string ev = argv[++i];
+                const auto colon = ev.find(':');
+                if (colon == std::string::npos)
+                    LH_CORE_ERROR("--seq-event expects <frame>:<kind>; got '{}'", ev);
+                else
+                    m_Harness.seqEvents.emplace_back(toU32(ev.substr(0, colon).c_str(), 0), ev.substr(colon + 1));
+            }
+            else if (wantsValue(i, "--roi"))
+            {
+                const char* s = argv[++i];
+                if (std::sscanf(s, "%f,%f,%f", &m_Harness.roiCx, &m_Harness.roiCy, &m_Harness.roiR) != 3)
+                    LH_CORE_ERROR("--roi expects cx,cy,r; got '{}'", s);
+            }
         }
 
         // A benchmark measures render work, so default it off the presentation engine: Mailbox would

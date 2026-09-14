@@ -81,6 +81,7 @@ namespace Luth
         std::unique_ptr<class JsonLogSink>       m_JsonLog;
         int  m_ExitCode = 0;
         bool m_ShotDone = false;
+        bool m_TimingOnly = false;   // m_FrameBenchmark records --timing and never ends the run
 
         bool m_Running = true;
         bool m_ProjectLoaded = false;

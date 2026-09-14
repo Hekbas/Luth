@@ -23,6 +23,12 @@ namespace Luth
         std::filesystem::path shotPath;
         std::filesystem::path logPath;
         std::filesystem::path benchPath;
+        // Per-pass GPU ms + CPU stage times over the second half of a capture's warmup (--timing), so a
+        // quality run records its own cost without turning into a --bench run.
+        std::filesystem::path timingPath;
+        // Environment HDR override (--env). Closed-form fixtures need a known sky, e.g. a uniform white one
+        // for the absolute furnace, instead of whatever textures/environment.hdr the project ships.
+        std::filesystem::path envPath;
 
         // Quality scoring. hdrPath dumps the LINEAR scene colour, which is the only image worth
         // measuring: the tonemap clips a firefly to white in both the test and the reference, so a
@@ -33,10 +39,44 @@ namespace Luth
         std::filesystem::path metricsPath;    // scores as JSON
         std::filesystem::path errorMapPath;   // false-colour per-pixel relative error, PNG
 
+        // Closed-form gate (--expect <luminance>): scored against what physics dictates, not another
+        // render. --roi cx,cy,r restricts every metric to a disc (UV centre, radius in image heights).
+        f32 expectLum = -1.0f;
+        // Display-chain scoring of the 8-bit output (--ldr-metrics): neutrality, monotonicity and code
+        // values of a synthetic ramp injected with --set harness.inject=N. see common/harness_inject.slang
+        std::filesystem::path ldrMetricsPath;
+
+        // Frame sequence (--sequence out.json): after warmup, seqFrames consecutive linear-HDR frames are
+        // scored for temporal noise on a static view and for response to scripted events
+        // (--seq-event <frame>:<lights-off|lights-on|sun-off|sun-on>). An event applies between frames,
+        // so the measured response includes the engine's own Game/Render pipelining latency.
+        std::filesystem::path sequencePath;
+        u32 seqFrames = 60;
+        std::vector<std::pair<u32, std::string>> seqEvents;
+
+        // --camera ex,ey,ez,tx,ty,tz,fovDeg: an explicit eye/target/vertical-FOV that wins over the scene's
+        // Camera entity, so one scene can carry several reference viewpoints without editing its content.
+        bool  hasCamera = false;
+        f32   camEye[3] = {}, camTarget[3] = {}, camFovDeg = 60.0f;
+
+        // --dump <NamedTexture>=<out.hdr>: read back an engine texture (RGBA16F/32F) after the capture frame and
+        // log its per-channel mean, e.g. SvgfSpecMoments0 whose .z is the reflection history length.
+        std::vector<std::pair<std::string, std::filesystem::path>> dumps;
+
+        // --shade <N>: capture a debug ShadeMode (e.g. a raw GI/DI/reflection channel) as linear HDR.
+        i32 shadeMode = -1;
+        f32 roiCx = 0.5f, roiCy = 0.5f, roiR = 0.0f;
+
         // Hold the capture until the path tracer has accumulated this many samples. 0 = capture on the
         // --frames schedule instead. Sturdier than counting frames because it reads the accumulator
         // rather than assuming samplesPerFrame, and a reset mid-run cannot be mistaken for progress.
         u32 spp = 0;
+
+        // --reference: the unbiased path-traced oracle. Firefly clamp off and a depth cap far past where
+        // Russian roulette terminates, so nothing the realtime path also clamps can cancel in a comparison.
+        // Applied before --set, so a depth-matched bake (--set pathTrace.maxBounces=2) still wins.
+        bool reference = false;
+        static constexpr u32 k_ReferenceMaxBounces = 256;
 
         u32 width        = 1280;
         u32 height       = 720;
@@ -75,9 +115,12 @@ namespace Luth
         // cannot quietly measure the default and report it as a result.
         std::vector<std::string> overrides;
 
-        bool WantsCapture()   const { return !shotPath.empty() || !hdrPath.empty(); }
-        bool WantsMetrics()   const { return !comparePath.empty(); }
+        bool WantsCapture()   const { return !shotPath.empty() || !hdrPath.empty() || !ldrMetricsPath.empty()
+                                          || !sequencePath.empty() || WantsMetrics(); }
+        bool WantsSequence()  const { return !sequencePath.empty(); }
+        bool WantsMetrics()   const { return !comparePath.empty() || expectLum > 0.0f; }
         bool WantsBenchmark() const { return !benchPath.empty(); }
+        bool WantsTiming()    const { return !timingPath.empty() && benchPath.empty(); }
 
         // Gates scene load, offscreen window sizing and the harness objects; both jobs need all three.
         bool IsActive() const { return !scenePath.empty() && (WantsCapture() || WantsBenchmark()); }

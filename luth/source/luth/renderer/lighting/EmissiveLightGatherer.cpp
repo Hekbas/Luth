@@ -1,4 +1,5 @@
 #include "luthpch.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/renderer/lighting/EmissiveLightGatherer.h"
 #include "luth/renderer/lighting/EmissiveLight.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
@@ -95,6 +96,7 @@ namespace Luth
         }
         for (const auto& p : lights.points) { mixF(p.color.x); mixF(p.color.y); mixF(p.color.z); mixF(p.intensity); }
         mix(lights.points.size());
+        mixF(HarnessRenderSettings::Get().emissive);
         if (h == m_LastHash && !lights.tris.empty()) return;   // static scene: keep cached tris/alias
         m_LastHash = h;
 
@@ -111,7 +113,8 @@ namespace Luth
             const MeshData& md = meshes[m.meshIndex];
             if (md.Vertices.empty() || md.Indices.empty()) continue;   // skinned mesh keeps verts in SkinnedVertices
 
-            const Vec3 avgLe = mat->GetEmissiveColor() * mat->GetEmissiveStrength();
+            const Vec3 avgLe = mat->GetEmissiveColor() * mat->GetEmissiveStrength()
+                             * HarnessRenderSettings::Get().emissive;
             const f32  leLum = LumOf(avgLe);
             if (leLum <= 0.0f) continue;
 

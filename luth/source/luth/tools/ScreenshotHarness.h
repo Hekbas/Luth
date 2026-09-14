@@ -43,8 +43,15 @@ namespace Luth
         bool AutoFrame(CameraParams& out);
         bool DefaultCamera(CameraParams& out);
         bool WritePng();
+        bool ReadLdr();
+        bool WriteLdrMetrics();
+        bool ReadHdr();
         bool WriteHdr();
+        bool StepSequence();      // one sequence frame; sets m_SeqDone once seqFrames are scored
+        bool WriteSequence();
+        void ApplySequenceEvent(const std::string& kind);
         bool RunMetrics();
+        bool WriteDumps();
 
         // Shared GPU->CPU path for every writer. `srcLayout` is the layout the target actually ends the
         // frame in -- SHADER_READ_ONLY_OPTIMAL for the LDR/scene-colour attachments, GENERAL for the
@@ -56,12 +63,22 @@ namespace Luth
         // Linear RGBA32F of the last HDR readback, kept so scoring does not re-read the GPU or round-trip
         // through the lossy RGBE file it just wrote.
         std::vector<f32> m_HdrLinear;
+        std::vector<u8>  m_Ldr;   // RGBA8 display output, read once for both the PNG and its metrics
+        u32 m_LdrW = 0, m_LdrH = 0;
         u32 m_HdrW = 0, m_HdrH = 0;
 
         // Models stream in on worker fibers, so the scene is empty for the first frames and its bounds
         // keep growing after that. Giving up on frame 0 would capture nothing; instead the warmup counter
         // restarts whenever the bounds move, and only a scene that never resolves is an error.
         static constexpr u32 k_MaxWaitFrames = 600;
+
+        // Sequence state. Per-pixel luminance moments over the static window (frames before the first
+        // event) give temporal noise; per-frame means give the event response.
+        std::vector<f64> m_SeqMean, m_SeqM2;
+        std::vector<f64> m_SeqFrameLum;
+        u32  m_SeqFrame = 0, m_SeqStaticN = 0;
+        bool m_SeqDone  = false;
+        f32  m_SavedIbl = 1.0f, m_SavedSkybox = 1.0f;
 
         HarnessSpec m_Spec;
         AABB m_LastBounds;

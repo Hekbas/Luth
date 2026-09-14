@@ -71,7 +71,43 @@ namespace Luth
 
     namespace ImageMetrics
     {
-        Result Compare(const f32* test, const f32* ref, u32 w, u32 h)
+        bool Roi::Contains(u32 x, u32 y, u32 w, u32 h) const
+        {
+            if (r <= 0.0f) return true;
+            const f32 dx = ((f32(x) + 0.5f) / f32(w) - cx) * (f32(w) / f32(h));
+            const f32 dy = (f32(y) + 0.5f) / f32(h) - cy;
+            return dx * dx + dy * dy <= r * r;
+        }
+
+        AbsResult Absolute(const f32* img, u32 w, u32 h, f64 expected, const Roi& roi)
+        {
+            AbsResult a;
+            a.expected = expected;
+            if (!img || w == 0 || h == 0 || expected <= 0.0) return a;
+
+            std::vector<f64> absErr;
+            f64 sum = 0.0, sumAbs = 0.0;
+            a.minLum = std::numeric_limits<f64>::max();
+            for (u32 y = 0; y < h; ++y)
+                for (u32 x = 0; x < w; ++x)
+                {
+                    if (!roi.Contains(x, y, w, h)) continue;
+                    const f64 l = Lum(img + (static_cast<size_t>(y) * w + x) * 4);
+                    const f64 e = std::abs(l - expected) / expected;
+                    sum += l; sumAbs += e; absErr.push_back(e);
+                    a.minLum = std::min(a.minLum, l);
+                    a.maxLum = std::max(a.maxLum, l);
+                }
+            a.pixels = static_cast<u32>(absErr.size());
+            if (a.pixels == 0) { a.minLum = 0.0; return a; }
+            a.meanLum       = sum / f64(a.pixels);
+            a.meanRelErr    = (a.meanLum - expected) / expected;
+            a.meanAbsRelErr = sumAbs / f64(a.pixels);
+            a.p99AbsRelErr  = Percentile(absErr, 0.99);
+            return a;
+        }
+
+        Result Compare(const f32* test, const f32* ref, u32 w, u32 h, const Roi& roi)
         {
             Result r;
             r.width = w; r.height = h;
@@ -83,8 +119,14 @@ namespace Luth
 
             f64 sumRelMse = 0.0, sumMse = 0.0, sumRefLum = 0.0, sumTestLum = 0.0, peak = 0.0;
 
+            size_t counted = 0;
             for (size_t i = 0; i < n; ++i)
             {
+                // SSIM needs the full grid, so out-of-ROI pixels feed it but nothing else.
+                tmA[i] = Tonemap(Lum(test + i * 4));
+                tmB[i] = Tonemap(Lum(ref + i * 4));
+                if (!roi.Contains(u32(i % w), u32(i / w), w, h)) continue;
+                ++counted;
                 const f32* t = test + i * 4;
                 const f32* s = ref  + i * 4;
 
@@ -103,16 +145,14 @@ namespace Luth
                 const f64 e = std::abs(lt - ls) / (ls + k_RelEps);
                 relErr.push_back(e);
                 r.maxRelErr = std::max(r.maxRelErr, e);
-
-                tmA[i] = Tonemap(lt);
-                tmB[i] = Tonemap(ls);
             }
+            if (counted == 0) return r;
 
-            const f64 nc = f64(n) * 3.0;
+            const f64 nc = f64(counted) * 3.0;
             r.mse    = sumMse / nc;
             r.relMSE = sumRelMse / nc;
-            r.refMeanLum  = sumRefLum  / f64(n);
-            r.testMeanLum = sumTestLum / f64(n);
+            r.refMeanLum  = sumRefLum  / f64(counted);
+            r.testMeanLum = sumTestLum / f64(counted);
             r.psnr = (r.mse > 0.0 && peak > 0.0) ? 10.0 * std::log10((peak * peak) / r.mse)
                                                  : std::numeric_limits<f64>::infinity();
             r.p99RelErr  = Percentile(relErr, 0.99);
@@ -150,25 +190,36 @@ namespace Luth
             return Image::SavePng(path, out.data(), w, h, 4);
         }
 
-        bool WriteJson(const std::filesystem::path& path, const Result& r,
+        bool WriteJson(const std::filesystem::path& path, const Result* rp, const AbsResult* a,
                        const std::filesystem::path& testPath,
                        const std::filesystem::path& refPath)
         {
             json j;
             j["test"]   = testPath.string();
-            j["ref"]    = refPath.string();
-            j["width"]  = r.width;
-            j["height"] = r.height;
-            j["relMSE"] = r.relMSE;
-            j["mse"]    = r.mse;
-            j["psnr"]   = std::isfinite(r.psnr) ? json(r.psnr) : json("inf");
-            j["p99RelErr"]   = r.p99RelErr;
-            j["p999RelErr"]  = r.p999RelErr;
-            j["maxRelErr"]   = r.maxRelErr;
-            j["ssim"]        = r.ssim;
-            j["refMeanLum"]  = r.refMeanLum;
-            j["testMeanLum"] = r.testMeanLum;
-            j["meanLumRatio"] = (r.refMeanLum > 0.0) ? (r.testMeanLum / r.refMeanLum) : 0.0;
+            if (a)
+            {
+                j["absolute"] = {
+                    { "pixels", a->pixels }, { "expected", a->expected }, { "meanLum", a->meanLum },
+                    { "meanRelErr", a->meanRelErr }, { "meanAbsRelErr", a->meanAbsRelErr },
+                    { "p99AbsRelErr", a->p99AbsRelErr }, { "minLum", a->minLum }, { "maxLum", a->maxLum } };
+            }
+            if (rp)
+            {
+                const Result& r = *rp;
+                j["ref"]    = refPath.string();
+                j["width"]  = r.width;
+                j["height"] = r.height;
+                j["relMSE"] = r.relMSE;
+                j["mse"]    = r.mse;
+                j["psnr"]   = std::isfinite(r.psnr) ? json(r.psnr) : json("inf");
+                j["p99RelErr"]   = r.p99RelErr;
+                j["p999RelErr"]  = r.p999RelErr;
+                j["maxRelErr"]   = r.maxRelErr;
+                j["ssim"]        = r.ssim;
+                j["refMeanLum"]  = r.refMeanLum;
+                j["testMeanLum"] = r.testMeanLum;
+                j["meanLumRatio"] = (r.refMeanLum > 0.0) ? (r.testMeanLum / r.refMeanLum) : 0.0;
+            }
 
             std::error_code ec;
             if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), ec);

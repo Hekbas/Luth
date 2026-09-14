@@ -70,9 +70,9 @@ namespace Luth
         float chromaticAberration;  // 40
         float time;                 // 44
 
-        Vec3 shadowBalance;    float _pad0; // 48-60
-        Vec3 midtoneBalance;   float _pad1; // 64-76
-        Vec3 highlightBalance; float _pad2; // 80-92
-        // Total: 96 bytes
+        int   injectMode;           // 48  harness synthetic input; see HarnessRenderSettings
+        u32   frameIndex;           // 52
+        float _pad0, _pad1;         // 56
+        // Total: 64 bytes
     };
 }

@@ -1,5 +1,7 @@
 // Post-process composite: chromatic aberration + bloom + exposure + tonemap (ACES/Uncharted2/AgX) +
 // contrast/saturation/vignette/grain + sRGB encode. Standalone Set 0 (own PostProcessUBO at b2).
+import harness_inject;
+
 [[vk::binding(0, 0)]] Sampler2D u_SceneColor;   // HDR
 [[vk::binding(1, 0)]] Sampler2D u_BloomColor;
 
@@ -8,9 +10,9 @@ struct PostProcessUBO
     float bloomThreshold, bloomStrength, exposure, contrast;
     float saturation; int tonemapOp; float vignetteAmount, vignetteHardness;
     float grainAmount, sharpness, chromaticAberration, time;
-    float3 shadowBalance;
-    float3 midtoneBalance;
-    float3 highlightBalance;
+    int   injectMode;    // harness synthetic input (common/harness_inject); 0 = scene colour
+    uint  frameIndex;
+    float2 _pad;
 };
 [[vk::binding(2, 0)]] ConstantBuffer<PostProcessUBO> pp;
 
@@ -80,7 +82,11 @@ float4 main(FIn i) : SV_Target
         return float4(pow(max(u_SceneColor.Sample(uv).rgb, float3(0.0)), float3(1.0 / 2.2)), 1.0);
 
     float3 color;
-    if (pp.chromaticAberration > 0.0)
+    if (pp.injectMode != 0)
+    {
+        color = HarnessInjectPattern(pp.injectMode, uv);
+    }
+    else if (pp.chromaticAberration > 0.0)
     {
         float2 dir = uv - float2(0.5);
         float2 offset = dir * length(dir) * pp.chromaticAberration;

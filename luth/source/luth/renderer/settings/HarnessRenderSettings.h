@@ -1,0 +1,29 @@
+#pragma once
+
+#include "luth/core/types/LuthTypes.h"
+
+namespace Luth
+{
+    // Render overrides that exist only for the quality harness (--set harness.<field>=<value>).
+    //
+    // Per-source scales: rendering one source at a time in both the realtime path and the path tracer is
+    // how energy is attributed. The isolated captures must sum to the combined one, and a source that
+    // disagrees with the reference on its own names the culprit. Sky isolation needs no field here:
+    // view.iblIntensity / view.skyboxIntensity already gate it.
+    //
+    // invariant: written on the main thread only between frames (App applies --set before the first one,
+    // sequence events between stages), read by LightGatherer, EmissiveLightGatherer, MaterialSystem and the
+    // post chain. Never serialized to render.json, so a capture cannot leave a project with its sun off.
+    struct HarnessRenderSettings
+    {
+        f32 sun      = 1.0f;   // directional light intensity
+        f32 local    = 1.0f;   // point + spot intensity
+        f32 emissive = 1.0f;   // material emission strength, surface and emissive-triangle lights alike
+
+        // Synthetic HDR image fed to bloom + composite in place of scene colour, so the display chain is
+        // scored on a known input. 0 off, 1 uniform field, 2 neutral grey ramp, 3 saturated ramp.
+        i32 inject = 0;
+
+        static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
+    };
+}

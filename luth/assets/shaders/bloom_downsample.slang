@@ -3,6 +3,8 @@
 // average over the 5 box groups, which suppresses fireflies at the brightest source. Later
 // mip[i] -> mip[i+1] steps run the plain 13-tap. see arch/rendering-pipeline.md (PostProcess).
 
+import harness_inject;
+
 [[vk::binding(0, 0)]] Sampler2D u_Src;
 [[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> u_Dst;
 
@@ -13,11 +15,19 @@ struct PC
     float  threshold;  // bright-pass cutoff (prefilter only)
     float  knee;       // soft-knee half-width (prefilter only)
     uint   prefilter;  // 1 -> apply threshold + Karis on the scene -> mip0 step
-    uint   _pad;
+    int    inject;     // harness synthetic input on the prefilter step (see common/harness_inject)
 };
 [[vk::push_constant]] PC pc;
 
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+// The prefilter tap reads the harness pattern instead of scene colour when injecting, so the box/Karis
+// math runs on a known input exactly as it would on a frame.
+float3 Tap(float2 uv)
+{
+    if (pc.prefilter != 0u && pc.inject != 0) return HarnessInjectPattern(pc.inject, uv);
+    return u_Src.SampleLevel(uv, 0).rgb;
+}
 
 // Karis weight: bright groups contribute less, so one firefly can't dominate the average.
 float KarisWeight(float3 c) { return 1.0 / (1.0 + dot(c, LUMA)); }
@@ -31,19 +41,19 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 t  = pc.srcTexel;
 
     // 13 bilinear taps: a..i = outer 3x3 (2-texel spacing), j..m = inner 2x2 (1-texel).
-    float3 a = u_Src.SampleLevel(uv + t * float2(-2, -2), 0).rgb;
-    float3 b = u_Src.SampleLevel(uv + t * float2( 0, -2), 0).rgb;
-    float3 c = u_Src.SampleLevel(uv + t * float2( 2, -2), 0).rgb;
-    float3 d = u_Src.SampleLevel(uv + t * float2(-2,  0), 0).rgb;
-    float3 e = u_Src.SampleLevel(uv + t * float2( 0,  0), 0).rgb;
-    float3 f = u_Src.SampleLevel(uv + t * float2( 2,  0), 0).rgb;
-    float3 g = u_Src.SampleLevel(uv + t * float2(-2,  2), 0).rgb;
-    float3 h = u_Src.SampleLevel(uv + t * float2( 0,  2), 0).rgb;
-    float3 i = u_Src.SampleLevel(uv + t * float2( 2,  2), 0).rgb;
-    float3 j = u_Src.SampleLevel(uv + t * float2(-1, -1), 0).rgb;
-    float3 k = u_Src.SampleLevel(uv + t * float2( 1, -1), 0).rgb;
-    float3 l = u_Src.SampleLevel(uv + t * float2(-1,  1), 0).rgb;
-    float3 m = u_Src.SampleLevel(uv + t * float2( 1,  1), 0).rgb;
+    float3 a = Tap(uv + t * float2(-2, -2));
+    float3 b = Tap(uv + t * float2( 0, -2));
+    float3 c = Tap(uv + t * float2( 2, -2));
+    float3 d = Tap(uv + t * float2(-2,  0));
+    float3 e = Tap(uv + t * float2( 0,  0));
+    float3 f = Tap(uv + t * float2( 2,  0));
+    float3 g = Tap(uv + t * float2(-2,  2));
+    float3 h = Tap(uv + t * float2( 0,  2));
+    float3 i = Tap(uv + t * float2( 2,  2));
+    float3 j = Tap(uv + t * float2(-1, -1));
+    float3 k = Tap(uv + t * float2( 1, -1));
+    float3 l = Tap(uv + t * float2(-1,  1));
+    float3 m = Tap(uv + t * float2( 1,  1));
 
     float3 result;
     if (pc.prefilter != 0u)
