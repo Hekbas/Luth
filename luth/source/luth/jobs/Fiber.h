@@ -132,6 +132,36 @@ namespace Luth::JobSystem
             return f;
         }
 
+        // Re-arm a pooled fiber for a new job on the stack it already owns, allocating one only on first
+        // use. A finished fiber's last switch left its stack, so rewriting the entry context is all reuse
+        // needs; freeing and re-reserving 2 MB per job cost three syscalls plus a TLB shootdown each time.
+        // Returns false if the first-use allocation failed (the fiber must not be switched to).
+        static bool Prepare(Fiber& f, EntryPoint entry, void* args, JobContext* ownerCtx,
+                            size_t stackSize = 2 * 1024 * 1024)
+        {
+            if (!f.Stack.UsableBottom)
+            {
+                f.Stack = AllocateFiberStack(stackSize);
+                if (!f.Stack.UsableBottom)
+                {
+                    LH_LOG(Jobs, critical, "FiberStack allocation failed; fiber left unarmed");
+                    f.Context = nullptr;
+                    return false;
+                }
+            }
+            f.Args = args;
+            f.PinnedThreadIndex = ~0u;
+            f.IsFinished = false;
+            f.State = 0;
+            f.WaitCounter = nullptr;
+            f.WaitTarget = 0;
+            f.StackBottom = f.Stack.UsableBottom;
+            f.StackSize = f.Stack.UsableSize;
+            f.Context = make_fcontext(f.Stack.StackTop, f.Stack.UsableSize, entry, args);
+            fcontext_set_owner(f.Context, ownerCtx);
+            return true;
+        }
+
         static void Destroy(Fiber& f)
         {
             FreeFiberStack(f.Stack);

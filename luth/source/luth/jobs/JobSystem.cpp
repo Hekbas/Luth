@@ -93,6 +93,13 @@ namespace Luth::JobSystem
         // Global High-Priority Queue (Lock-Free MPMC)
         MPMCQueue<Job, HIGH_QUEUE_SIZE> HighQueue;
 
+        // V4: one work-available epoch for every kind of insertion (high queue, local deque, ready list).
+        // Idle workers WaitOnAddress on it; NotifyWork bumps it and wakes only when someone sleeps.
+        // invariant: both counters are seq_cst so a sleeper either sees the push in its pre-sleep scan or
+        // the producer sees the sleeper and wakes it; see arch/fiber-system.md (V4).
+        std::atomic<u32> WorkEpoch{ 0 };
+        std::atomic<u32> Sleepers{ 0 };
+
         // Ready Fibers (waiting fibers whose counter reached target)
         Fiber* ReadyFibers[MAX_FIBERS];
         u32 ReadyFiberCount = 0;
@@ -190,6 +197,18 @@ namespace Luth::JobSystem
         return &s_Data.FiberPool[index];
     }
 
+    // `all` for insertions a specific worker must see: a ready fiber may be pinned to any of them, and a
+    // parallel-for wants every idle worker, not one.
+    static void NotifyWork(bool all)
+    {
+        s_Data.WorkEpoch.fetch_add(1, std::memory_order_seq_cst);
+        if (s_Data.Sleepers.load(std::memory_order_seq_cst) == 0) return;
+#ifdef _WIN32
+        if (all) WakeByAddressAll(&s_Data.WorkEpoch);
+        else     WakeByAddressSingle(&s_Data.WorkEpoch);
+#endif
+    }
+
     static void FreeFiber(Fiber* fiber)
     {
         u32 index = (u32)(fiber - s_Data.FiberPool);
@@ -258,12 +277,8 @@ namespace Luth::JobSystem
                     s_Data.ReadyFibers[s_Data.ReadyFiberCount++] = waitingFiber;
                 }
 
-                // V4: wake a sleeping worker. WakeByAddressSingle pairs with the WaitOnAddress in WorkerThreadLoop's idle path.
-                s_Data.HighQueue.GetGeneration();
-                u32 gen = s_Data.HighQueue.GetGeneration();
-#ifdef _WIN32
-                WakeByAddressSingle(s_Data.HighQueue.GetGenerationPtr());
-#endif
+                // V4: the fiber may be pinned to a worker that is asleep, so wake them all.
+                NotifyWork(true);
 
                 waitingFiber = next;
             }
@@ -438,23 +453,26 @@ namespace Luth::JobSystem
                 Fiber* fiber = AllocateFiber();
                 if (!fiber)
                 {
-                    // Pool exhausted: push job back and spin
-                    s_Data.HighQueue.TryPush(job);
+                    // Pool exhausted: the job must go back, a dropped push loses it
+                    while (!s_Data.HighQueue.TryPush(job)) _mm_pause();
                     _mm_pause();
                     continue;
                 }
-
-                // Destroy old fiber + reset stack. Destroy is idempotent on both backends.
-                Fiber::Destroy(*fiber);
 
                 // Store job in per-fiber storage (NOT thread_local; survives fiber yield)
                 u32 fiberIndex = (u32)(fiber - s_Data.FiberPool);
                 s_Data.FiberJobs[fiberIndex] = job;
 
-                // Pre-compute fiber's owning JobContext so Create can patch the gs:[0x28] save slot; first resume restores it into TIB.
+                // Re-arm the pooled fiber on its own stack; the owning JobContext is patched into the
+                // gs:[0x28] save slot so the first resume restores it into the TIB.
                 JobContext* fiberCtx = GetFiberContext(fiber);
-                *fiber = Fiber::Create(FiberEntryPoint, &s_Data.FiberJobs[fiberIndex],
-                                        fiberCtx);
+                if (!Fiber::Prepare(*fiber, FiberEntryPoint, &s_Data.FiberJobs[fiberIndex], fiberCtx))
+                {
+                    FreeFiber(fiber);
+                    while (!s_Data.HighQueue.TryPush(job)) _mm_pause();
+                    NotifyWork(false);
+                    continue;
+                }
 
                 *fiberCtx = {};
                 fiberCtx->ThreadIndex = workerIndex;
@@ -478,27 +496,33 @@ namespace Luth::JobSystem
             // Priority 5: idle, wait for work (V4)
 #ifdef _WIN32
             {
-                // V4: Compare-and-wait pattern to prevent lost wakeups
-                u32 gen = s_Data.HighQueue.GetGeneration();
+                // V4 compare-and-wait: announce the sleep, snapshot the epoch, then re-scan everything this
+                // worker could run. Any insertion after the snapshot changes the epoch, so WaitOnAddress
+                // returns at once instead of sleeping through it.
+                s_Data.Sleepers.fetch_add(1, std::memory_order_seq_cst);
+                u32 gen = s_Data.WorkEpoch.load(std::memory_order_seq_cst);
 
-                // Double-check: is there work now?
-                if (!s_Data.HighQueue.IsEmpty())
-                    continue;
-
+                bool workVisible = !s_Data.HighQueue.IsEmpty();
+                if (!workVisible)
                 {
+                    // Only fibers this worker may resume count: a fiber pinned elsewhere is its owner's to
+                    // run, and treating it as work is what made idle workers spin on this lock.
                     SpinLockGuard lock(s_Data.ReadyFibersLock);
-                    if (s_Data.ReadyFiberCount > 0)
-                        continue;
+                    for (u32 i = 0; i < s_Data.ReadyFiberCount && !workVisible; ++i)
+                    {
+                        const Fiber* f = s_Data.ReadyFibers[i];
+                        workVisible = !f->IsPinned() || f->PinnedThreadIndex == workerIndex;
+                    }
                 }
+                for (u32 v = 0; v < s_Data.ThreadCount && !workVisible; ++v)
+                    workVisible = v != workerIndex && !s_Data.Workers[v].LocalDeque->IsEmpty();
 
-                // Sleep until generation changes (new work arrives)
-                SetWorkerState(workerIndex, WorkerState::Sleeping);
-                WaitOnAddress(
-                    s_Data.HighQueue.GetGenerationPtr(),
-                    &gen,
-                    sizeof(gen),
-                    1 // 1ms timeout to check for shutdown
-                );
+                if (!workVisible)
+                {
+                    SetWorkerState(workerIndex, WorkerState::Sleeping);
+                    WaitOnAddress(&s_Data.WorkEpoch, &gen, sizeof(gen), 1 /* ms, rounds up to the OS tick; shutdown backstop */);
+                }
+                s_Data.Sleepers.fetch_sub(1, std::memory_order_seq_cst);
             }
 #else
             _mm_pause();
@@ -568,6 +592,7 @@ namespace Luth::JobSystem
         LH_PROFILE_FIBER_LEAVE;
 
         // Wake all sleeping workers
+        NotifyWork(true);
 #ifdef _WIN32
         WakeByAddressAll(s_Data.HighQueue.GetGenerationPtr());
 #endif
@@ -620,7 +645,9 @@ namespace Luth::JobSystem
 
         if (priority == Priority::Normal && !t_IsMainThread)
         {
-            // Push to local deque (worker-thread path)
+            // Push to local deque (worker-thread path). No wake: a lone job is usually waited on by its
+            // pusher, which runs it inline (V5). Waking a thief here lets it steal every level of a nested
+            // wait chain, each level then pins its own fiber, and a deep chain exhausts the fiber pool.
             s_Data.Workers[t_WorkerIndex].LocalDeque->Push(job);
         }
         else
@@ -628,6 +655,7 @@ namespace Luth::JobSystem
             // High/Low priority: global queue. Spin-retry if full.
             while (!s_Data.HighQueue.TryPush(job))
                 _mm_pause(); // Workers are consuming, space will free up
+            NotifyWork(false);
         }
     }
 
@@ -663,6 +691,10 @@ namespace Luth::JobSystem
                     _mm_pause();
             }
         }
+        // A parallel-for is only parallel if the idle workers hear about it; inline helping would otherwise
+        // run the groups serially until a sleeper's timeout. A single group follows Execute's rule.
+        if (groupCount > 1 || priority != Priority::Normal || t_IsMainThread)
+            NotifyWork(groupCount > 1);
     }
 
     void WaitForCounter(Counter* counter, u32 targetValue)
