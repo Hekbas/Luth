@@ -100,6 +100,13 @@ public uint PcgHash(uint v)
 }
 public float RandFromSeed(inout uint seed) { seed = PcgHash(seed); return float(seed) * (1.0 / 4294967296.0); }
 
+// Per-pass stream: the same pixel + frame hashed with a pass salt, so GI, reflections and DI do not draw
+// correlated random numbers at one pixel (they used to share PcgHash(pixel ^ frame * k) verbatim).
+public uint PassSeed(uint flatIdx, uint frameSeed, uint passSalt)
+{
+    return PcgHash(flatIdx ^ (frameSeed * 2654435761u) ^ PcgHash(passSalt + 0x9E3779B9u));
+}
+
 // Octahedral decode: inverse of slim_gbuffer.frag OctEncode.
 public float3 OctDecode(float2 enc)
 {
@@ -156,6 +163,14 @@ public float LightTotalPower(ByteAddressBuffer lb) { return asfloat(lb.Load(44))
 uint TrisBaseBytes(ByteAddressBuffer lb)  { return 48u + lb.Load(32) * 32u + lb.Load(36) * 64u; }
 uint AliasBaseBytes(ByteAddressBuffer lb) { return TrisBaseBytes(lb) + lb.Load(40) * 64u; }
 
+// A reservoir's light index is only meaningful against the light buffer it was drawn from; read against
+// this frame's buffer after a light was removed it can point past the end (undefined, robustness is off).
+public bool LightIndexValid(ByteAddressBuffer lb, uint lightIndex)
+{
+    uint j = lightIndex & LIGHT_INDEX_MASK;
+    return ((lightIndex & LIGHT_TYPE_TRI) != 0u) ? (j < lb.Load(40)) : (j < lb.Load(32));
+}
+
 public PointLightData LoadPointL(ByteAddressBuffer lb, uint j)
 {
     uint b = 48u + j * 32u;
@@ -191,6 +206,11 @@ public uint AliasSelect(ByteAddressBuffer lb, uint i, float u, out float pmf)
 public LightSample ReSampleLight(ByteAddressBuffer lb, uint lightIndex, uint uvPacked, float3 receiverPos)
 {
     LightSample s;
+    if (!LightIndexValid(lb, lightIndex))
+    {
+        s.L = float3(0.0, 0.0, 1.0); s.dist = 1.0; s.Li = float3(0.0, 0.0, 0.0);
+        return s;
+    }
     if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
     {
         TriLight t = LoadTriL(lb, lightIndex & LIGHT_INDEX_MASK);

@@ -26,6 +26,7 @@ struct PC
     int      gbufferScale;     // 1 = full-res; 2 = half-res DI (G-buffer reads remap to full)
     int      dispatchW;
     int      dispatchH;
+    uint     historyValid;     // 0 when the light set changed: history may name a different light
 };
 [[vk::push_constant]] PC pc;
 
@@ -76,13 +77,13 @@ void main(uint3 tid : SV_DispatchThreadID)
         // NO_LIGHT prev is still a valid BASIC domain (it owes its M to piSum), so the light-index test is
         // kept separate below: gate domain inclusion on confidence, not on the realized sample (RTXDI).
         float currLin = LinearizeDepth(depth);
-        geomValid = pr.M > 0u
+        geomValid = pc.historyValid != 0u && pr.M > 0u
                  && abs(currLin - LinearizeDepth(pr.histDepth)) < pc.depthThreshold * currLin
                  && dot(OctDecode(UnpackOctN(pr.histOctN)), N) > pc.normalThreshold;
     }
-    bool lightValid = geomValid && pr.lightIndex != RESTIR_NO_LIGHT;
+    bool lightValid = geomValid && pr.lightIndex != RESTIR_NO_LIGHT && LightIndexValid(g_Lights, pr.lightIndex);
 
-    uint seed = PcgHash(flatIdx ^ (pc.frameSeed * 2654435761u));
+    uint seed = PassSeed(flatIdx, pc.frameSeed, 1u);
 
     // RTXDI BASIC (generalized balance heuristic) over two domains: this pixel (canonical) and the
     // reprojected previous surface. Streaming weights use each candidate's target at the canonical pixel;

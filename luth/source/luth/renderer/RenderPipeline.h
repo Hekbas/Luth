@@ -254,6 +254,9 @@ namespace Luth
         // samplers + reservoir SSBOs + DI storage image.
         Memory::GPUSubRegion restirReservoir{};
         u32 restirReservoirTag = 0;
+        // Point and triangle light counts the DI history was built against. Reservoirs hold raw light
+        // indices, so a different count means history may name another light; temporal reuse is skipped.
+        u64 restirLightSig = ~u64(0);
         // Spatial-reuse output AND temporal history (post-spatial topology): temporal reads it as
         // prev (Set 2 b4), spatial overwrites it (b6, RG WAR barrier on the shared import), shade
         // consumes it; it then persists as next frame's history with final visibility already folded

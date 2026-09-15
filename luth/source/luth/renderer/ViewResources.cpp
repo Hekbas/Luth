@@ -712,9 +712,21 @@ namespace Luth
                 toGen[i].srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
                 toGen[i].dstAccessMask       = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             }
+            // Reservoirs persist across frames and the temporal passes read last frame's on frame 0. Recycled
+            // device memory is not zero, so a stale reservoir could pass validation with a light index past
+            // the current light buffer; M = 0 everywhere makes the first history read an empty one.
+            const Memory::GPUSubRegion reservoirs[] = { vr.restirReservoir, vr.restirSpatial,
+                                                        vr.restirGiReservoir, vr.restirGiSpatial };
+            for (const auto& r : reservoirs)
+                if (r.buffer != VK_NULL_HANDLE && r.size > 0)
+                    vkCmdFillBuffer(cmd, r.buffer, r.offset, r.size, 0u);   // sizes are W*H*{32,64} B
+            VkMemoryBarrier fillDone{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+            fillDone.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            fillDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                 0, 0, nullptr, 0, nullptr, kClearCount + 1, toGen);
+                                 0, 1, &fillDone, 0, nullptr, kClearCount + 1, toGen);
         });
     }
 

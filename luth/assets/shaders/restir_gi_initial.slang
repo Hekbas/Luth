@@ -91,7 +91,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
     float3 worldPos = worldH.xyz / worldH.w;
 
-    uint seed = PcgHash(flatIdx ^ (pc.frameSeed * 2654435761u));
+    uint seed = PassSeed(flatIdx, pc.frameSeed, 3u);
 
     // Cosine-sample one bounce; pdf = cos/pi. Sequence the two stream draws into locals (argument
     // evaluation order is unspecified, so an inline float2(rand, rand) would pick u.x/u.y arbitrarily).

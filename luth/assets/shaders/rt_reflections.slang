@@ -127,7 +127,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 worldPos = worldH.xyz / worldH.w;
     float3 V        = normalize(ubo.cameraPos - worldPos);
 
-    uint seed = PcgHash((uint(pixel.y) * uint(size.x) + uint(pixel.x)) ^ (pc.frameSeed * 2654435761u));
+    uint seed = PassSeed(uint(pixel.y) * uint(size.x) + uint(pixel.x), pc.frameSeed, 6u);
 
     // GGX-VNDF reflection ray: sample a visible half-vector in tangent space (N = +Z), reflect V.
     float3 t, bt; BranchlessONB(N, t, bt);

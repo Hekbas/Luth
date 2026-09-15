@@ -111,7 +111,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
         const uint  neighbours = min(pc.neighboursRadius & 0xFFFFu, GI_MAX_DOMAINS - 1u);
         const float radius     = float(pc.neighboursRadius >> 16);
 
-        uint seed = PcgHash(flatIdx ^ (pc.frameSeed * 2654435761u));
+        uint seed = PassSeed(flatIdx, pc.frameSeed, 4u);
 
         // IGN-rotated Vogel disk (Jimenez 2014): blue-noise neighbour placement decorrelates the reuse set
         // between adjacent pixels (matches the DI spatial pass).
