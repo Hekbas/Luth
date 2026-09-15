@@ -16,6 +16,7 @@ namespace Luth
     class RenderPipeline;
     class FrameTargets;
     struct ViewResources;
+    struct RenderSnapshot;
     namespace RG { class RenderGraph; }
 
     // Houses RT-domain state: per-frame TLAS rebuild + skinned-BLAS refit on AsyncCompute with
@@ -38,6 +39,10 @@ namespace Luth
         // TlasBuilder::RefitSkinnedBLASes -> TlasBuilder::BuildTlas. Snapshot is read through
         // RenderingSystem::GetActiveSnapshot() inside the execute body.
         void AddTlasBuildPass(RG::RenderGraph& rg);
+
+        // CPU half of the frame's TLAS, once per frame, before any view writes Set 0 or captures the geometry
+        // table address: the handle those bind must be the one this frame's TLAS pass builds, not last frame's.
+        void PrepareTlas(const RenderSnapshot& snapshot, u64 frameAbs, bool markEmitters);
 
         // Registers the RT sun-shadow compute pass on AsyncCompute. Imports the per-view sunShadowMask
         // + reads SceneDepth + SlimNormal; the shader reads TLAS via static descriptor binding
@@ -99,6 +104,7 @@ namespace Luth
         RenderPipeline* m_Pipeline      = nullptr;
         TlasBuildResult m_LastResult{};
         u64             m_BlasReadyGeneration = 0;  // ++ when a deferred BLAS first-builds; forces one TLAS rebuild (H1)
+        u64             m_LastPrepareFrame = ~u64(0);
         u64             m_LastBuildFrame = ~u64(0);  // TLAS is scene-global; guard short-circuits the
                                                      // second view's rebuild. RT shadow trace is per-view
                                                      // (each view's depth/camera/mask differ) so no guard.

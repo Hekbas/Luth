@@ -98,6 +98,17 @@ namespace Luth
             const VKAccelerationStructure*   blas = nullptr;
         };
 
+        // TLAS build arguments, heap-allocated so they outlive BuildTlas until RecordBuild consumes them.
+        struct BuildCtx
+        {
+            VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
+            VkAccelerationStructureGeometryKHR          geom{
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
+            VkAccelerationStructureBuildRangeInfoKHR    range{};
+            const VkAccelerationStructureBuildRangeInfoKHR* pRange = nullptr;
+        };
+
         ResolvedMesh Resolve(const MeshDrawSnapshot& inst)
         {
             ResolvedMesh r;
@@ -134,11 +145,15 @@ namespace Luth
         std::vector<RefitEntry> entries;
         entries.reserve(instances.size());
         u64 totalScratch = 0;
+        // Deformable BLASes are per mesh, not per instance, so two instances of one mesh resolve to the same
+        // BLAS; listing it twice as src+dst in one build call is invalid usage. One entry per BLAS.
+        std::unordered_set<const VKAccelerationStructure*> seen;
         for (const auto& inst : instances)
         {
             if (!inst.isSkinned && !inst.isDeformable) continue;
             ResolvedMesh r = Resolve(inst);
             if (!r.blas || !r.blas->IsDeformable()) continue;
+            if (!seen.insert(r.blas).second) continue;
 
             // The deform compute reads the source VB/IB; gate on their upload so neither the deform nor the
             // first build reads a not-yet-resident buffer. Not ready -> skip this frame (stays unbuilt).
@@ -244,8 +259,7 @@ namespace Luth
         return firstBuilt;
     }
 
-    TlasBuildResult TlasBuilder::BuildTlas(VkCommandBuffer cmd,
-                                           std::span<const MeshDrawSnapshot> instances,
+    TlasBuildResult TlasBuilder::BuildTlas(std::span<const MeshDrawSnapshot> instances,
                                            u32 frameAbs,
                                            const TlasBuildResult& prev,
                                            u64 blasReadyGen,
@@ -254,7 +268,11 @@ namespace Luth
         const u64 hash = HashInstances(instances, markEmitters);
         // A newly first-built BLAS changes the ready-generation but not the instance hash; force one rebuild
         // when the generation advances so the now-ready BLAS is gathered, then hash-reuse resumes.
-        if (prev.tlas != VK_NULL_HANDLE && hash == prev.instanceHash && blasReadyGen == prev.blasReadyGen)
+        bool anyDeformable = false;
+        for (const auto& inst : instances)
+            if (inst.isSkinned || inst.isDeformable) { anyDeformable = true; break; }
+        if (!anyDeformable && prev.tlas != VK_NULL_HANDLE && hash == prev.instanceHash
+            && blasReadyGen == prev.blasReadyGen)
         {
             TlasBuildResult r = prev;
             r.reused = true;
@@ -407,15 +425,6 @@ namespace Luth
         // range structs until the command executes on the GPU; stack-local versions would die after
         // BuildTlas returns and subsequent passes' stack frames could clobber the bytes. The block
         // is freed via PushDeletion (N+2 frames out, same lifetime as the storage buffer).
-        struct BuildCtx
-        {
-            VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
-                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-            VkAccelerationStructureGeometryKHR          geom{
-                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-            VkAccelerationStructureBuildRangeInfoKHR    range{};
-            const VkAccelerationStructureBuildRangeInfoKHR* pRange = nullptr;
-        };
         auto* ctx_ = new BuildCtx;
 
         // Geometry desc for the TLAS: INSTANCES type points at the packed instance buffer.
@@ -498,11 +507,19 @@ namespace Luth
 
         ctx_->range.primitiveCount = primitiveCount;
         ctx_->pRange = &ctx_->range;
-        rt.vkCmdBuildAccelerationStructuresKHR(cmd, 1, &ctx_->buildInfo, &ctx_->pRange);
+        result.pendingBuild = ctx_;
 
         // Heap context retires N+2 frames out; by then the GPU has long finished the build.
         VulkanContext::Get().PushDeletion([ctx_]() { delete ctx_; });
 
         return result;
+    }
+
+    void TlasBuilder::RecordBuild(VkCommandBuffer cmd, TlasBuildResult& result)
+    {
+        if (!result.pendingBuild) return;
+        auto* c = static_cast<BuildCtx*>(result.pendingBuild);
+        VulkanContext::Get().GetRtFn().vkCmdBuildAccelerationStructuresKHR(cmd, 1, &c->buildInfo, &c->pRange);
+        result.pendingBuild = nullptr;
     }
 }

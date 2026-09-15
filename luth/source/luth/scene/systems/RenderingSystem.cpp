@@ -258,6 +258,10 @@ namespace Luth
         // Must precede the per-view UBO writes below; they read m_CurrentViewResources, which PrepareForTargets sets.
         m_Pipeline->PrepareForTargets(*view.targets);
 
+        // The TLAS handle and geometry table must exist before Set 0 binding 6 and the RT push constants
+        // capture them, or the view traces last frame's TLAS.
+        m_Pipeline->PrepareFrameTlas(view, lighting->GetShadowParams());
+
         // Light UBO (Set 3) is hoisted to Update: view-independent, and a single global Set 3 would
         // race across views otherwise.
         m_Pipeline->UpdateGlobalUniforms(view.camera, lighting->GetCascades(), lighting->GetShadowParams());

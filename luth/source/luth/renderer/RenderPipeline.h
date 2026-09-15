@@ -436,6 +436,10 @@ namespace Luth
         // on this Pipeline for the remainder of the view (Execute + CaptureSnapshot read them through
         // m_FrameCascades / m_FrameShadowParams).
         void UpdateGlobalUniforms(const CameraParams& camera, const CascadeData& cascades, const DirectionalLightShadowParams& shadowParams);
+        // Whether this view's graph builds the TLAS (any RT consumer on). One definition for both callers.
+        bool NeedsTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams) const;
+        // Prepares this frame's TLAS when the view needs it. Call before UpdateGlobalUniforms.
+        void PrepareFrameTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams);
         void UpdatePostProcessUBO();
         void UpdateGTAOUBO();
         // Allocates this frame's Object + Indirect regions from GPUTaggedPageAllocator, populates them from

@@ -184,6 +184,24 @@ namespace Luth
         RegisterNamedTextures();
     }
 
+    bool RenderPipeline::NeedsTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams) const
+    {
+        // Any RT consumer: RT shadows / ReSTIR DI/GI / PathTrace / reflections / volumetric RT fog shadows.
+        // The per-view fog toggle gates the volumetric term so a fog-off view does not build a TLAS the
+        // (then-unregistered) scatter pass would never read.
+        const bool runRtShadows = shadowParams.mode == ShadowingMode::RtShadows && shadowParams.castShadows;
+        return runRtShadows || m_Restir.IsEnabled() || m_RestirGi.IsEnabled()
+            || m_PathTrace.IsEnabled() || m_Reflections.IsEnabled()
+            || (view.camera.enableVolumetricFog && m_Volumetric.IsRtShadowsEnabled());
+    }
+
+    void RenderPipeline::PrepareFrameTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams)
+    {
+        if (!NeedsTlas(view, shadowParams)) return;
+        const bool markEmitters = m_System.GetEmissiveLightSettings().enabled && m_System.GetRestirSettings().enabled;
+        m_Rt.PrepareTlas(m_System.GetActiveSnapshot(), Renderer::GetFrameData()->GetRenderFrameIndex(), markEmitters);
+    }
+
     GPUTimerPool& RenderPipeline::ViewTimers()
     {
         if (!m_CurrentViewResources) return m_GPUTimers;
@@ -360,15 +378,8 @@ namespace Luth
         // not execution ordering. Multi-view guard inside RtSubsystem short-circuits the second view (TLAS is scene-global).
         const bool runRtShadows = (m_Global.GetShadowParams().mode == ShadowingMode::RtShadows)
                                && m_Global.GetShadowParams().castShadows;
-        // Per-view fog toggle: also gates the volumetric term in needTlas, so a fog-off view doesn't
-        // build a TLAS the (then-unregistered) scatter pass would never read.
         const bool volumetricEnabled = view.camera.enableVolumetricFog;
-        // Build the TLAS whenever ANY RT consumer needs it: RT shadows / ReSTIR DI/GI / PathTrace /
-        // reflections / volumetric RT fog shadows. The RT sun-shadow trace below stays runRtShadows-only.
-        const bool needTlas = runRtShadows || m_Restir.IsEnabled() || m_RestirGi.IsEnabled()
-                            || m_PathTrace.IsEnabled() || m_Reflections.IsEnabled()
-                            || (volumetricEnabled && m_Volumetric.IsRtShadowsEnabled());
-        if (needTlas)
+        if (NeedsTlas(view, m_Global.GetShadowParams()))
             m_Rt.AddTlasBuildPass(rg);
 
         // Volumetric chain: gated by per-view editor toggle. When off the inject + integrate + composite passes
