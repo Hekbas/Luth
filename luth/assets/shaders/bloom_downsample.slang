@@ -1,7 +1,7 @@
 // Bloom pyramid downsample: Jimenez "Next Gen Post Processing in CoD:AW" 13-tap filter.
-// The scene -> mip0 step sets prefilter: bright-pass (soft-knee threshold) + Karis partial
-// average over the 5 box groups, which suppresses fireflies at the brightest source. Later
-// mip[i] -> mip[i+1] steps run the plain 13-tap. see arch/rendering-pipeline.md (PostProcess).
+// The scene -> mip0 step sets prefilter: a Karis average over the 5 box groups (firefly suppression that
+// stays a weighted MEAN, so a uniform field passes unchanged) and an optional soft-knee bright-pass.
+// Later mip[i] -> mip[i+1] steps run the plain 13-tap. see arch/rendering-pipeline.md (PostProcess).
 
 import harness_inject;
 
@@ -12,7 +12,7 @@ struct PC
 {
     float2 srcTexel;   // 1 / sourceResolution; tap spacing (source is 2x the dest extent)
     int2   dstSize;    // dest extent, for the dispatch bounds + UV denominator
-    float  threshold;  // bright-pass cutoff (prefilter only)
+    float  threshold;  // bright-pass cutoff (prefilter only); <= 0 disables it
     float  knee;       // soft-knee half-width (prefilter only)
     uint   prefilter;  // 1 -> apply threshold + Karis on the scene -> mip0 step
     int    inject;     // harness synthetic input on the prefilter step (see common/harness_inject)
@@ -58,22 +58,27 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 result;
     if (pc.prefilter != 0u)
     {
-        // 5 box groups (each a 2x2 average), pre-weighted by the CoD kernel (center 0.5, corners
-        // 0.125 each), then Karis-weighted to kill fireflies before they pollute the chain.
-        float3 g0 = (a + b + d + e) * (0.125 / 4.0);
-        float3 g1 = (b + c + e + f) * (0.125 / 4.0);
-        float3 g2 = (d + e + g + h) * (0.125 / 4.0);
-        float3 g3 = (e + f + h + i) * (0.125 / 4.0);
-        float3 g4 = (j + k + l + m) * (0.500 / 4.0);
-        result = g0 * KarisWeight(g0) + g1 * KarisWeight(g1) + g2 * KarisWeight(g2)
-               + g3 * KarisWeight(g3) + g4 * KarisWeight(g4);
+        // 5 box groups (each a 2x2 mean) with the CoD kernel weights (center 0.5, corners 0.125). The Karis
+        // weight comes from each box's own mean, and the sum is divided by the total weight: a weighted
+        // average that damps a lone firefly without compressing a broad bright area.
+        float3 g0 = (a + b + d + e) * 0.25;
+        float3 g1 = (b + c + e + f) * 0.25;
+        float3 g2 = (d + e + g + h) * 0.25;
+        float3 g3 = (e + f + h + i) * 0.25;
+        float3 g4 = (j + k + l + m) * 0.25;
+        float w0 = 0.125 * KarisWeight(g0), w1 = 0.125 * KarisWeight(g1), w2 = 0.125 * KarisWeight(g2);
+        float w3 = 0.125 * KarisWeight(g3), w4 = 0.5 * KarisWeight(g4);
+        result = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / (w0 + w1 + w2 + w3 + w4);
 
-        // Soft-knee bright-pass (Unity recipe): keep only the over-threshold energy, smoothly.
-        float br   = dot(result, LUMA);
-        float soft = clamp(br - pc.threshold + pc.knee, 0.0, 2.0 * pc.knee);
-        soft       = soft * soft / (4.0 * pc.knee + 1e-4);
-        result    *= max(soft, br - pc.threshold) / max(br, 1e-4);
-        result     = max(result, 0.0);
+        // Optional soft-knee bright-pass (Unity recipe), off by default: physically every pixel scatters.
+        if (pc.threshold > 0.0)
+        {
+            float br   = dot(result, LUMA);
+            float soft = clamp(br - pc.threshold + pc.knee, 0.0, 2.0 * pc.knee);
+            soft       = soft * soft / (4.0 * pc.knee + 1e-4);
+            result    *= max(soft, br - pc.threshold) / max(br, 1e-4);
+            result     = max(result, 0.0);
+        }
     }
     else
     {

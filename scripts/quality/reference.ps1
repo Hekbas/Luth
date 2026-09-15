@@ -161,7 +161,7 @@ if ($Suites -contains 'display') {
             $tag = "display_op${op}_inj${inj}"
             $code = Invoke-Shot @($Project, '--scene', $scene, '--width', '512', '--height', '288', '--frames', '4',
                                   '--set', "harness.inject=$inj", '--set', "postProcess.tonemapOp=$op",
-                                  '--set', 'postProcess.bloomStrength=0', '--ldr-metrics', "$Out\$tag.json",
+                                  '--set', 'postProcess.bloomIntensity=0', '--ldr-metrics', "$Out\$tag.json",
                                   '--shot', "$Out\$tag.png") "$Out\$tag.log"
             $j = Read-Json "$Out\$tag.json"
             if (-not $j) { Add-Row 'display' $tag 'ldr metrics' $null '' (Status-For $code $false); continue }
@@ -181,7 +181,8 @@ if ($Suites -contains 'display') {
     foreach ($bloom in 0, 1) {
         $tag = "display_uniform_bloom$bloom"
         $code = Invoke-Shot @($Project, '--scene', $scene, '--width', '512', '--height', '288', '--frames', '4',
-                              '--set', 'harness.inject=1', '--set', "postProcess.bloomStrength=$(if ($bloom) {0.5} else {0})",
+                              '--set', 'harness.inject=1', '--set', 'postProcess.bloomThreshold=0',
+                              '--set', "postProcess.bloomIntensity=$(if ($bloom) {0.5} else {0})",
                               '--ldr-metrics', "$Out\$tag.json") "$Out\$tag.log"
         $j = Read-Json "$Out\$tag.json"
         $codes[$bloom] = if ($j) { $j.meanCode[1] } else { $null }

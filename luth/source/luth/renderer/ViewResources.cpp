@@ -318,7 +318,7 @@ namespace Luth
 
         // Bloom pyramid mips: RGBA16F STORAGE+SAMPLED, mip[0] at half-res then halving each level.
         // STORAGE for the compute prefilter/down/up imageStore + SAMPLED (ctor) for the next stage's
-        // filtered taps. The ctor leaves them SHADER_READ_ONLY, so the bloomStrength==0 skip (passes
+        // filtered taps. The ctor leaves them SHADER_READ_ONLY, so the bloomIntensity==0 skip (passes
         // not registered) keeps the composite's stale bloom binding valid; no bootstrap clear needed
         // (every mip is fully written before read each frame; no cross-frame dependency).
         for (u32 i = 0; i < ViewResources::kBloomMipCount; ++i)

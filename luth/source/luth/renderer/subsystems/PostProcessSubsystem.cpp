@@ -337,7 +337,7 @@ namespace Luth
         const auto& s = m_Pipeline->GetSystem().GetPostProcessSettings();
         PostProcessUBO ubo{};
         ubo.bloomThreshold      = s.bloomThreshold;
-        ubo.bloomStrength       = s.bloomStrength;
+        ubo.bloomIntensity      = s.bloomIntensity;
         ubo.exposure            = s.exposure;
         ubo.contrast            = s.contrast;
         ubo.saturation          = s.saturation;
@@ -349,11 +349,12 @@ namespace Luth
         ubo.vignetteAmount      = s.vignetteAmount;
         ubo.vignetteHardness    = s.vignetteHardness;
         ubo.grainAmount         = s.grainAmount;
-        ubo.sharpness           = s.sharpness;
         ubo.chromaticAberration = s.chromaticAberration;
         ubo.time                = Time::GetTime();
         ubo.injectMode          = HarnessRenderSettings::Get().inject;
         ubo.frameIndex          = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
+        ubo.viewportSize[0]     = vr->width;
+        ubo.viewportSize[1]     = vr->height;
 
         // invariant: the composite UBO write rides one tagged-heap region against the per-frame slot.
         auto* jobCtx = JobSystem::GetCurrentJobContext();

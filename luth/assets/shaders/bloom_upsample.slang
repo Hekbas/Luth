@@ -1,6 +1,6 @@
-// Bloom pyramid upsample: CoD:AW 3x3 tent filter with a scatter radius, accumulated additively
-// back up the chain. Tent-filters the smaller source mip and adds it onto the larger dest mip
-// in place (the dest already holds its downsample content). see arch/rendering-pipeline.md.
+// Bloom pyramid upsample: CoD:AW 3x3 tent filter with a scatter radius, blended back up the chain.
+// Tent-filters the smaller source mip and averages it into the larger dest mip in place, so mip0 ends as
+// a normalised mix of every level (weights 1/2, 1/4, ... summing to 1). see arch/rendering-pipeline.md.
 
 [[vk::binding(0, 0)]] Sampler2D u_Src;   // smaller mip (one level down)
 [[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> u_Dst;   // larger mip, read-modify-write
@@ -36,5 +36,5 @@ void main(uint3 tid : SV_DispatchThreadID)
     s *= (1.0 / 16.0);
 
     float3 base = u_Dst[tid.xy].rgb;
-    u_Dst[tid.xy] = float4(base + s, 1.0);
+    u_Dst[tid.xy] = float4(0.5 * (base + s), 1.0);
 }

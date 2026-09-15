@@ -47,11 +47,10 @@ namespace Luth
 
         template<typename J> void Visit(J& j, PostProcessSettings& s)
         {
-            F(bloomThreshold); F(bloomStrength); F(bloomRadius);
+            F(bloomThreshold); F(bloomIntensity); F(bloomRadius);
             FE(tonemapOp); F(exposure); F(contrast); F(saturation);
-            F(shadowBalance); F(midtoneBalance); F(highlightBalance);
             F(vignetteAmount); F(vignetteHardness); F(grainAmount);
-            F(sharpness); F(chromaticAberration);
+            F(chromaticAberration);
             F(specularAaEnabled); F(specularAaSigma);
             F(taaEnabled); F(taaTemporalAlpha);
             // gtao is a sibling section, not flattened in here: --set takes a single <section>.<field>,

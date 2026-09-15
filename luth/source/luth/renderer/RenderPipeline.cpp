@@ -591,7 +591,7 @@ namespace Luth
         // Bloom is skipped at strength 0 (composite adds bloom x strength; AddCompositePass guards an
         // invalid handle) and for every non-Lit mode: bloom is a radiance effect that smears over data
         // views and clutters radiance debug. Reads PRE-grid color so grid lines don't bloom.
-        RG::ResourceHandle bloomResult = (m_System.GetPostProcessSettings().bloomStrength > 0.0f
+        RG::ResourceHandle bloomResult = (m_System.GetPostProcessSettings().bloomIntensity > 0.0f
                                           && shadeMode == ShadeMode::Lit)
                                          ? m_PostProcess.AddBloomPasses(rg, hdrForPost)
                                          : RG::ResourceHandle{};
