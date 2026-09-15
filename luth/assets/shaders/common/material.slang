@@ -173,6 +173,35 @@ public MaterialInputs EvalMaterialChannels<F : ITexFetch>(GPUMaterialData m, flo
     return mi;
 }
 
+// Range-sanitise a graph's MaterialInputs once, after every override, so a node wired straight to a channel
+// obeys the same bounds the stock decode applies (and a NaN collapses to the bound instead of reaching the
+// BRDF). The (1-metallic)(1-transmission) subsurface fold is NOT reapplied: the stock decode already folded
+// the colour the graph starts from, and codegen folds only a graph-driven subsurface colour.
+public MaterialInputs SanitizeMaterialInputs(MaterialInputs mi)
+{
+    mi.baseColor           = max(mi.baseColor, 0.0);
+    mi.metallic            = saturate(mi.metallic);
+    mi.roughness           = clamp(mi.roughness, 0.04, 1.0);
+    mi.specular            = saturate(mi.specular);
+    mi.occlusion           = saturate(mi.occlusion);
+    mi.emissive            = max(mi.emissive, 0.0);
+    mi.clearcoat           = saturate(mi.clearcoat);
+    mi.clearcoatRoughness  = clamp(mi.clearcoatRoughness, 0.04, 1.0);
+    mi.anisotropy          = clamp(mi.anisotropy, -1.0, 1.0);
+    mi.transmission        = saturate(mi.transmission);
+    mi.ior                 = clamp(mi.ior, 1.0, 4.0);
+    mi.thickness           = max(mi.thickness, 0.0);
+    mi.attenuationColor    = saturate(mi.attenuationColor);
+    mi.attenuationDistance = max(mi.attenuationDistance, 0.0);
+    mi.sheenColor          = saturate(mi.sheenColor);
+    mi.sheenRoughness      = clamp(mi.sheenRoughness, 0.04, 1.0);
+    mi.subsurfaceColor     = saturate(mi.subsurfaceColor);
+    mi.subsurfaceRadius    = max(mi.subsurfaceRadius, 0.0);
+    mi.subsurfaceThickness = max(mi.subsurfaceThickness, 0.0);
+    mi.normal              = (dot(mi.normal, mi.normal) > 1e-8) ? normalize(mi.normal) : float3(0.0, 0.0, 1.0);
+    return mi;
+}
+
 // Tangent-space normal -> world via the surface basis (explicit column combo, layout-independent).
 // Identity (0,0,1) returns N exactly, so a flat/unperturbed tangent normal is a no-op.
 public float3 ApplyTangentNormal(float3 tn, float3 T, float3 B, float3 N)
@@ -225,6 +254,9 @@ public struct GtGeomEntry
 // Bit 31 of vertexStride flags an emissive AREA LIGHT (set by TlasBuilder when the feature + ReSTIR DI are
 // on). ReSTIR DI owns such an emitter's direct lighting, so restir_gi_initial drops its on-hit emission seed.
 public bool GtIsEmissiveLight(GtGeomEntry ge) { return (ge.vertexStride & 0x80000000u) != 0u; }
+// Vertex stride in floats with the flag bit stripped. invariant: every vbuf index goes through this; an
+// unmasked read multiplies the index by ~536M floats and walks a raw device address off the buffer.
+public uint GtGeomStride(GtGeomEntry ge) { return (ge.vertexStride & 0x7FFFFFFFu) >> 2u; }
 
 // Surface geometry at a rayQuery COMMITTED hit, pre-normal-map (the wrapper perturbs ns afterward).
 public struct HitGeometry
@@ -284,7 +316,7 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
     HitGeometry g;
     GtGeomEntry ge = geomTable[customIndex];
     g.materialSlot = ge.materialSlot;
-    uint sF = (ge.vertexStride & 0x7FFFFFFFu) >> 2u;   // mask bit 31 (emissive-light flag); floats (72->18, 104->26)
+    uint sF = GtGeomStride(ge);   // floats (72->18, 104->26)
     uint i0 = ge.ibuf[primIndex * 3u + 0u];
     uint i1 = ge.ibuf[primIndex * 3u + 1u];
     uint i2 = ge.ibuf[primIndex * 3u + 2u];
@@ -342,7 +374,7 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
 public float2 AlphaTestUV(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, uint uvSet)
 {
     GtGeomEntry ge = geomTable[customIndex];
-    uint sF  = ge.vertexStride >> 2u;
+    uint sF  = GtGeomStride(ge);
     uint off = (uvSet == 0u) ? 6u : 8u;
     uint i0 = ge.ibuf[primIndex*3u+0u], i1 = ge.ibuf[primIndex*3u+1u], i2 = ge.ibuf[primIndex*3u+2u];
     float3 wgt = float3(1.0 - bary.x - bary.y, bary.x, bary.y);

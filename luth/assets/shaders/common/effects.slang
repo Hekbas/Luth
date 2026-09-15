@@ -36,9 +36,11 @@ public float4 GraphDetailNormal(float4 baseN, float4 detN, float strength)
 
 // Per-channel mask blend of two whole surfaces (UE BlendMaterialAttributes, bounded to MaterialInputs).
 // Normal is a normalized lerp - a spatial here-A-there-B mask blend, not a stack (DetailNormal stacks).
+// invariant: every MaterialInputs field is assigned; o starts as a copy of `a` so a field added to the struct
+// later inherits a defined value instead of garbage (an undefined ior read as 0 once made dielectrics mirrors).
 public MaterialInputs GraphLayerBlend(MaterialInputs a, MaterialInputs b, float t)
 {
-    MaterialInputs o;
+    MaterialInputs o = a;
     o.baseColor = lerp(a.baseColor, b.baseColor, t);
     o.metallic  = lerp(a.metallic,  b.metallic,  t);
     o.roughness = clamp(lerp(a.roughness, b.roughness, t), 0.04, 1.0);
@@ -54,6 +56,11 @@ public MaterialInputs GraphLayerBlend(MaterialInputs a, MaterialInputs b, float 
     o.subsurfaceColor     = lerp(a.subsurfaceColor, b.subsurfaceColor, t);
     o.subsurfaceRadius    = lerp(a.subsurfaceRadius, b.subsurfaceRadius, t);
     o.subsurfaceThickness = lerp(a.subsurfaceThickness, b.subsurfaceThickness, t);
+    o.transmission        = lerp(a.transmission, b.transmission, t);
+    o.ior                 = lerp(a.ior, b.ior, t);
+    o.thickness           = lerp(a.thickness, b.thickness, t);
+    o.attenuationColor    = lerp(a.attenuationColor, b.attenuationColor, t);
+    o.attenuationDistance = lerp(a.attenuationDistance, b.attenuationDistance, t);
     float3 n = lerp(a.normal, b.normal, t);
     o.normal = (dot(n, n) > 1e-8) ? normalize(n) : float3(0.0, 0.0, 1.0);
     return o;
