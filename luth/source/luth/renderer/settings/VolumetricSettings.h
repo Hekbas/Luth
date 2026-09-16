@@ -30,11 +30,10 @@ namespace Luth
         // negative = backscatter. Typical fog: 0.3-0.7.
         f32  anisotropy = 0.7f;
 
-        // Artistic multiplier on in-scatter (single + multi). HG for the directional light leaves off-axis
-        // voxels ~75x dimmer than the sun-axis peak; physically correct but visually dim. UE5 "Scattering
-        // Distribution" / Frostbite expose the same knob. Energy non-conservative when > 1; that's
-        // intentional artistic control.
-        f32  scatteringIntensity = 15.0f;
+        // Artistic multiplier on in-scatter (single + multi). 1 = physical single scattering, so fog
+        // brightness follows from the lights and the medium; anything else is a deliberate, visible override
+        // (energy non-conservative above 1).
+        f32  scatteringIntensity = 1.0f;
 
         // 2nd-order multi-scatter: IBL ambient x extinction (Wronski/Frostbite). 0 = disabled.
         f32  multiScatterIntensity = 0.15f;

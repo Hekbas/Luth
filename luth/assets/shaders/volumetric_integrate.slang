@@ -10,7 +10,7 @@
 
 struct PC
 {
-    float4 nearFarPad;   // x = nearZ, y = farZ
+    float4 nearFarPad;   // x = nearZ, y = farZ, z/w = tan of the half-FOV in x / y
     uint   volDimX, volDimY, volDimZ, _pad;
 };
 [[vk::push_constant]] PC pc;
@@ -31,6 +31,11 @@ void main(uint3 tid : SV_DispatchThreadID)
     const float nearZ = pc.nearFarPad.x;
     const float farZ  = pc.nearFarPad.y;
 
+    // Density is per world metre, so optical depth needs the distance along this column's view ray, not
+    // the view-Z step: at a 16:9 corner the ray is ~1.5x longer than its Z extent.
+    const float2 ndc       = (float2(xy) + 0.5) / float2(volDim.xy) * 2.0 - 1.0;
+    const float  rayPerZ   = length(float3(ndc * pc.nearFarPad.zw, 1.0));
+
     float3 accumRGB  = float3(0.0);
     float  transmit  = 1.0;
     float  prevViewZ = nearZ;
@@ -42,7 +47,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         float4 scat  = volInScatter[voxel];
 
         float currViewZ = SliceToViewZ(uint(z), nearZ, farZ);
-        float dt = max(currViewZ - prevViewZ, 0.0);
+        float dt = max(currViewZ - prevViewZ, 0.0) * rayPerZ;
         prevViewZ = currViewZ;
 
         // Per-step Beer-Lambert. The stored alpha uses the HALF-step transmittance (value at slice center),

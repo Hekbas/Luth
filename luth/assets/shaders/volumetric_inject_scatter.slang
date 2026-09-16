@@ -179,7 +179,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         uint2 lc  = g_ClusterGrid[cid];
         for (uint j = 0u; j < lc.y; ++j)
         {
-            PointLightData p = LoadPoint(g_LightIndex[lc.x + j]);
+            // Spot entries carry SPOT_INDEX_FLAG (bit 31) and index the spot array, which this private
+            // point loader cannot read: masking the flag would evaluate an unrelated point light. Skip them
+            // (no spot light in fog) until fog shares the surface light module.
+            const uint lightIdx = g_LightIndex[lc.x + j];
+            if ((lightIdx & 0x80000000u) != 0u) continue;
+            PointLightData p = LoadPoint(lightIdx);
             float3 toLight = p.position - worldPos;
             float  dist2 = dot(toLight, toLight);
             if (dist2 > p.range * p.range) continue;

@@ -731,13 +731,13 @@ namespace Luth
         shadowCascadePC.offset     = 0;
         shadowCascadePC.size       = sizeof(u32);
 
-        // Position-only attribute with full PBR vertex stride (52 bytes) so the shadow
-        // pipeline can reuse the same VB as PBR draws.
+        // Position-only attribute at the real Vertex stride so the shadow pipeline reads the same VB as
+        // the PBR draws; a hand-counted stride drifts whenever Vertex grows.
         BufferLayout posOnly = { { ShaderDataType::Float3, "a_Position" } };
         auto shadowBindingDescs = posOnly.GetBindingDescriptions();
         auto shadowAttribDescs  = posOnly.GetAttributeDescriptions();
         if (!shadowBindingDescs.empty())
-            shadowBindingDescs[0].stride = sizeof(float) * (3 + 3 + 2 + 2 + 3);
+            shadowBindingDescs[0].stride = sizeof(Vertex);
 
         PipelineConfig shadowConfig;
         shadowConfig.colorFormats = {};
