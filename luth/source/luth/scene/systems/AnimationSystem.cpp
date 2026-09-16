@@ -405,36 +405,30 @@ namespace Luth
         // Persist global transforms for attachments and AABB
         anim.GlobalBoneTransforms = globalTransforms;
 
-        // Compute animated AABB
-        u32 aabbMeshIdx = 0;
-        if (registry.any_of<MeshRenderer>(entity))
-            aabbMeshIdx = registry.get<MeshRenderer>(entity).MeshIndex;
-        if (aabbMeshIdx < model->GetMeshesData().size())
-        {
-            const AABB& bindAABB = model->GetMeshesData()[aabbMeshIdx].BindPoseAABB;
-            if (bindAABB.IsValid())
-            {
-                AABB animated;
-                Vec3 corners[8] = {
-                    { bindAABB.Min.x, bindAABB.Min.y, bindAABB.Min.z },
-                    { bindAABB.Max.x, bindAABB.Min.y, bindAABB.Min.z },
-                    { bindAABB.Min.x, bindAABB.Max.y, bindAABB.Min.z },
-                    { bindAABB.Max.x, bindAABB.Max.y, bindAABB.Min.z },
-                    { bindAABB.Min.x, bindAABB.Min.y, bindAABB.Max.z },
-                    { bindAABB.Max.x, bindAABB.Min.y, bindAABB.Max.z },
-                    { bindAABB.Min.x, bindAABB.Max.y, bindAABB.Max.z },
-                    { bindAABB.Max.x, bindAABB.Max.y, bindAABB.Max.z },
-                };
+        for (u32 i = 0; i < boneCount; i++)
+            skinMatrices[i] = globalTransforms[i] * skeleton.Bones[i].InverseBindPose;
 
+        // Animated bounds for culling: every mesh of the model (the skinned meshes live on child entities,
+        // not on this root) under every bone's SKIN matrix. The bone's global transform alone places the
+        // bind box at the bone instead of where the skinned vertices land.
+        {
+            AABB animated;
+            for (const auto& md : model->GetMeshesData())
+            {
+                const AABB& bindAABB = md.BindPoseAABB;
+                if (!bindAABB.IsValid()) continue;
                 for (u32 b = 0; b < boneCount; b++)
-                {
                     for (u32 c = 0; c < 8; c++)
                     {
-                        Vec3 transformed = Vec3(globalTransforms[b] * Vec4(corners[c], 1.0f));
-                        animated.Expand(transformed);
+                        const Vec3 corner{ (c & 1) ? bindAABB.Max.x : bindAABB.Min.x,
+                                           (c & 2) ? bindAABB.Max.y : bindAABB.Min.y,
+                                           (c & 4) ? bindAABB.Max.z : bindAABB.Min.z };
+                        animated.Expand(Vec3(skinMatrices[b] * Vec4(corner, 1.0f)));
                     }
-                }
-
+            }
+            anim.AnimatedLocalAABB = animated;
+            if (animated.IsValid())
+            {
                 auto& worldTransform = registry.get<WorldTransform>(entity);
                 AABB worldAABB;
                 Vec3 worldCorners[8] = {
@@ -455,9 +449,6 @@ namespace Luth
                 anim.AnimatedAABB = worldAABB;
             }
         }
-
-        for (u32 i = 0; i < boneCount; i++)
-            skinMatrices[i] = globalTransforms[i] * skeleton.Bones[i].InverseBindPose;
 
         BoneMatrixBuffer::UploadBones(anim.BoneBufferOffset, skinMatrices.data(), boneCount);
     }

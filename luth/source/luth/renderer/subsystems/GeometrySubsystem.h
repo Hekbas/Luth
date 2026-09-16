@@ -123,6 +123,8 @@ namespace Luth
         // BuildGPUObjectBuffer: despawned entities drop, newly-spawned fall back to current model on
         // next frame. Render-side state; gameplay never touches it.
         std::unordered_map<entt::entity, Mat4>    m_PrevModelByEntity;
+        // Per-mesh max wind multipliers (strength, gust, detail); key folds model UUID and mesh index.
+        std::unordered_map<u64, Vec3>             m_WindMulMax;
 
         // Cull compute pipeline + descriptor.
         std::unique_ptr<VKComputePipeline> m_CullPipeline;

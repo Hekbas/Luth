@@ -35,6 +35,9 @@ namespace Luth::Component
         f32 PreviousTime = 0.0f;            // for event crossing detection
         std::vector<Mat4> GlobalBoneTransforms;  // per-frame, for attachments/AABB
         AABB AnimatedAABB;                       // world-space animated bounds
+        // Skin-space bounds of every mesh of the model under this frame's pose (each bone's skin matrix
+        // applied to each mesh's bind box). Conservative: a skinned vertex is a convex mix of those images.
+        AABB AnimatedLocalAABB;
         std::function<void(entt::entity, const std::string&)> OnAnimEvent;
     };
 

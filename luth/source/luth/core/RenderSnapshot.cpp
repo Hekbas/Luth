@@ -102,6 +102,9 @@ namespace Luth
                         const auto& anim = registry.get<Component::Animation>(animEntity);
                         if (anim.BufferAllocated)
                             dst->boneOffset = anim.BoneBufferOffset;
+                        if (anim.AnimatedLocalAABB.IsValid())
+                            dst->cullSphere = Vec4(anim.AnimatedLocalAABB.Center(),
+                                                   Math::Length(anim.AnimatedLocalAABB.Extents()));
                     }
                 }
 
