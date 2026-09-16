@@ -4,9 +4,12 @@
 #include <string>
 #include <string_view>
 
+#include <nlohmann/json.hpp>
+
 namespace Luth
 {
     class Scene;
+    class Entity;
 
     class SceneSerializer
     {
@@ -19,5 +22,11 @@ namespace Luth
         // keeps Scene::m_HeldAssets alive across the clear, avoiding an AssetManager reload.
         static std::string SaveToString(const Scene& scene);
         static bool LoadFromString(Scene& scene, std::string_view json, bool preserveAssets = false);
+
+        // One entity and its descendants (parents first), with exactly the component coverage of a scene
+        // file. The editor's undo, duplicate and instantiate snapshots go through these so a round trip
+        // never drops a component the scene format knows about.
+        static nlohmann::json SerializeEntitySubtree(Entity root);
+        static void DeserializeEntitySubtree(Scene& scene, const nlohmann::json& snapshot);
     };
 }

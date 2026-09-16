@@ -7,6 +7,8 @@
 #include "luth/renderer/material/MaterialGraphCodegen.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/resources/AssetManager.h"
+#include "luth/scene/SceneSerializer.h"
+#include "luthien/inspectors/MaterialEditor.h"
 
 namespace Luth
 {
@@ -67,7 +69,7 @@ namespace Luth
         if (!root.IsValid()) return;
 
         m_RootUUID = root.GetComponent<ID>().Value;
-        m_SubtreeSnapshot = CommandUtil::SerializeEntitySubtree(root);
+        m_SubtreeSnapshot = SceneSerializer::SerializeEntitySubtree(root);
         m_FirstExecution = false;
     }
 
@@ -80,7 +82,7 @@ namespace Luth
 
     void ModelInstantiateCommand::Redo()
     {
-        CommandUtil::DeserializeEntitySubtree(*m_Scene, m_SubtreeSnapshot);
+        SceneSerializer::DeserializeEntitySubtree(*m_Scene, m_SubtreeSnapshot);
     }
 
     Entity ModelInstantiateCommand::GetRootEntity() const

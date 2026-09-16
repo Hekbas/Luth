@@ -38,7 +38,8 @@ project "LuthTests"
       IncludeDir["spdlog"],
       IncludeDir["tracy"],
       IncludeDir["vulkan"],
-      IncludeDir["jolt"]
+      IncludeDir["jolt"],
+      IncludeDir["assimp"]   -- LuthMath.h pulls Assimp types for the AABB/transform helpers
    }
 
    libdirs { LibraryDir["vulkan"] }

@@ -12,12 +12,10 @@
 
 namespace Luth
 {
-    // Entity serialization helpers used by destroy/duplicate commands.
+    // Hierarchy helpers for the destroy/duplicate commands. Their entity snapshots go through
+    // SceneSerializer::SerializeEntitySubtree / DeserializeEntitySubtree, the scene format's own coverage.
     namespace CommandUtil
     {
-        nlohmann::json SerializeEntity(Entity entity);
-        nlohmann::json SerializeEntitySubtree(Entity root);
-        void DeserializeEntitySubtree(Scene& scene, const nlohmann::json& snapshot);
         i32 GetSiblingIndex(Entity entity);
         void InsertAtSiblingIndex(Scene& scene, Entity entity, Entity parent, i32 index);
     }
