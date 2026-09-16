@@ -198,6 +198,7 @@ namespace Luth
 
         m_IrradianceMap.reset();
         m_PrefilteredMap.reset();
+        m_EnvironmentMap.reset();
         m_BRDFLut.reset();
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
 
@@ -713,6 +714,7 @@ namespace Luth
         IBLResult ibl = IBL::Precompute(hdrPath);
         m_IrradianceMap  = ibl.irradianceMap;
         m_PrefilteredMap = ibl.prefilteredMap;
+        m_EnvironmentMap = ibl.environmentMap;
         m_BRDFLut        = ibl.brdfLut;
         m_IBLSampler     = ibl.iblSampler;
         m_SkyboxVB       = ibl.skyboxVB;

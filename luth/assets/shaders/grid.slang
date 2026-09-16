@@ -135,5 +135,8 @@ float4 main(FIn i) : SV_Target
     color.a *= globalFade * angleFade;
 
     if (color.a <= 0.001) discard;
+    // Drawn over the display-encoded output (after the composite), so encode the authored linear colour
+    // with the composite's 2.2 curve; blending in encoded space is the usual overlay convention.
+    color.rgb = pow(saturate(color.rgb), float3(1.0 / 2.2));
     return color;
 }

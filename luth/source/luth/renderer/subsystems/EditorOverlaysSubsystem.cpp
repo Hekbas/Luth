@@ -243,7 +243,7 @@ namespace Luth
         pcRange.size = sizeof(float) * 18;   // +vec2 un-jitter
 
         PipelineConfig cfg;
-        cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT };
+        cfg.colorFormats = { VK_FORMAT_R8G8B8A8_UNORM };   // LDR display output, after the composite
         cfg.depthFormat  = VK_FORMAT_UNDEFINED;
         cfg.depthTest    = false; cfg.depthWrite = false;
         cfg.blendEnabled = true; // alpha-composite grid over scene

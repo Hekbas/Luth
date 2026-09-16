@@ -12,6 +12,7 @@ import material_bindings_rt; // FetchHitSurface + RtConfirmAlphaCandidates (Set 
 // Set 0 b1/b2: IBL irradiance + prefiltered env; b6: TLAS (b0 = GlobalUniforms via globals).
 [[vk::binding(1, 0)]] SamplerCube u_IrradianceMap;
 [[vk::binding(2, 0)]] SamplerCube u_PrefilteredEnv;
+[[vk::binding(7, 0)]] SamplerCube u_EnvironmentMap;   // full-resolution sky for mirror misses
 [[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 // Set 1 b0: LightSSBO (byte-loaded). Set 2: refl output (rgb=radiance,a=hitDist) + depth/normal/roughness.
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
@@ -150,7 +151,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (rq.CommittedStatus() == COMMITTED_NOTHING)
     {
         // Miss -> SHARP environment along R (LOD 0; the VNDF already spread R), x iblIntensity.
-        Li      = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(R, 0.0).rgb * ubo.iblIntensity : float3(0.0);
+        Li      = (pc.envReady != 0u) ? u_EnvironmentMap.SampleLevel(R, 0.0).rgb * ubo.iblIntensity : float3(0.0);
         hitDist = pc.maxRayDistance;
     }
     else

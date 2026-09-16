@@ -20,6 +20,7 @@ namespace Luth
         bool        haveIBL = false;
         VkImageView irradianceView   = VK_NULL_HANDLE;
         VkImageView prefilteredView  = VK_NULL_HANDLE;
+        VkImageView environmentView  = VK_NULL_HANDLE;   // binding 7: full-res sky radiance
         VkImageView brdfView         = VK_NULL_HANDLE;
         VkSampler   iblSampler       = VK_NULL_HANDLE;
 

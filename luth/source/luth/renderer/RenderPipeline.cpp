@@ -606,10 +606,11 @@ namespace Luth
                                           && shadeMode == ShadeMode::Lit)
                                          ? m_PostProcess.AddBloomPasses(rg, hdrForPost)
                                          : RG::ResourceHandle{};
-        RG::ResourceHandle gridColor   = (view.drawGrid && !ptActive)
-                                         ? m_EditorOverlays.AddGridPass(rg, hdrForPost, geoOutput.depth)
-                                         : hdrForPost;
-        RG::ResourceHandle ldrOutput = m_PostProcess.AddCompositePass(rg, gridColor, bloomResult);
+        RG::ResourceHandle ldrOutput = m_PostProcess.AddCompositePass(rg, hdrForPost, bloomResult);
+        // Grid composites over the display output, never into hdrForPost: with TAA on that image IS the
+        // history, and lines drawn into it would be reprojected into the next frame.
+        if (view.drawGrid && !ptActive)
+            ldrOutput = m_EditorOverlays.AddGridPass(rg, ldrOutput, geoOutput.depth);
 
         // Slim G-buffer ShadeMode toggles overwrite LDROutput with a decoded attachment. Mode index = enum offset
         // from ShadeMode::SlimNormal (0..3). Motion scale hardcoded: the frame-debugger panel exposes a slider for
@@ -1003,6 +1004,9 @@ namespace Luth
             if (it->second.volInScatterHistA)   m_NamedTextures["VolInScatterHistA"]   = it->second.volInScatterHistA;
             if (it->second.volInScatterHistB)   m_NamedTextures["VolInScatterHistB"]   = it->second.volInScatterHistB;
             if (it->second.reflRadiance)        m_NamedTextures["Reflections"]         = it->second.reflRadiance;
+            // Reflection SVGF moments (mu1, mu2, historyLength): the harness reads .z to prove history accumulates.
+            if (it->second.svgfSpecMoments[0])  m_NamedTextures["SvgfSpecMoments0"]    = it->second.svgfSpecMoments[0];
+            if (it->second.svgfSpecMoments[1])  m_NamedTextures["SvgfSpecMoments1"]    = it->second.svgfSpecMoments[1];
         }
         if (m_Lighting.GetIrradianceMap())  m_NamedTextures["IrradianceMap"]  = m_Lighting.GetIrradianceMap();
         if (m_Lighting.GetPrefilteredMap()) m_NamedTextures["PrefilteredMap"] = m_Lighting.GetPrefilteredMap();
@@ -1093,6 +1097,7 @@ namespace Luth
         {
             ctx.irradianceView  = std::static_pointer_cast<VKTexture>(m_Lighting.GetIrradianceMap())->GetImageView();
             ctx.prefilteredView = std::static_pointer_cast<VKTexture>(m_Lighting.GetPrefilteredMap())->GetImageView();
+            ctx.environmentView = std::static_pointer_cast<VKTexture>(m_Lighting.GetEnvironmentMap())->GetImageView();
             ctx.brdfView        = std::static_pointer_cast<VKTexture>(m_Lighting.GetBRDFLut())->GetImageView();
         }
         for (auto& [targets, vr] : m_ViewResources)
