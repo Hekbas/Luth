@@ -16,6 +16,7 @@
 #include "luth/renderer/resources/Model.h"
 #include "luth/renderer/FrameTargets.h"
 #include "luth/tools/ImageMetrics.h"
+#include "luth/renderer/lighting/EmissiveLightGatherer.h"
 #include "luth/renderer/settings/HarnessRenderSettings.h"
 #include <algorithm>
 #include <array>
@@ -224,7 +225,7 @@ namespace Luth
         // Textures stream in long after the meshes they belong to, and a mesh with no albedo yet reads as
         // blown-out white. Hold the warmup at zero until nothing is in flight, so --frames stays a pure
         // TAA/ReSTIR convergence budget rather than doubling as an asset-loading guess.
-        if (AssetManager::AnyLoading()) {
+        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0) {
             m_Rendered = 0;
             return false;
         }

@@ -18,6 +18,7 @@
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
+#include "luth/scene/systems/LightingSystem.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/core/diagnostics/Log.h"
 #include "luth/core/BuildConfig.h"
@@ -514,8 +515,11 @@ namespace Luth
         // Hash-skip keeps the prior TLAS + storage + geom table alive; PushDeletion fires only when a rebuild
         // replaces them (same retire schedule for all three). Emissive area lights: emitter instances are
         // marked in the geometry table when the feature and ReSTIR DI are both on.
+        std::span<const u32> emitters;
+        if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
+            emitters = lighting->GetLights().emitterEntities;
         TlasBuildResult fresh = TlasBuilder::BuildTlas(snapshot.meshes, static_cast<u32>(frameAbs), m_LastResult,
-                                                       m_BlasReadyGeneration, markEmitters);
+                                                       m_BlasReadyGeneration, markEmitters, emitters);
         if (!fresh.reused && m_LastResult.tlas != VK_NULL_HANDLE)
         {
             auto old       = m_LastResult.tlas;

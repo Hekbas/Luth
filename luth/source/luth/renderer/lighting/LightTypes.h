@@ -87,6 +87,10 @@ namespace Luth
         std::vector<TriangleLightData> tris;    // emissive triangle lights (world-space); empty when off
         std::vector<LightAliasEntry>   alias;   // power table over [points | tris]; empty when no tris
         f32                            totalPower = 0.0f;   // sum of the alias weights; see LightSSBOHeader
+        // Entities that contributed at least one triangle, sorted. The TLAS emitter bit follows this list,
+        // not the material predicate: an instance whose triangles were all culled must keep its on-hit
+        // emission in GI, or its energy reaches neither path.
+        std::vector<u32>               emitterEntities;
     };
 
     // ---- Forward+ clustered lighting ----

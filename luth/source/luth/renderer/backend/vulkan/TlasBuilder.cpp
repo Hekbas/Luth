@@ -8,6 +8,8 @@
 #include "luth/core/diagnostics/Log.h"
 #include "luth/jobs/JobSystem.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
+
+#include <algorithm>
 #include "luth/renderer/resources/Model.h"
 #include "luth/renderer/resources/Mesh.h"
 #include "luth/renderer/material/Material.h"
@@ -45,7 +47,12 @@ namespace Luth
         // table carries each instance's material slot: a runtime material reassignment on a static
         // mesh must force a rebuild or GI would shade the secondary hit with the stale material's
         // albedo. see arch/rendering-pipeline.md
-        u64 HashInstances(std::span<const MeshDrawSnapshot> instances, bool markEmitters)
+        bool IsMarkedEmitter(bool markEmitters, std::span<const u32> emitters, u32 entity)
+        {
+            return markEmitters && std::binary_search(emitters.begin(), emitters.end(), entity);
+        }
+
+        u64 HashInstances(std::span<const MeshDrawSnapshot> instances, bool markEmitters, std::span<const u32> emitters)
         {
             u64 h = 0xcbf29ce484222325ull; // FNV-1a basis
             for (const auto& inst : instances)
@@ -71,7 +78,7 @@ namespace Luth
                         h ^= static_cast<u64>(mat->GetRenderMode()); h *= 0x100000001b3ull;
                         // Fold the emitter bit: an emissive on/off edit (or the feature toggle) must force
                         // a rebuild so the geometry-table bit re-masks in lockstep with the light gatherer.
-                        const u64 emit = (markEmitters && IsEmissiveLightMaterial(*mat, inst.isSkinned, inst.isDeformable)) ? 1u : 0u;
+                        const u64 emit = IsMarkedEmitter(markEmitters, emitters, inst.entity) ? 1u : 0u;
                         h ^= emit; h *= 0x100000001b3ull;
                     }
             }
@@ -263,9 +270,10 @@ namespace Luth
                                            u32 frameAbs,
                                            const TlasBuildResult& prev,
                                            u64 blasReadyGen,
-                                           bool markEmitters)
+                                           bool markEmitters,
+                                           std::span<const u32> emitters)
     {
-        const u64 hash = HashInstances(instances, markEmitters);
+        const u64 hash = HashInstances(instances, markEmitters, emitters);
         // A newly first-built BLAS changes the ready-generation but not the instance hash; force one rebuild
         // when the generation advances so the now-ready BLAS is gathered, then hash-reuse resumes.
         bool anyDeformable = false;
@@ -321,7 +329,7 @@ namespace Luth
                     const Material::RenderMode mode = mat->GetRenderMode();
                     transparent = mode == Material::RenderMode::Transparent || mode == Material::RenderMode::Fade;
                     cutout      = mode == Material::RenderMode::Cutout;
-                    isEmitter   = markEmitters && IsEmissiveLightMaterial(*mat, inst.isSkinned, inst.isDeformable);
+                    isEmitter   = IsMarkedEmitter(markEmitters, emitters, inst.entity);
                 }
             }
 

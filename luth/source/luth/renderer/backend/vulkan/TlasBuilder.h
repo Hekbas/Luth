@@ -61,11 +61,14 @@ namespace Luth
         // so a runtime emissive edit re-masks via the rebuild.
         // A frame with any deformable instance never reuses: its BLASes are refit in place, and Vulkan requires
         // the TLAS to be rebuilt after a referenced BLAS changes.
+        // `emitters`: sorted entities the emissive gatherer actually turned into triangle lights; only those
+        // get the emitter bit, so GI keeps the on-hit emission of any instance DI does not carry.
         static TlasBuildResult BuildTlas(std::span<const MeshDrawSnapshot> instances,
                                          u32 frameAbs,
                                          const TlasBuildResult& prev,
                                          u64 blasReadyGen,
-                                         bool markEmitters);
+                                         bool markEmitters,
+                                         std::span<const u32> emitters);
 
         // Batched skinned-BLAS refit. Walks `instances` filtering for isSkinned + non-null skinned BLAS, packs one
         // VkAccelerationStructureBuildGeometryInfoKHR per mesh, all sharing a single tagged-heap scratch allocation
