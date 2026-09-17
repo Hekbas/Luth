@@ -247,6 +247,8 @@ namespace Luth
 
     void Editor::Shutdown()
     {
+        CommandHistory::FlushPendingEdits();
+        CommandHistory::SetPendingEditFlush(nullptr);
         // Sync panel state into settings before saving.
         if (auto* sp = GetPanel<ScenePanel>()) {
             sp->GetEditorCamera().SyncToSettings(s_Settings);

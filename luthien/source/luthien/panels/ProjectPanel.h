@@ -7,6 +7,8 @@
 #include <memory>
 #include <vector>
 #include <filesystem>
+#include <optional>
+#include <string>
 
 namespace Luth
 {
@@ -62,8 +64,18 @@ namespace Luth
         void CreateNewFolder();
         void CreateNewMaterial();
         void CreateNewPhysicsMaterial();
-        void DeleteItem(DirectoryNode* node);
-        void RenameItem(DirectoryNode* node, const std::string& newName);
+        // File operations are queued from inside the item loop and run after it (ProcessPendingFileOps):
+        // both rebuild the directory tree, which frees every DirectoryNode the loop is still walking.
+        struct PendingFileOp
+        {
+            fs::path    path;
+            AssetType   type = AssetType::None;
+            UUID        handle;
+            std::string newName;   // empty = delete
+        };
+        void ProcessPendingFileOps();
+        void DeleteItem(const PendingFileOp& op);
+        void RenameItem(const PendingFileOp& op);
 
         const char* GetIcon(AssetType type, bool isDirectory) const;
 
@@ -87,5 +99,9 @@ namespace Luth
         static constexpr int   k_MaxNameLines      = 3;     // grid-mode label cap, Unreal-style
 
         bool m_NeedsRefresh = false;
+
+        std::optional<PendingFileOp> m_PendingRename;
+        std::optional<PendingFileOp> m_PendingDelete;   // awaiting the confirm modal
+        bool m_OpenDeleteConfirm = false;
     };
 }

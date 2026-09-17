@@ -3,6 +3,7 @@
 #include "luthien/commands/Commands.h"
 #include "luth/core/types/LuthTypes.h"
 
+#include <functional>
 #include <memory>
 #include <deque>
 #include <vector>
@@ -26,6 +27,12 @@ namespace Luth
         // Records a command whose effect is already applied (an inspector that edited live), without
         // running Execute again.
         static void Push(std::unique_ptr<ICommand> cmd);
+
+        // An inspector that applies edits live and records them later (the material inspector's debounce)
+        // registers a flush. It runs before Undo/Redo and at shutdown, so a half-recorded edit is never
+        // undone past, never wipes the redo stack after an undo, and is never lost.
+        static void SetPendingEditFlush(std::function<void()> flush) { s_PendingEditFlush = std::move(flush); }
+        static void FlushPendingEdits() { if (s_PendingEditFlush) s_PendingEditFlush(); }
 
         static void Undo();
         static void Redo();
@@ -62,6 +69,7 @@ namespace Luth
         static inline bool s_InCompound = false;
         static inline bool s_Blocked = false;
         static inline bool s_WarnedBlocked = false;
+        static inline std::function<void()> s_PendingEditFlush;
         static constexpr u32 kMaxHistorySize = 100;
     };
 }

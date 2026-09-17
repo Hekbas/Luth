@@ -12,6 +12,7 @@
 #include "luth/renderer/shader/ShaderLibrary.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetManager.h"
+#include "luth/resources/FileSystem.h"
 #include "luth/resources/AssetSerializer.h"
 #include "luth/resources/importers/MaterialImporter.h"
 #include "luth/core/time/Time.h"
@@ -35,6 +36,21 @@ namespace Luth
 
         // Feature-reveal state is per-material; drop it when the inspected material changes.
         if (material.Handle != m_RevealHandle) { m_RevealHandle = material.Handle; m_RevealMask = 0; }
+
+        // Switching materials mid-debounce commits the previous one instead of dropping its edit.
+        if (m_PendingSave && m_PendingHandle != material.Handle)
+            FlushPending();
+        m_LastDrawFrame = ImGui::GetFrameCount();
+
+        // Pre-edit snapshot: taken before any widget below runs, whenever nothing is pending. A snapshot
+        // taken once the dirty flag appears would already contain the first edit (undo of a checkbox or
+        // a texture slot was a no-op).
+        if (!m_PendingSave && !material.NeedsSave())
+        {
+            m_UndoSnapshot = nlohmann::json{};
+            material.Serialize(m_UndoSnapshot);
+            m_HasUndoSnapshot = true;
+        }
 
         // Header: thumbnail-on-left, name + Shader combo on right.
         // Live 3D preview pinned in the footer.
@@ -612,7 +628,7 @@ namespace Luth
         ImGui::EndChild();
 
         if (UI::Splitter("##MatSplitter", &footerH, kMinFooterH, kMaxFooterH, kSplitterH))
-            Editor::SaveSettings();
+            Editor::SaveEditorPrefs();
 
         // Pinned 3D preview footer with orbit drag input. Sized to the snapshot so this frame's layout
         // matches Settings sizing; Splitter writeback takes effect next frame.
@@ -650,14 +666,9 @@ namespace Luth
         }
         ImGui::EndChild();
 
-        // ---- Auto-save debounce + Undo snapshot ----
+        // ---- Auto-save debounce ----
         if (material.NeedsSave() && !m_PendingSave)
         {
-            // Capture undo snapshot before any changes
-            if (!m_HasUndoSnapshot || m_PendingHandle != material.Handle) {
-                material.Serialize(m_UndoSnapshot);
-                m_HasUndoSnapshot = true;
-            }
             m_PendingSave = true;
             m_SaveTimer = 0.0f;
             m_PendingHandle = material.Handle;
@@ -665,14 +676,7 @@ namespace Luth
 
         if (m_PendingSave)
         {
-            if (m_PendingHandle != material.Handle)
-            {
-                // Material changed; reset
-                m_PendingSave = false;
-                m_SaveTimer = 0.0f;
-                m_HasUndoSnapshot = false;
-            }
-            else if (ImGui::IsAnyItemActive())
+            if (ImGui::IsAnyItemActive())
             {
                 // User still interacting; hold the timer
                 m_SaveTimer = 0.0f;
@@ -689,15 +693,7 @@ namespace Luth
 
                 if (m_SaveTimer >= kAutoSaveDelay)
                 {
-                    if (m_HasUndoSnapshot) {
-                        nlohmann::json newState;
-                        material.Serialize(newState);
-                        CommandHistory::Execute(std::make_unique<MaterialSnapshotCommand>(
-                            material.Handle, m_UndoSnapshot, newState));
-                        m_HasUndoSnapshot = false;
-                    }
-
-                    SaveMaterial(material);
+                    CommitPending(material);
                     m_PendingSave = false;
                     m_SaveTimer = 0.0f;
                 }
@@ -705,8 +701,54 @@ namespace Luth
         }
     }
 
+    void MaterialEditor::FlushPending()
+    {
+        if (!m_PendingSave) return;
+        if (auto mat = AssetManager::GetAsset<Material>(m_PendingHandle))
+            CommitPending(*mat);
+        m_PendingSave = false;
+        m_SaveTimer   = 0.0f;
+    }
+
+    void MaterialEditor::FlushIfNotDrawn()
+    {
+        if (m_PendingSave && m_LastDrawFrame < ImGui::GetFrameCount() - 1)
+            FlushPending();
+    }
+
+    void MaterialEditor::CommitPending(Material& material)
+    {
+        // The edit is already live, so the command is pushed, not executed: Execute would re-apply the
+        // state and recompile a graph material for nothing.
+        if (m_HasUndoSnapshot)
+        {
+            nlohmann::json newState;
+            material.Serialize(newState);
+            if (newState != m_UndoSnapshot)
+                CommandHistory::Push(std::make_unique<MaterialSnapshotCommand>(material.Handle, m_UndoSnapshot, newState));
+            m_HasUndoSnapshot = false;
+        }
+        SaveMaterial(material);
+    }
+
     void MaterialEditor::SaveMaterial(Material& material)
     {
+        const auto sourceAbs = AssetDatabase::GetMetadata(material.Handle).Path;
+        std::error_code ec;
+        const auto engineRoot = std::filesystem::weakly_canonical(FileSystem::EngineAssetsPath(), ec);
+        const auto srcCanon   = std::filesystem::weakly_canonical(sourceAbs, ec);
+        const auto rel        = srcCanon.lexically_relative(engineRoot);
+        if (!sourceAbs.empty() && !rel.empty() && *rel.begin() != "..")
+        {
+            static bool s_Warned = false;
+            if (!s_Warned)
+                LH_LOG(Editor, warn, "Material '{}' is an engine asset; edits are not saved (duplicate it into the project to keep them)",
+                       sourceAbs.filename().string());
+            s_Warned = true;
+            material.ClearNeedsSave();
+            return;
+        }
+
         nlohmann::json json;
         material.Serialize(json);
 

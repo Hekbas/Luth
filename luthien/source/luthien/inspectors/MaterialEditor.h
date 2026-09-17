@@ -9,17 +9,27 @@ namespace Luth
 {
     class Material;
 
-    // Inspector pane for Material assets. Snapshots the JSON before edits begin so a single
-    // MaterialSnapshotCommand can be pushed onto CommandHistory once editing pauses (debounced
-    // by m_SaveTimer). Embedded in InspectorPanel; previews render through ThumbnailPreviewScene.
+    // Inspector pane for Material assets. Snapshots the JSON at the top of every Draw that has no edit
+    // pending, i.e. before any widget can mutate it, so the MaterialSnapshotCommand pushed once editing
+    // pauses (debounced by m_SaveTimer) holds the true pre-edit state. Embedded in InspectorPanel.
     class MaterialEditor
     {
     public:
         void Draw(Material& material);
+        // Commits a pending edit now (undo/redo, shutdown), or when the inspector stopped drawing it.
+        void FlushPending();
+        void FlushIfNotDrawn();
+
+        // Writes the .mat source + artifact. Shared with undo/redo so a restored state reaches disk.
+        // Engine-shipped materials (luth/assets) are never written: an edit there would change every
+        // project and the engine repo. It stays live for the session only.
+        static void SaveMaterial(Material& material);
 
     private:
-        void SaveMaterial(Material& material);
+        // Records and saves the pending edit of `material` (the current state against m_UndoSnapshot).
+        void CommitPending(Material& material);
 
+        int   m_LastDrawFrame = -1;
         float m_SaveTimer    = 0.0f;
         bool  m_PendingSave  = false;
         UUID  m_PendingHandle;

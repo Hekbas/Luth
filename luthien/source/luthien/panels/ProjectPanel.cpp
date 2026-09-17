@@ -15,6 +15,15 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib, "Shell32.lib")
+#endif
+
 namespace Luth
 {
     ProjectPanel::ProjectPanel()
@@ -50,6 +59,7 @@ namespace Luth
     {
         // may have changed on a project switch
         m_AssetsPath = FileSystem::AssetsPath();
+        m_RenamingNode = nullptr;   // points into the tree about to be rebuilt
 
         // preserve navigation position across tree rebuilds
         fs::path currentPath = m_CurrentDirNode ? m_CurrentDirNode->Path : fs::path{};
@@ -153,6 +163,7 @@ namespace Luth
             ImGui::EndChild();
             ImGui::PopStyleVar(2);
         }
+        ProcessPendingFileOps();
         ImGui::End();
         ImGui::PopFont();
     }
@@ -642,7 +653,8 @@ namespace Luth
             strncpy_s(m_RenameBuffer, node->Name.c_str(), sizeof(m_RenameBuffer));
         }
         if (ImGui::MenuItem("Delete")) {
-            DeleteItem(node);
+            m_PendingDelete     = PendingFileOp{ node->Path, node->Type, node->Handle, {} };
+            m_OpenDeleteConfirm = true;
         }
     }
 
@@ -652,7 +664,8 @@ namespace Luth
 
         ImGui::SetKeyboardFocusHere();
         if (ImGui::InputText("##Rename", m_RenameBuffer, sizeof(m_RenameBuffer), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
-            RenameItem(m_RenamingNode, m_RenameBuffer);
+            m_PendingRename = PendingFileOp{ m_RenamingNode->Path, m_RenamingNode->Type, m_RenamingNode->Handle,
+                                             m_RenameBuffer };
             m_RenamingNode = nullptr;
         }
         
@@ -729,37 +742,85 @@ namespace Luth
         Refresh();
     }
 
-    void ProjectPanel::DeleteItem(DirectoryNode* node)
+    void ProjectPanel::ProcessPendingFileOps()
     {
-        if (node->Type == AssetType::None) {
-            fs::remove_all(node->Path);
+        if (m_PendingRename)
+        {
+            const PendingFileOp op = *m_PendingRename;
+            m_PendingRename.reset();
+            RenameItem(op);
         }
-        else {
-            fs::remove(node->Path);
-            fs::remove(node->Path.string() + ".meta");
-            AssetDatabase::UnregisterAsset(node->Handle);
+
+        if (m_OpenDeleteConfirm) { ImGui::OpenPopup("Delete Asset"); m_OpenDeleteConfirm = false; }
+        if (ImGui::BeginPopupModal("Delete Asset", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            if (m_PendingDelete)
+            {
+                ImGui::Text("Move '%s'%s to the Recycle Bin?", m_PendingDelete->path.filename().string().c_str(),
+                            m_PendingDelete->type == AssetType::None ? " and everything in it" : "");
+                if (ImGui::Button("Delete"))
+                {
+                    const PendingFileOp op = *m_PendingDelete;
+                    m_PendingDelete.reset();
+                    DeleteItem(op);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+            }
+            if (ImGui::Button("Cancel")) { m_PendingDelete.reset(); ImGui::CloseCurrentPopup(); }
+            ImGui::EndPopup();
         }
+    }
+
+    // Moves `path` to the OS recycle bin, so a delete from the panel can be recovered.
+    static bool RecyclePath(const fs::path& path)
+    {
+#ifdef _WIN32
+        std::wstring from = path.wstring();
+        from.push_back(L'\0');   // SHFileOperation takes a double-null-terminated list
+        SHFILEOPSTRUCTW op{};
+        op.wFunc  = FO_DELETE;
+        op.pFrom  = from.c_str();
+        // WANTNUKEWARNING: if the bin cannot take it (too large, network drive) ask before deleting for good.
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI;
+        return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+#else
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        return !ec;
+#endif
+    }
+
+    void ProjectPanel::DeleteItem(const PendingFileOp& op)
+    {
+        bool ok = RecyclePath(op.path);
+        if (ok && op.type != AssetType::None)
+        {
+            const fs::path meta = op.path.string() + ".meta";
+            std::error_code ec;
+            if (fs::exists(meta, ec)) ok = RecyclePath(meta);
+            AssetDatabase::UnregisterAsset(op.handle);
+        }
+        if (!ok) LH_LOG(Editor, error, "Delete failed for '{}' (file in use?)", op.path.string());
         Refresh();
     }
 
-    void ProjectPanel::RenameItem(DirectoryNode* node, const std::string& newName)
+    void ProjectPanel::RenameItem(const PendingFileOp& op)
     {
-        fs::path newPath = node->Path.parent_path() / newName;
-        if (node->Type != AssetType::None) newPath += node->Path.extension();
+        fs::path newPath = op.path.parent_path() / op.newName;
+        if (op.type != AssetType::None) newPath += op.path.extension();
 
-        try {
-            fs::rename(node->Path, newPath);
-            
-            if (node->Type != AssetType::None) {
-                fs::rename(node->Path.string() + ".meta", newPath.string() + ".meta");
-                AssetDatabase::UnregisterAsset(node->Handle);
-                AssetDatabase::RegisterAsset(newPath, node->Handle, node->Type);
-            }
-            
-            Refresh();
+        std::error_code ec;
+        fs::rename(op.path, newPath, ec);
+        if (ec) { LH_LOG(Editor, error, "Rename failed: {}", ec.message()); return; }
+
+        if (op.type != AssetType::None)
+        {
+            fs::rename(op.path.string() + ".meta", newPath.string() + ".meta", ec);
+            if (ec) LH_LOG(Editor, error, "Rename of '{}.meta' failed: {}", op.path.string(), ec.message());
+            AssetDatabase::UnregisterAsset(op.handle);
+            AssetDatabase::RegisterAsset(newPath, op.handle, op.type);
         }
-        catch (std::exception& e) {
-            LH_LOG(Editor, error, "Rename failed: {0}", e.what());
-        }
+        Refresh();
     }
 }

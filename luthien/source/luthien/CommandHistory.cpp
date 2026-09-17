@@ -60,7 +60,9 @@ namespace Luth
 
     void CommandHistory::Undo()
     {
-        if (s_Blocked || s_UndoStack.empty()) return;
+        if (s_Blocked) return;
+        FlushPendingEdits();
+        if (s_UndoStack.empty()) return;
 
         auto cmd = std::move(s_UndoStack.back());
         s_UndoStack.pop_back();
@@ -72,7 +74,9 @@ namespace Luth
 
     void CommandHistory::Redo()
     {
-        if (s_Blocked || s_RedoStack.empty()) return;
+        if (s_Blocked) return;
+        FlushPendingEdits();
+        if (s_RedoStack.empty()) return;
 
         auto cmd = std::move(s_RedoStack.back());
         s_RedoStack.pop_back();

@@ -44,7 +44,10 @@ namespace Luth
             mat->SetGraphVariant(0);
             mat->SetGraphParams({});
         }
+        // Persist the restored state like an edit would, but leave it clean: the inspector must not
+        // record an undo as a fresh edit (that cleared the redo stack and dropped undone saves).
         mat->MarkDirty();
+        MaterialEditor::SaveMaterial(*mat);
     }
 
     // ---- ModelInstantiateCommand ----
