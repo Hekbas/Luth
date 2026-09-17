@@ -23,6 +23,7 @@
 
 #include "luthien/CommandHistory.h"
 #include "luthien/EditorSelection.h"
+#include "luthien/PlayModeController.h"
 #include "luthien/commands/EntityCommands.h"
 #include "luthien/inspectors/ComponentDrawerRegistry.h"
 #include "luthien/inspectors/component_drawers/RegisterComponentDrawers.h"
@@ -677,9 +678,33 @@ namespace Luth
         // Auto-load now runs in OnProjectChanged, after the database is live.
     }
 
+    bool Editor::BlockedByPlay(const char* what)
+    {
+        if (PlayModeController::GetState() == PlayState::Editing) return false;
+        LH_LOG(Editor, warn, "{} is unavailable during Play: stop first", what);
+        return true;
+    }
+
+    void Editor::RunWithUnsavedCheck(std::function<void()> action)
+    {
+        if (!s_IsDirty || s_BypassUnsaved) { action(); return; }
+        s_PendingUnsavedAction = std::move(action);
+        s_ShowUnsavedPopup = true;
+    }
+
+    bool Editor::RequestClose()
+    {
+        if (PlayModeController::GetState() != PlayState::Editing)
+            PlayModeController::Stop();   // restores the authored scene and its dirty flag
+        if (!s_IsDirty) return true;
+        RunWithUnsavedCheck([]() { s_QuitRequested = true; });
+        return false;
+    }
+
     void Editor::NewScene()
     {
-        if (!s_ActiveScene) return;
+        if (!s_ActiveScene || BlockedByPlay("New Scene")) return;
+        if (s_IsDirty && !s_BypassUnsaved) { RunWithUnsavedCheck([]() { NewScene(); }); return; }
 
         // Persist the outgoing scene's camera before clearing.
         CaptureSceneView();
@@ -707,12 +732,14 @@ namespace Luth
 
         s_ScenePath.clear();
         s_IsDirty = false;
+        EditorSelection::ClearSelection();
 
         LH_LOG(Editor, info, "New scene created");
     }
 
     void Editor::OpenScene()
     {
+        if (BlockedByPlay("Open Scene")) return;
         auto path = FileDialog::OpenFile("Luth Scene (*.luth)\0*.luth\0All Files (*.*)\0*.*\0");
         if (!path.has_value()) return;
         OpenScene(path.value());
@@ -720,13 +747,15 @@ namespace Luth
 
     void Editor::OpenScene(const fs::path& path)
     {
-        if (!s_ActiveScene) return;
+        if (!s_ActiveScene || BlockedByPlay("Open Scene")) return;
+        if (s_IsDirty && !s_BypassUnsaved) { RunWithUnsavedCheck([path]() { OpenScene(path); }); return; }
 
         // Persist the outgoing scene's camera before swapping scenes.
         CaptureSceneView();
 
         if (SceneSerializer::Load(*s_ActiveScene, path)) {
             CommandHistory::Clear();
+            EditorSelection::ClearSelection();
             s_ScenePath = path;
             s_IsDirty = false;
             std::string sceneUUID = AssetDatabase::GetUUID(path).ToString();
@@ -760,7 +789,7 @@ namespace Luth
 
     void Editor::SaveScene()
     {
-        if (!s_ActiveScene) return;
+        if (!s_ActiveScene || BlockedByPlay("Save Scene")) return;
 
         if (s_ScenePath.empty()) {
             SaveSceneAs();
@@ -783,6 +812,7 @@ namespace Luth
 
     void Editor::SaveSceneAs()
     {
+        if (BlockedByPlay("Save Scene As")) return;
         auto path = FileDialog::SaveFile("Luth Scene (*.luth)\0*.luth\0All Files (*.*)\0*.*\0");
         if (!path.has_value()) return;
 
@@ -808,7 +838,7 @@ namespace Luth
         s_Settings = EditorSettings::Load(s_SettingsPath);
     }
 
-    void Editor::SaveSettings()
+    void Editor::SaveEditorPrefs()
     {
         // Mirror live panel visibility into the settings map. Skipping this would lose Window-menu
         // toggles between the toggle and the next save trigger.
@@ -817,6 +847,11 @@ namespace Luth
 
         if (!s_SettingsPath.empty())
             EditorSettings::Save(s_Settings, s_SettingsPath);
+    }
+
+    void Editor::SaveSettings()
+    {
+        SaveEditorPrefs();
 
         // Render settings travel with the PROJECT, not the editor install, because a headless capture of
         // that project has to render the same configuration. Skipped with no project open: there is
@@ -1124,11 +1159,15 @@ namespace Luth
             if (ImGui::BeginMenu("File")) {
                 if (ImGui::MenuItem(ICON_FOLDER_OPEN "  Open Project..."))
                 {
-                    auto path = FileDialog::OpenFile("Luth Project (*.luthproj)\0*.luthproj\0All Files (*.*)\0*.*\0");
+                    auto path = BlockedByPlay("Open Project") ? std::nullopt
+                              : FileDialog::OpenFile("Luth Project (*.luthproj)\0*.luthproj\0All Files (*.*)\0*.*\0");
                     if (path.has_value())
                     {
-                        ProjectLauncher::AddRecent(path.value().stem().string(), path.value());
-                        ProjectLauncher::SetPendingProject(path.value());
+                        const auto p = path.value();
+                        RunWithUnsavedCheck([p]() {
+                            ProjectLauncher::AddRecent(p.stem().string(), p);
+                            ProjectLauncher::SetPendingProject(p);
+                        });
                     }
                 }
                 if (ImGui::MenuItem(ICON_CUBE "  Project Launcher..."))
@@ -1261,6 +1300,34 @@ namespace Luth
             if (report.HasUnresolved())
                 TextureRemapDialog::Open(report);
             s_ShowTextureRemapDialog = false;
+        }
+
+        // Unsaved-changes prompt for New / Open / project switch / quit; same deferred-open pattern.
+        if (s_ShowUnsavedPopup) {
+            ImGui::OpenPopup("Unsaved Changes");
+            s_ShowUnsavedPopup = false;
+        }
+        if (ImGui::BeginPopupModal("Unsaved Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::Text("Save changes to %s?", s_ScenePath.empty() ? "the untitled scene"
+                                                                    : s_ScenePath.filename().string().c_str());
+            auto runPending = []() {
+                auto action = std::move(s_PendingUnsavedAction);
+                s_PendingUnsavedAction = nullptr;
+                s_BypassUnsaved = true;
+                if (action) action();
+                s_BypassUnsaved = false;
+            };
+            if (ImGui::Button("Save")) {
+                SaveScene();
+                if (!s_IsDirty) runPending();   // a cancelled Save As leaves it dirty: keep the scene
+                else s_PendingUnsavedAction = nullptr;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Don't Save")) { runPending(); ImGui::CloseCurrentPopup(); }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) { s_PendingUnsavedAction = nullptr; ImGui::CloseCurrentPopup(); }
+            ImGui::EndPopup();
         }
 
         // Workspace Save / Rename / Delete popups rendered outside menu scope so ImGui can track

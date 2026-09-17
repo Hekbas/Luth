@@ -154,7 +154,7 @@ namespace Luth
         ImGui::EndChild();
 
         if (UI::Splitter("##TextureSplitter", &footerH, kMinFooterH, kMaxFooterH, kSplitterH))
-            Editor::SaveSettings();
+            Editor::SaveEditorPrefs();
 
         if (ImGui::BeginChild("##Preview", { -1, footerH_snap }, false))
         {

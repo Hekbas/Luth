@@ -38,6 +38,8 @@ namespace
         // Project lifecycle
         void OnProjectChanged() override { Editor::OnProjectChanged(); }
         void SaveSettings() override     { Editor::SaveSettings(); }
+        bool RequestClose() override     { return Editor::RequestClose(); }
+        bool ConsumeQuitRequest() override { return Editor::ConsumeQuitRequest(); }
 
         // Input capture
         bool WantCaptureKeyboard() override { return Editor::WantCaptureKeyboard(); }

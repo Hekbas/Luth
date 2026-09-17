@@ -11,6 +11,7 @@
 
 #include <memory>
 #include <filesystem>
+#include <functional>
 #include <typeindex>
 #include <unordered_map>
 #include <vulkan/vulkan.h>
@@ -167,6 +168,16 @@ namespace Luth
         // s_IsDirty via the hierarchy-version delta check.
         static void ResetDirtyState(bool dirty = false);
 
+        // Runs `action` now, or after a Save / Don't Save / Cancel prompt when the scene has unsaved edits.
+        static void RunWithUnsavedCheck(std::function<void()> action);
+        // True (and says so) while Play or Pause is active: the scene in memory is simulation state, so
+        // saving it or swapping it out would write or lose the wrong thing. Stop first.
+        static bool BlockedByPlay(const char* what);
+        // Window close: false when the unsaved prompt has to run first; ConsumeQuitRequest then reports
+        // the user's answer to App.
+        static bool RequestClose();
+        static bool ConsumeQuitRequest() { const bool q = s_QuitRequested; s_QuitRequested = false; return q; }
+
         // Deletes the whole current EditorSelection as one undoable step. Shared by the
         // Hierarchy and Scene-viewport Delete shortcuts (routed via ProcessShortcuts) and
         // the Hierarchy context menu. No-op when the selection is empty.
@@ -180,6 +191,9 @@ namespace Luth
         static EditorSettings& GetSettings() { return s_Settings; }
         static void LoadSettings();
         static void SaveSettings();
+        // Editor preferences only (layout, splitters). Render settings are project data and are written
+        // on shutdown, project switch or an explicit preferences commit, never per UI drag.
+        static void SaveEditorPrefs();
         // Push live state from s_Settings into panels (camera params, skybox, etc.).
         // Public so EditorSettingsWindow can re-sync after a Preferences edit.
         static void ApplyPersistence();
@@ -239,6 +253,10 @@ namespace Luth
         static inline std::shared_ptr<Scene> s_ActiveScene;
         static inline std::filesystem::path s_ScenePath;
         static inline bool s_IsDirty = false;
+        static inline std::function<void()> s_PendingUnsavedAction;
+        static inline bool s_ShowUnsavedPopup = false;
+        static inline bool s_BypassUnsaved    = false;   // set while a prompted action runs
+        static inline bool s_QuitRequested    = false;
 
         // Settings
         static inline EditorSettings s_Settings;

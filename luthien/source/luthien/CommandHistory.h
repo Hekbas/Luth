@@ -20,7 +20,12 @@ namespace Luth
     class CommandHistory
     {
     public:
-        static void Execute(std::unique_ptr<ICommand> cmd);
+        // Returns the command as stored (the merge target when it merged), or nullptr when blocked. Callers
+        // read results through this pointer only: the unique_ptr they passed in is gone either way.
+        static ICommand* Execute(std::unique_ptr<ICommand> cmd);
+        // Records a command whose effect is already applied (an inspector that edited live), without
+        // running Execute again.
+        static void Push(std::unique_ptr<ICommand> cmd);
 
         static void Undo();
         static void Redo();

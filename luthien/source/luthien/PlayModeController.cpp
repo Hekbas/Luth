@@ -2,6 +2,7 @@
 #include "luthien/PlayModeController.h"
 #include "luthien/Editor.h"
 #include "luthien/CommandHistory.h"
+#include "luthien/EditorSelection.h"
 #include "luthien/events/EditorSignals.h"
 #include "luth/events/EventBus.h"
 #include "luth/scene/Scene.h"
@@ -26,7 +27,7 @@ namespace Luth
 
         s_Snapshot = SceneSerializer::SaveToString(*scene);
         s_SavedDirtyFlag = Editor::IsDirty();
-        CommandHistory::Clear();
+        // History survives Play: commands resolve entities by UUID and the snapshot restore keeps them.
         CommandHistory::SetBlocked(true);
 
         const PlayState from = s_State;
@@ -68,7 +69,8 @@ namespace Luth
 
         CommandHistory::SetBlocked(false);
         Editor::ResetDirtyState(s_SavedDirtyFlag);
-        CommandHistory::Clear();
+        // The restore recreated every entity, so selected handles point at recycled slots.
+        EditorSelection::ClearSelection();
 
         const PlayState from = s_State;
         s_State = PlayState::Editing;

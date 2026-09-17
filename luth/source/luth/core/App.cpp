@@ -250,9 +250,7 @@ namespace Luth
         if (auto* rs = SystemRegistry::GetSystem<RenderingSystem>())
         {
             // Precedence, least to most explicit, so the most specific thing the caller typed wins:
-            // saved project settings -> harness determinism defaults -> --half -> --set.
-            if (FileSystem::HasProject())
-                RenderSettingsIO::Load(*rs, RenderSettingsIO::DefaultPath(FileSystem::ProjectPath()));
+            // saved project settings (LoadProject) -> harness determinism defaults -> --half -> --set.
 
             if (m_Harness.IsActive() && !m_Harness.wind)
                 rs->GetWindSettings().enabled = false;
@@ -356,6 +354,9 @@ namespace Luth
             m_Window->OnUpdate();
             EventBus::ProcessEvents(BusType::MainThread);
             MainThreadPump::Drain();
+
+            if (auto* h = EditorHooks::Get(); h && h->ConsumeQuitRequest())
+                m_Running = false;
 
             // Check if user selected a project from launcher
             if (auto* h = EditorHooks::Get(); h && h->HasPendingProject())
@@ -706,6 +707,12 @@ namespace Luth
 
         FileSystem::SetProjectRoot(project.ProjectRoot);
 
+        // Every route into a project (CLI, launcher, File > Open Project, switch) loads its render settings
+        // here, before anything can save them; otherwise the first save writes defaults or the previous
+        // project's values over this project's file.
+        if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
+            RenderSettingsIO::Load(*rs, RenderSettingsIO::DefaultPath(FileSystem::ProjectPath()));
+
         PipelineCache::LoadFromProject();
 
         // Scan project assets
@@ -921,6 +928,7 @@ namespace Luth
 
     void App::OnWindowClose(WindowCloseEvent& e)
     {
+        if (auto* h = EditorHooks::Get(); h && !h->RequestClose()) return;
         m_Running = false;
     }
 

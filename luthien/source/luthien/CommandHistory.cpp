@@ -5,30 +5,32 @@
 
 namespace Luth
 {
-    void CommandHistory::Execute(std::unique_ptr<ICommand> cmd)
+    ICommand* CommandHistory::Execute(std::unique_ptr<ICommand> cmd)
     {
-        if (!cmd) return;
+        if (!cmd) return nullptr;
 
         if (s_Blocked) {
             if (!s_WarnedBlocked) {
                 LH_LOG(Editor, warn, "CommandHistory blocked during play - edits discarded");
                 s_WarnedBlocked = true;
             }
-            return;
+            return nullptr;
         }
 
         cmd->Execute();
+        ICommand* stored = cmd.get();
 
         if (s_InCompound)
         {
             s_CompoundBuffer.push_back(std::move(cmd));
-            return;
+            return stored;
         }
 
         // Check if we can merge with the top of the undo stack
         if (!s_UndoStack.empty() && s_UndoStack.back()->CanMerge(*cmd))
         {
             s_UndoStack.back()->MergeWith(*cmd);
+            stored = s_UndoStack.back().get();
         }
         else
         {
@@ -41,6 +43,18 @@ namespace Luth
         while (s_UndoStack.size() > kMaxHistorySize)
             s_UndoStack.pop_front();
 
+        Editor::MarkDirty();
+        return stored;
+    }
+
+    void CommandHistory::Push(std::unique_ptr<ICommand> cmd)
+    {
+        if (!cmd || s_Blocked) return;
+        if (s_InCompound) { s_CompoundBuffer.push_back(std::move(cmd)); return; }
+        s_UndoStack.push_back(std::move(cmd));
+        s_RedoStack.clear();
+        while (s_UndoStack.size() > kMaxHistorySize)
+            s_UndoStack.pop_front();
         Editor::MarkDirty();
     }
 
