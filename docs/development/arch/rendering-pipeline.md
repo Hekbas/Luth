@@ -42,6 +42,15 @@
 
 > **TAA resolve hardening (`rt-noise` E7).** The Karis14 YCoCg-clip resolve (`taa_resolve.slang`) gains: NaN/inf history sanitize before the clip (an inf history goes to NaN through `clip_aabb`, a NaN skips the `>1` test; either sticks in the EMA and spreads via the neighbourhood taps); a Karis `1/(1+luma)` tonemap-weighted blend of current vs clipped history (an unweighted linear EMA lets one bright HDR spike pulse and sit above the mean, reads as TAA over-brightening and bloom amplifies it); an optimized 5-tap Catmull-Rom history resample (Jimenez 2016; bilinear-only resampling low-passes the accumulated detail every frame) with the Blackman-Harris weights renormalized to sum 1 (the raw slide sums 0.9956, a 0.4% steady-state darkening); and a sky-reprojection push constant `skyReproj = un-jittered prevVP * inv(currVP)` for depth == 1 pixels, which rasterize no motion vector so a rotating camera otherwise smears the skybox (per-view `prevViewProjNoJitter` on `ViewResources`, cached on `GlobalSubsystem` with the same per-view write/read-alternation guarantee as `m_CachedViewProj`). Output is clamped `max(rgb, 0)` (chroma-narrow + Catmull-Rom undershoot go slightly negative, and the image feeds bloom's Karis average + next frame's history). PC grows 4 -> 68 B.
 
+> **Display chain + bloom energy (`fidelity-baseline`, #181).** The prefilter is a true Karis weighted MEAN (per-box
+> weight from the box's own mean, divided by the weight sum) so a uniform field passes unchanged; the soft-knee
+> threshold is off by default (`bloomThreshold <= 0`); each upsample averages `0.5 * (base + tent)` so mip0 is a
+> normalised mix; the composite lerps toward bloom by `bloomIntensity` (default 0.04) instead of adding it. AgX is
+> the default operator, its inset matrix is no longer transposed and it is wrapped in Rec.709 <-> Rec.2020; the
+> encode stays pure 2.2 followed by grain and a +/-1 LSB triangular R2 dither, identical across channels so a
+> neutral input stays neutral per pixel. The harness injects synthetic HDR here (`harness.inject`) and scores
+> the 8-bit output (`--ldr-metrics`). The rest of this note describes the pyramid's structure.
+>
 > **Bloom pyramid (`bloom-pyramid`).** Post bloom is a Jimenez/CoD-AW progressive down/upsample pyramid
 > (`PostProcessSubsystem`, compute Slang on the graphics queue, between TAA and composite). A prefilter
 > (`bloom_downsample.slang` with a push-constant flag) writes mip0 at half-res with a soft-knee threshold +
@@ -230,6 +239,25 @@
 > spectral free-flight MIS (direct-lit SSS rides the local model; the walk carries env/indirect non-local
 > transport), tuning of `kSssWrap`/`kSssDistort`/`kSssPower`, screen-space separable SSSS (forward+ deviation).
 
+> **Correctness baseline (`fidelity-baseline`, #181).** Contracts that later notes in this file predate:
+> - **TLAS binding order.** `RtSubsystem::PrepareTlas` builds the frame's instance list, geometry table and TLAS
+>   handle on the CPU before any view writes Set 0 b6 or captures the geometry-table BDA; the `TlasBuild` pass only
+>   records the build. A frame with any deformable instance never hash-reuses the TLAS (its BLASes are refit in
+>   place), and the refit batch lists each BLAS once.
+> - **Emitter ownership.** The TLAS emitter bit follows `GatheredLights::emitterEntities` (instances that actually
+>   produced triangle lights), not the material predicate; triangle radiance is factor x strength x the emissive
+>   texture's mean, decoded off-thread from the source image.
+> - **Environment.** Set 0 **b7** is the full-resolution radiance cube kept from the IBL bake; the skybox, mirror-ray
+>   misses and the path tracer read it. The 128 px prefilter (b2) serves split-sum and the GI miss only.
+> - **Split-sum.** The environment BRDF is `F0 * A + B` (the LUT already holds the Fresnel rise); the coat env lobe
+>   scales with its weight; traced reflections take no screen-space AO.
+> - **ReSTIR.** `ReSampleLight` rejects light indices past the current counts; DI temporal reuse is skipped when the
+>   light counts changed; reservoirs are zero-filled at view allocation; passes draw per-pass seeds (`PassSeed`).
+> - **Reflection reprojection.** SVGF-spec reprojects the virtual image `worldPos - V * hitDist`, blending to the
+>   surface as roughness rises.
+> - **Fog (interim).** `scatteringIntensity` defaults to 1, spot entries are skipped in the fog loop, and each
+>   froxel step is scaled by its column's ray length.
+
 ## Current RenderGraph Pass Order
 
 ```
@@ -265,14 +293,15 @@ Transparent tier (TransparencySubsystem; skipped when the transparent bucket is 
   ShadowingMode, cluster point-light loop, IBL ambient, froxel fog at the FRAGMENT's depth; never the
   opaque-coupled screen-space inputs (RT mask / ReSTIR DI / GI / GTAO). Writes EntityID (picking parity).
   ↓
-TaaResolvePass (Karis14 YCoCg-clip — reads HDR sceneColor + slim G-buffer motion + parity-picked taaHistoryPrev; writes parity-picked taaHistoryCurr. Output flows through grid + bloom + composite.)
+TaaResolvePass (Karis14 YCoCg-clip — reads HDR sceneColor + slim G-buffer motion + parity-picked taaHistoryPrev; writes parity-picked taaHistoryCurr. Output flows through bloom + composite.)
   ↓
-GridPass (optional, editor-only overlay — writes on TAA output in-place)
+BloomPrefilter → BloomDown×5 → BloomUp×5 (compute pyramid; Karis-mean 13-tap downsample + tent upsample,
+  6 RGBA16F mips, each upsample averages into the level above so mip0 is a normalised mix; reads TAA-resolved color)
   ↓
-BloomPrefilter → BloomDown×5 → BloomUp×5 (compute pyramid; Karis/CoD 13-tap downsample + tent upsample,
-  6 RGBA16F mips, additive accumulation; reads TAA-resolved color so bloom blooms anti-aliased HDR)
+PostProcessPass (exposure → vignette → tonemap [AgX default, Rec.2020-wrapped] → contrast/saturation → 2.2 encode
+  → grain → R2 triangular dither; bloom lerped in by bloomIntensity before the curve → LDR)
   ↓
-PostProcessPass (tonemap [ACES / Uncharted 2 / AgX / AgX Punchy] + bloom compose + vignette + grain + CA → LDR)
+GridPass (optional, editor-only overlay — alpha-composited over the LDR output, never into the TAA history)
   ↓
 SlimVizPass / ClusterVizPass (conditional — gated by ShadeMode; SlimViz for Slim*, ClusterViz for ClustersDensity (cluster_viz.frag samples SceneDepth → 3D cluster ID → heat-map); blit over LDR)
   ↓

@@ -150,7 +150,7 @@ Same logic for buffer barriers and external `finalState` post-barriers when the 
 
 `UploadBuffer` + `UploadImage` (plain `vkCmdCopyBuffer` / `vkCmdCopyBufferToImage`) submit on the transfer queue via the transfer ring. `UploadImageMipped` submits on the graphics queue via a parallel graphics-blit ring — `vkCmdBlitImage` requires `VK_QUEUE_GRAPHICS_BIT` per spec (VUID-vkCmdBlitImage-commandBuffer-cmdpool).
 
-Both rings signal the **same** `m_UploadTimeline` — Vulkan timeline semaphores accept multi-queue signal; `DrainPendingBinds` polls `GetValue()` agnostic of which queue retired the fence.
+Both rings signal the **same** `m_UploadTimeline`, and every "done?" check reads it as `GetValue() >= fence`. That only holds if the timeline advances in fence order, and a timeline signal must also exceed the value already reached. Nothing orders the two queues against each other, so `SubmitUpload` makes a submit that follows one on the **other** queue wait for `fence - 1` first (same-queue submits are ordered by the queue itself). Uploads therefore retire strictly in order, at the cost of transfer/blit overlap. Payloads over half the 64 MB staging ring get a dedicated staging buffer freed when its fence retires (`ReclaimDedicated`) instead of overrunning the ring.
 
 ```text
 UploadBuffer / UploadImage     ─► transfer family ─► SubmitTransfer2 ─► m_UploadTimeline ↑
