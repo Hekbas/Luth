@@ -280,8 +280,8 @@ namespace Luth
         // dock state.
         static inline bool s_NeedDefaultLayoutSave = false;
 
-        // Deferred LoadWorkspace(activeLayout): set in Init, consumed at end of the
-        // first Render so panels and ImGui dock state exist before it applies.
+        // Deferred LoadWorkspace(activeLayout) on a fresh install (no imgui.ini): set in Init, consumed at
+        // end of the first Render so panels and ImGui dock state exist before it applies.
         static inline bool s_NeedActiveWorkspaceLoad = false;
 
         // Texture remap dialog state (deferred open from menu)

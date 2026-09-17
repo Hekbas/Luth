@@ -98,9 +98,10 @@ namespace Luth
         // ImGui hasn't built dock state yet.
         s_NeedDefaultLayoutSave = !fs::exists("layouts/Default.ini");
 
-        // Auto-apply the persisted active workspace at end of first Render. Panels exist by then;
-        // ImGui dock state has built. Empty string skips (fresh user before any save).
-        s_NeedActiveWorkspaceLoad = !s_Settings.activeLayout.empty();
+        // The active workspace seeds a fresh install only. Once imgui.ini exists it holds the user's live
+        // layout, which ImGui restores itself; re-applying the workspace would discard every dock change.
+        const char* liveIni = ImGui::GetIO().IniFilename;
+        s_NeedActiveWorkspaceLoad = !s_Settings.activeLayout.empty() && !(liveIni && fs::exists(liveIni));
 
         // Forward AssetDatabase file-watch flushes onto the EventBus as typed AssetChangedSignals so
         // panels (Project/Resource/Inspector/ThumbnailCache) react via subscriptions instead of polling.
