@@ -72,7 +72,7 @@ namespace Luth::UI
                 auto vkTex = std::static_pointer_cast<VKTexture>(texture);
                 VkDescriptorSet set = ImGui_ImplVulkan_AddTexture(
                     vkTex->GetSampler(),
-                    vkTex->GetImageView(),
+                    vkTex->GetDisplayView(),   // ImGui writes raw to the UNORM swapchain: keep sRGB encoded
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 s_TextureCache[key] = { set, texture };
             }

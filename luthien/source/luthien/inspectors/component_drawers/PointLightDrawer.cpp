@@ -45,7 +45,7 @@ namespace Luth::ComponentDrawers
                     entt::entity ent = (entt::entity)entity;
 
                     {
-                        auto state = UI::PropertyColor("Color", pointLight.Color);
+                        auto state = UI::PropertyColorLinear("Color", pointLight.Color);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<PointLight, Vec3>>(
                                 "Change Light Color", scene, ent, &PointLight::Color,

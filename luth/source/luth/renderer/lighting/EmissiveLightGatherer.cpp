@@ -74,11 +74,14 @@ namespace Luth
                 const Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
                 if (img.valid && img.width > 0 && img.height > 0)
                 {
+                    // Emissive maps are Color role: average the decoded radiance, not the sRGB code values.
+                    f32 lut[256];
+                    for (int v = 0; v < 256; ++v) lut[v] = Image::SrgbToLinear(v / 255.0f);
                     f64 sum[3] = {};
                     const size_t n = size_t(img.width) * img.height;
                     for (size_t i = 0; i < n; ++i)
-                        for (int c = 0; c < 3; ++c) sum[c] += img.pixels[i * 4 + c];
-                    avg = Vec3(f32(sum[0] / (255.0 * n)), f32(sum[1] / (255.0 * n)), f32(sum[2] / (255.0 * n)));
+                        for (int c = 0; c < 3; ++c) sum[c] += lut[img.pixels[i * 4 + c]];
+                    avg = Vec3(f32(sum[0] / n), f32(sum[1] / n), f32(sum[2] / n));
                 }
                 TextureAverages& av = Averages();
                 bool first = false;

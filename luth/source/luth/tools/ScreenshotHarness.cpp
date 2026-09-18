@@ -474,7 +474,25 @@ namespace Luth
         const auto parent = m_Spec.hdrPath.parent_path();
         if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
 
-        const bool ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH, 4);
+        // .pfm keeps full float precision; RGBE (.hdr) quantises to an 8-bit mantissa (up to 0.4% error),
+        // too coarse for a 1% closed-form gate.
+        bool ok = false;
+        if (m_Spec.hdrPath.extension() == ".pfm")
+        {
+            std::ofstream f(m_Spec.hdrPath, std::ios::binary);
+            f << "PF\n" << m_HdrW << " " << m_HdrH << "\n-1.0\n";
+            std::vector<f32> row(static_cast<size_t>(m_HdrW) * 3);
+            for (u32 y = m_HdrH; y-- > 0;)   // PFM rows run bottom to top
+            {
+                for (u32 x = 0; x < m_HdrW; ++x)
+                    for (u32 c = 0; c < 3; ++c)
+                        row[x * 3 + c] = m_HdrLinear[(static_cast<size_t>(y) * m_HdrW + x) * 4 + c];
+                f.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size() * sizeof(f32)));
+            }
+            ok = f.good();
+        }
+        else
+            ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH, 4);
         if (ok) LH_CORE_INFO("ScreenshotHarness: wrote {}x{} linear HDR to '{}'", m_HdrW, m_HdrH, m_Spec.hdrPath.string());
         else    LH_CORE_ERROR("ScreenshotHarness: failed to write '{}'", m_Spec.hdrPath.string());
         return ok;

@@ -86,8 +86,8 @@ namespace Luth::UI
             std::vector<u8> resized(static_cast<size_t>(dstW) * dstH * 4);
             if ((dstW == src.width && dstH == src.height)) {
                 resized = std::move(src.pixels);
-            } else if (!Image::Resize(src.pixels.data(), src.width, src.height,
-                                      resized.data(),     dstW,      dstH, 4)) {
+            } else if (!Image::ResizeSrgb(src.pixels.data(), src.width, src.height,   // display image: filter in linear
+                                          resized.data(),     dstW,      dstH)) {
                 LH_LOG(Editor, warn, "Thumbnail: Image::Resize failed for {}", asset.ToString());
                 ThumbnailCacheInternal::NotifyBakeFailed(asset);
                 return;

@@ -166,7 +166,7 @@ graph.AddPass<GeometryPassData>("GeometryPass",
 | Shader system | Slang shader assets (`.slang`, staged via reflection, one artifact + UUID); `ShaderLibrary::LoadEngine` routes engine shaders through the asset pipeline; hot-reload via `FileWatcher`; SPIRV-Cross reflection |
 | Frame Debugger | GPU timers, pass tree, pipeline state, per-draw replay, texture preview |
 | Mipmaps | `vkCmdBlitImage` chain, per-texture `.meta` settings |
-| Texture compression | Import-time BCn via bc7enc/rgbcx; role-based Auto (BC7 color, BC5 normals), transfer-queue level uploads |
+| Texture compression | Import-time BCn via bc7enc/rgbcx; role-based Auto (BC7 color, BC5 normals), transfer-queue level uploads; Color role imports to `*_SRGB` (mips filtered in linear light), data roles stay UNORM |
 | Scene serialization | JSON `.luth` format, native file dialogs |
 | Pipeline cache | VkPipelineCache disk persistence + PipelineManager (lazy, keyed by shader+mode) |
 | Skybox / IBL | HDR equirect→cubemap, irradiance convolution, pre-filtered env (5 mips), BRDF LUT, split-sum ambient |

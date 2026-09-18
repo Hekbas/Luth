@@ -98,7 +98,7 @@ namespace Luth::ComponentDrawers
                     entt::entity ent = (entt::entity)entity;
 
                     {
-                        auto state = UI::PropertyColor("Color", dirLight.Color);
+                        auto state = UI::PropertyColorLinear("Color", dirLight.Color);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<DirectionalLight, Vec3>>(
                                 "Change Light Color", scene, ent, &DirectionalLight::Color,

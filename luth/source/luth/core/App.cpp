@@ -1,5 +1,6 @@
 #include "luthpch.h"
 #include "luth/core/App.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 
 #include "luth/platform/Window.h"
 #include "luth/platform/Input.h"
@@ -473,8 +474,8 @@ namespace Luth
                 // silently rendered iblIntensity 1.0 while the editor ran the user's saved value -- any
                 // capture-vs-viewport comparison was invalid. see ViewRenderSettings.h
                 const auto& vrs = rs->GetViewRenderSettings();
-                cp.iblIntensity        = vrs.iblIntensity;
-                cp.skyboxIntensity     = vrs.skyboxIntensity;
+                cp.iblIntensity        = vrs.iblIntensity * HarnessRenderSettings::Get().sky;
+                cp.skyboxIntensity     = vrs.skyboxIntensity * HarnessRenderSettings::Get().sky;
                 cp.enableVolumetricFog = vrs.enableVolumetricFog;
 
                 // Capture mode owns the primary camera; until the scene resolves, cp stays default and the

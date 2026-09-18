@@ -3,6 +3,7 @@
 #include "luth/core/types/LuthMath.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/MetaFile.h"
+#include "luth/resources/Image.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/resources/AssetSerializer.h"
 #include "luth/resources/importers/TextureResolver.h"
@@ -891,6 +892,13 @@ namespace Luth
             aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS) {
             // Fold a separate opacity scalar (FBX/OBJ) into base-color alpha when the source carries one.
             float a = translucentOpacity ? opacity : color.a;
+            // glTF factors are linear by spec; FBX / OBJ / Collada colours are display-referred sRGB.
+            const std::string ext = ctx.SourcePath.extension().string();
+            if (ext != ".gltf" && ext != ".glb" && ext != ".GLTF" && ext != ".GLB") {
+                color.r = Image::SrgbToLinear(color.r);
+                color.g = Image::SrgbToLinear(color.g);
+                color.b = Image::SrgbToLinear(color.b);
+            }
             matJson["color"] = { color.r, color.g, color.b, a };
         }
 

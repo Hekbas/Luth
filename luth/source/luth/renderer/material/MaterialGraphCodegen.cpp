@@ -505,7 +505,7 @@ namespace Luth
             ss << "    float3 base = mi.baseColor.rgb;\n";
             ss << "    float diffuse = max(dot(N, L), 0.0);\n";
             ss << "    FOut o;\n";
-            ss << "    o.color = float4(base * 0.25 + diffuse * base * 0.75 + mi.emissive, 1.0);\n";
+            ss << "    o.color = float4(pow(saturate(base * 0.25 + diffuse * base * 0.75 + mi.emissive), 1.0 / 2.2), 1.0);\n";
             ss << "    return o;\n";
             ss << "}\n";
             return ss.str();

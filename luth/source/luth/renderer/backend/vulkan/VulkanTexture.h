@@ -50,6 +50,9 @@ namespace Luth
 
         VkImage GetImage() const { return m_Image; }
         VkImageView GetImageView() const { return m_ImageView; }
+        // View for UI display, which writes texels straight to the UNORM swapchain: an *_Srgb texture must
+        // reach it still encoded, so it gets a UNORM alias of the same image. Equals GetImageView otherwise.
+        VkImageView GetDisplayView() const { return m_DisplayView ? m_DisplayView : m_ImageView; }
         VkSampler GetSampler() const { return m_Sampler; }
         u32 GetArrayLayers() const { return m_ArrayLayers; }
 
@@ -85,6 +88,7 @@ namespace Luth
         VkImage m_Image = VK_NULL_HANDLE;
         VmaAllocation m_Allocation = nullptr;
         VkImageView m_ImageView = VK_NULL_HANDLE;
+        VkImageView m_DisplayView = VK_NULL_HANDLE;   // UNORM alias of an *_Srgb image (MUTABLE_FORMAT)
         VkSampler m_Sampler = VK_NULL_HANDLE;
         u32 m_BindlessIndex = BindlessDescriptorSet::INVALID_BINDLESS_SLOT;
 

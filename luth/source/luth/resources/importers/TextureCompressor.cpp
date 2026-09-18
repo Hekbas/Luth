@@ -102,14 +102,16 @@ namespace Luth
                                                   TextureRole role, CompressionQuality quality, bool genMips)
     {
         CompressedTexture result;
-        if (!GetTextureFormatInfo(format).compressed)
+        if (!GetTextureFormatInfo(ToUnormFormat(format)).compressed)
         {
             LH_LOG(Assets, error, "TextureCompressor: format {0} is not a BC format", (int)format);
             return result;
         }
         EnsureEncoderInit();
 
-        result.format = format;
+        // Encode in UNORM terms (blocks are identical); Color reports the sRGB twin so the sampler decodes.
+        format = ToUnormFormat(format);
+        result.format = (role == TextureRole::Color) ? ToSrgbFormat(format) : format;
         result.width  = width;
         result.height = height;
         result.mipLevels = genMips
@@ -127,7 +129,9 @@ namespace Luth
                 u32 nw = std::max(1u, mw >> 1);
                 u32 nh = std::max(1u, mh >> 1);
                 std::vector<u8> next((size_t)nw * nh * 4);
-                Image::Resize(level.data(), mw, mh, next.data(), nw, nh, 4);
+                // Colour is sRGB-encoded: average it in linear light or every mip darkens edges/detail.
+                if (role == TextureRole::Color) Image::ResizeSrgb(level.data(), mw, mh, next.data(), nw, nh);
+                else                            Image::Resize(level.data(), mw, mh, next.data(), nw, nh, 4);
                 level.swap(next);
                 mw = nw; mh = nh;
             }

@@ -56,14 +56,17 @@ def uid(kind, n):
     return f'fb000000-0000-4000-{kind:x}000-{n:012x}'
 
 
-def material(name, n, albedo, metal, rough, emissive=0.0):
-    write(os.path.join(ASSETS, 'materials', name + '.mat'), {
+def material(name, n, albedo, metal, rough, emissive=0.0, textures=(), specular=None):
+    mat = {
         "alpha_cutoff": 0.5, "alpha_from_diffuse": 0, "blend_dst": 3, "blend_src": 2,
         "color": [albedo, albedo, albedo, 1.0], "cull_mode": 0,
         "emissive": [emissive, emissive, emissive, 1.0],
         "metalness": metal, "render_mode": 0, "roughness": rough,
-        "shader": SHADER, "textures": [], "uniforms": None,
-    })
+        "shader": SHADER, "textures": list(textures), "uniforms": None,
+    }
+    if specular is not None:
+        mat["specular"] = specular
+    write(os.path.join(ASSETS, 'materials', name + '.mat'), mat)
     write(os.path.join(ASSETS, 'materials', name + '.mat.meta'), {
         "dependencies": [], "type_settings": {"blend_mode": "Opaque", "shader": "Lit"},
         "uuid": uid(8, n), "version": 1,
@@ -149,3 +152,68 @@ scene('qa_mirror_floor', n_scene, ents); n_scene += 1
 print('scene    qa_mirror_floor')
 
 print(f'sphere camera distance {SPHERE_DIST:.4f}, ROI radius {0.5 * SPHERE_FILL:.4f} of image height')
+
+# Grey patches: five sRGB-encoded stripes. A colour texture must reach the shader decoded to linear, so the
+# expected radiance of stripe i is EOTF(code_i) x strength. Read as emission (black albedo, F0 0) the value
+# is exact on every path; read as albedo under the uniform sky it is EOTF(code) up to the split-sum.
+# Two copies exercise both texture paths: BC7 with import-baked mips, and RGBA8 with runtime blit mips.
+from PIL import Image
+
+PATCH_CODES = [32, 64, 128, 192, 240]
+
+
+def srgb_eotf(c):
+    c = c / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def patch_texture(name, n, compression, role=0):
+    w, h = 1280, 256
+    img = Image.new('RGB', (w, h))
+    px = img.load()
+    for x in range(w):
+        code = PATCH_CODES[x * len(PATCH_CODES) // w]
+        for y in range(h):
+            px[x, y] = (code, code, code)
+    path = os.path.join(ASSETS, 'textures', name + '.png')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    img.save(path)
+    write(path + '.meta', {
+        "dependencies": [], "type_settings": {
+            "compression": compression, "compression_quality": 1, "filter_mag": 0, "filter_min": 0,
+            "generate_mipmaps": True, "role": role, "wrap_mode": 1},
+        "uuid": uid(7, n), "version": 1})
+    return uid(7, n)
+
+
+# Plane scaled 5:1 to the texture, camera framing it edge to edge at 30 degrees vertical FOV.
+PATCH_FOV = 30.0
+PATCH_DIST = 0.5 / math.tan(math.radians(PATCH_FOV) * 0.5) * 1.15
+for i, (comp, tag) in enumerate((('auto', 'bc7'), ('none', 'rgba8'))):
+    tex = patch_texture(f'qa_grey_patches_{tag}', i + 1, comp)
+    for kind in ('emissive', 'albedo'):
+        name = f'qa_patches_{kind}_{tag}'
+        if kind == 'emissive':
+            slot = {"type": 7, "useTexture": True, "uuid": tex, "uv": 0}
+            mat = material(name, n_mat, 0.0, 0.0, 1.0, emissive=1.0, textures=[slot], specular=0.0)
+        else:
+            slot = {"type": 0, "useTexture": True, "uuid": tex, "uv": 0}
+            mat = material(name, n_mat, 1.0, 0.0, 1.0, textures=[slot], specular=0.0)
+        n_mat += 1
+        ents = [camera(n_ent, [0.0, 0.0, PATCH_DIST], [0.0, 0.0, 0.0], PATCH_FOV),
+                mesh(n_ent + 1, 'Patches', PLANE, mat, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [2.5, 0.5, 1.0])]
+        n_ent += 2
+        scene(name, n_scene, ents); n_scene += 1
+        print('scene   ', name, 'expected', [round(srgb_eotf(c), 4) for c in PATCH_CODES])
+
+# Negative control: the same stripes tagged as linear data (role 3) must NOT be decoded, so the emissive read
+# returns code / 255. If this matched the sRGB expectation, the decode would not be following the role.
+tex = patch_texture('qa_grey_patches_data', 3, 'auto', role=3)
+slot = {"type": 7, "useTexture": True, "uuid": tex, "uv": 0}
+mat = material('qa_patches_emissive_data', n_mat, 0.0, 0.0, 1.0, emissive=1.0, textures=[slot], specular=0.0)
+n_mat += 1
+ents = [camera(n_ent, [0.0, 0.0, PATCH_DIST], [0.0, 0.0, 0.0], PATCH_FOV),
+        mesh(n_ent + 1, 'Patches', PLANE, mat, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [2.5, 0.5, 1.0])]
+n_ent += 2
+scene('qa_patches_emissive_data', n_scene, ents); n_scene += 1
+print('scene    qa_patches_emissive_data expected', [round(c / 255.0, 4) for c in PATCH_CODES])

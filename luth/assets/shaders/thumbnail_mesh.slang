@@ -28,5 +28,6 @@ float4 main(FIn i) : SV_Target
     float diffuse = max(dot(normalize(i.vNormal), L), 0.0);
     float3 ambient = base * 0.25;
     float3 emission = pc.emissive.rgb * pc.emissive.a;
-    return float4(ambient + diffuse * base * 0.75 + emission, 1.0);
+    // The RGBA8 UNORM thumbnail goes straight to ImGui, so encode here (textures arrive decoded to linear).
+    return float4(pow(saturate(ambient + diffuse * base * 0.75 + emission), 1.0 / 2.2), 1.0);
 }

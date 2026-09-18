@@ -6,6 +6,7 @@
 #include "luth/resources/importers/TextureCompressor.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace Luth
 {
@@ -44,6 +45,30 @@ namespace Luth
         return TextureCompressor::AutoFormatForRole(role); // "auto" / unknown
     }
 
+    // Role for a texture nobody has classified yet (no "role" in its .meta), from its file-name suffix. The
+    // fallback is Color, so an unclassified data map would decode as sRGB; naming conventions catch most of
+    // them, and the material editor stamps a data role when such a map is bound to a data slot.
+    static TextureRole InferRoleFromName(const fs::path& source)
+    {
+        std::string stem = source.stem().string();
+        std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        auto endsWithAny = [&](std::initializer_list<const char*> sufs) {
+            for (const char* s : sufs) {
+                const size_t n = std::strlen(s);
+                if (stem.size() >= n && stem.compare(stem.size() - n, n, s) == 0) return true;
+            }
+            return false;
+        };
+        if (endsWithAny({ "_normaldx", "_normal_dx", "_nrm_dx", "_n_dx" }))                     return TextureRole::NormalDX;
+        if (endsWithAny({ "_n", "_nrm", "_norm", "_normal", "_normalgl", "_normal_gl" }))       return TextureRole::NormalGL;
+        if (endsWithAny({ "_gloss", "_glossiness" }))                                           return TextureRole::GlossToRoughness;
+        if (endsWithAny({ "_r", "_rough", "_roughness", "_m", "_metal", "_metallic", "_metalness", "_ao",
+                          "_occlusion", "_orm", "_arm", "_rma", "_mr", "_metalrough", "_mask", "_h", "_height",
+                          "_disp", "_displacement", "_bump", "_opacity", "_alpha", "_thickness", "_cavity" }))
+            return TextureRole::LinearData;
+        return TextureRole::Color;
+    }
+
     static bool HasSubOpaqueAlpha(const std::vector<u8>& rgba)
     {
         for (size_t i = 3; i < rgba.size(); i += 4)
@@ -55,7 +80,8 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
 
-        // Read import settings from .meta file (legacy compression_format/srgb keys are ignored)
+        // Read import settings from .meta file. The transfer function follows the role (Color = sRGB); the
+        // legacy compression_format/srgb keys are ignored.
         TextureSettings settings;
         std::string compMode = "auto";
         int compQuality = 1;
@@ -69,6 +95,13 @@ namespace Luth
             if (ts.contains("filter_min"))       settings.MinFilter = (TextureFilterMode)ts["filter_min"].get<int>();
             if (ts.contains("filter_mag"))       settings.MagFilter = (TextureFilterMode)ts["filter_mag"].get<int>();
             if (ts.contains("role"))             settings.Role = (TextureRole)ts["role"].get<int>();
+            else
+            {
+                // Persist the inference so the inspector shows it and the user can override it.
+                settings.Role = InferRoleFromName(source);
+                ts["role"] = (int)settings.Role;
+                meta.Save(metaPath);
+            }
             if (ts.contains("compression"))         compMode = ts["compression"].get<std::string>();
             if (ts.contains("compression_quality")) compQuality = ts["compression_quality"].get<int>();
         }
@@ -92,8 +125,9 @@ namespace Luth
         TextureFormat fmt = ResolveCompression(compMode, settings.Role, none);
         if (none)
         {
-            texData.Format    = TextureFormat::RGBA8;
-            texData.MipLevels = 1; // runtime blit-generates from GenerateMipmaps
+            // Runtime blit-generates mips from GenerateMipmaps; on an _SRGB image the blit filters in linear.
+            texData.Format    = (settings.Role == TextureRole::Color) ? TextureFormat::RGBA8_Srgb : TextureFormat::RGBA8;
+            texData.MipLevels = 1;
             texData.Pixels    = std::move(img.pixels);
         }
         else

@@ -62,4 +62,10 @@ namespace Luth::Image
     // Resize wrapper for ThumbnailGenerator's downscale.
     bool Resize(const u8* src, u32 srcW, u32 srcH,
                 u8* dst, u32 dstW, u32 dstH, u32 channels);
+    // RGBA8 resize that filters sRGB-encoded RGB in linear light (alpha stays linear): colour mips.
+    bool ResizeSrgb(const u8* src, u32 srcW, u32 srcH, u8* dst, u32 dstW, u32 dstH);
+
+    // Exact sRGB transfer functions on 0..1 values (IEC 61966-2-1 piecewise curve).
+    f32 SrgbToLinear(f32 v);
+    f32 LinearToSrgb(f32 v);
 }

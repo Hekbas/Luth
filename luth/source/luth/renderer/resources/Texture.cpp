@@ -9,13 +9,16 @@ namespace Luth
     TextureFormatInfo GetTextureFormatInfo(TextureFormat fmt)
     {
         switch (fmt) {
-            case TextureFormat::BC1_Unorm: return { true, 4, 8 };
+            case TextureFormat::BC1_Unorm:
+            case TextureFormat::BC1_Srgb:  return { true, 4, 8 };
             case TextureFormat::BC4_Unorm: return { true, 4, 8 };
             case TextureFormat::BC5_Unorm: return { true, 4, 16 };
-            case TextureFormat::BC7_Unorm: return { true, 4, 16 };
+            case TextureFormat::BC7_Unorm:
+            case TextureFormat::BC7_Srgb:  return { true, 4, 16 };
             case TextureFormat::R8:        return { false, 1, 1 };
             case TextureFormat::RGB8:      return { false, 1, 3 };
-            case TextureFormat::RGBA8:     return { false, 1, 4 };
+            case TextureFormat::RGBA8:
+            case TextureFormat::RGBA8_Srgb: return { false, 1, 4 };
             case TextureFormat::RGBA16F:   return { false, 1, 8 };
             case TextureFormat::RGBA32F:   return { false, 1, 16 };
             case TextureFormat::RG16F:     return { false, 1, 4 };
@@ -23,6 +26,31 @@ namespace Luth
             case TextureFormat::R32_Uint:  return { false, 1, 4 };
             case TextureFormat::R16_Uint:  return { false, 1, 2 };
             default:                       return { false, 1, 4 }; // depth/unknown: not size-queried here
+        }
+    }
+
+    bool IsSrgbFormat(TextureFormat fmt)
+    {
+        return fmt == TextureFormat::RGBA8_Srgb || fmt == TextureFormat::BC1_Srgb || fmt == TextureFormat::BC7_Srgb;
+    }
+
+    TextureFormat ToSrgbFormat(TextureFormat fmt)
+    {
+        switch (fmt) {
+            case TextureFormat::RGBA8:     return TextureFormat::RGBA8_Srgb;
+            case TextureFormat::BC1_Unorm: return TextureFormat::BC1_Srgb;
+            case TextureFormat::BC7_Unorm: return TextureFormat::BC7_Srgb;
+            default:                       return fmt;
+        }
+    }
+
+    TextureFormat ToUnormFormat(TextureFormat fmt)
+    {
+        switch (fmt) {
+            case TextureFormat::RGBA8_Srgb: return TextureFormat::RGBA8;
+            case TextureFormat::BC1_Srgb:   return TextureFormat::BC1_Unorm;
+            case TextureFormat::BC7_Srgb:   return TextureFormat::BC7_Unorm;
+            default:                        return fmt;
         }
     }
 

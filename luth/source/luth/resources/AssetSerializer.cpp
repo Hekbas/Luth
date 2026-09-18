@@ -35,13 +35,17 @@ namespace Luth
         return true;
     }
 
+    // V2: BCn payload + MipLevels. V3: Color-role textures carry an *_Srgb format with mips built in linear
+    // light, so a V2 colour artifact (UNORM, gamma-space mips) must reimport.
+    static constexpr u32 kTextureArtifactVersion = 3;
+
     bool AssetSerializer::SerializeTexture(const fs::path& path, const TextureAssetData& data)
     {
         LH_PROFILE_FUNCTION();
         return SerializeAtomic(path, [&](std::ofstream& out) {
             AssetHeader header;
             header.Type = AssetType::Texture;
-            header.Version = 2; // V2: BCn payload + MipLevels. V1 artifacts fail the deserialize gate.
+            header.Version = kTextureArtifactVersion;
             out.write((char*)&header, sizeof(AssetHeader));
 
             TextureHeader texHeader;
@@ -70,8 +74,8 @@ namespace Luth
         AssetHeader header;
         in.read((char*)&header, sizeof(AssetHeader));
         if (header.Type != AssetType::Texture) return false;
-        // Reject pre-BCn (V1) artifacts so the loader's force-reimport self-heals them (AssetManager).
-        if (header.Version != 2) return false;
+        // Reject older artifacts so the loader's force-reimport self-heals them (AssetManager).
+        if (header.Version != kTextureArtifactVersion) return false;
 
         TextureHeader texHeader;
         in.read((char*)&texHeader, sizeof(TextureHeader));

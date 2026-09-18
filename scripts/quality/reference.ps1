@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -190,6 +190,37 @@ if ($Suites -contains 'display') {
     if ($codes[0] -ne $null -and $codes[1] -ne $null) {
         $d = [math]::Round($codes[1] - $codes[0], 2)
         Add-Row 'display' 'uniform field' 'bloom on - off (codes)' $d '+/-1' (Status-For 0 ([math]::Abs($d) -le 1.0))
+    }
+}
+
+# ---- Signal correctness (fidelity Phase 1 exit criteria) ----
+function Get-RoiStats([string] $pfm, [string[]] $rois) {
+    $json = & python (Join-Path $PSScriptRoot 'hdr_stats.py') $pfm @rois
+    return $json | ConvertFrom-Json
+}
+
+if ($Suites -contains 'signal') {
+    # Grey patches: sRGB-coded stripes read back through the emissive slot (black albedo, F0 0, sky off)
+    # must equal EOTF(code) on both texture paths and both renderers. The data-role copy is the negative
+    # control: it must stay undecoded (code / 255), or the decode is not following the texture role.
+    $codes = 32, 64, 128, 192, 240
+    $rois  = 0..4 | ForEach-Object { '{0:F4},0.5,0.25' -f (0.0652 + ($_ + 0.5) / 5 * 0.8696) }
+    $srgb  = $codes | ForEach-Object { $c = $_ / 255.0; if ($c -le 0.04045) { $c / 12.92 } else { [math]::Pow(($c + 0.055) / 1.055, 2.4) } }
+    $raw   = $codes | ForEach-Object { $_ / 255.0 }
+    foreach ($case in @(@{ Tex = 'bc7'; Exp = $srgb; Gate = 0.01 }, @{ Tex = 'rgba8'; Exp = $srgb; Gate = 0.01 },
+                        @{ Tex = 'data'; Exp = $raw; Gate = 0.01 })) {
+        foreach ($mode in 'raster', 'pt') {
+            $tag   = "patches_$($case.Tex).$mode"
+            $argv  = @($Project, '--scene', (Join-Path $sceneDir "qa_patches_emissive_$($case.Tex).luth"),
+                       '--width', '1200', '--height', '240', '--hdr', "$Out\$tag.pfm", '--set', 'harness.sky=0')
+            $argv += if ($mode -eq 'pt') { @('--reference', '--frames', '4', '--spp', '16') } else { @('--frames', '8') }
+            $code  = Invoke-Shot $argv "$Out\$tag.log"
+            $st    = Get-RoiStats "$Out\$tag.pfm" $rois
+            if (-not $st) { Add-Row 'signal' $tag 'grey patches' $null '' (Status-For $code $false); continue }
+            $worst = 0.0
+            for ($k = 0; $k -lt 5; $k++) { $worst = [math]::Max($worst, [math]::Abs($st.rois[$k].meanLum / $case.Exp[$k] - 1)) }
+            Add-Row 'signal' $tag 'grey patches max |rel err|' ([math]::Round($worst, 5)) ('<= {0}' -f $case.Gate) (Status-For $code ($worst -le $case.Gate))
+        }
     }
 }
 

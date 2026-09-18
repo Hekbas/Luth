@@ -8,8 +8,7 @@ namespace Luth
     //
     // Per-source scales: rendering one source at a time in both the realtime path and the path tracer is
     // how energy is attributed. The isolated captures must sum to the combined one, and a source that
-    // disagrees with the reference on its own names the culprit. Sky isolation needs no field here:
-    // view.iblIntensity / view.skyboxIntensity already gate it.
+    // disagrees with the reference on its own names the culprit.
     //
     // invariant: written on the main thread only between frames (App applies --set before the first one,
     // sequence events between stages), read by LightGatherer, EmissiveLightGatherer, MaterialSystem and the
@@ -19,6 +18,7 @@ namespace Luth
         f32 sun      = 1.0f;   // directional light intensity
         f32 local    = 1.0f;   // point + spot intensity
         f32 emissive = 1.0f;   // material emission strength, surface and emissive-triangle lights alike
+        f32 sky      = 1.0f;   // environment: the visible sky and every sky lookup that lights the scene
 
         // Synthetic HDR image fed to bloom + composite in place of scene colour, so the display chain is
         // scored on a known input. 0 off, 1 uniform field, 2 neutral grey ramp, 3 saturated ramp.
