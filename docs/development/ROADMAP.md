@@ -153,6 +153,7 @@
 | v3.13.2 | `vulkan-validation` | Drove the LuthShot capture to zero validation errors (281 under the uncapped tier, not the 44 the dedup cap showed), making the harness exit code a real gate: enabled shaderInt64/Int16/Float16 + fragmentStoresAndAtomics, explicit sample LOD in 8 compute shaders (GGX-pdf source mip for prefilter_env), nearest sampler + matching format operand on the R16_UINT matID reads, UAB on the Geometry per-frame sets, and RG declarations for the two SVGF bindings that were bound but untracked; VkImage debug names + one shared RenderGraph::GetLayout. Closes #179 | 2026-09-08 |
 | v3.13.3 | `frame-floor` | Measured GPU-bound perf slice: half-res ReSTIR DI + GI by default (empty scene 1080p 5.95 -> 4.09 ms, reflections stay full-res since specular upscales worst), swapchain sized frames-in-flight + 1 (~5%), render-graph snapshot detail captured only on request; headless `--bench` frame-time harness with `--half` / `--present` A/B flags + `empty.luth` fixture, GPU wall span + lifetime PSO count. Part of #164 | 2026-09-09 |
 | v3.14.0 | `render-quality-harness` | Scores the renderer against its own path tracer instead of eyeballing it: linear-HDR relMSE/p99/SSIM + error maps, deterministic captures, render-settings persistence with `--set`, emissive NEE + MIS making the PT a valid oracle, and gated white-furnace fixtures. Found three lighting defects, none of them the denoiser: GI dropped sky-on-miss, env specular/sheen/coat applied unoccluded (a 0.05 additive floor owning every shadowed pixel), and one-bounce transport depth (sized, not fixed: +21% semi-open, up to 17x enclosed). Sponza relMSE 0.514 -> 0.165. Closes #180 | 2026-09-10 |
+| v3.15.0 | `fidelity-baseline` | First fidelity effort: closed-form furnace fixtures, unbiased `--reference` PT, display/temporal metrics and a validation gate, then a defect sweep (split-sum F0*A+B, neutral AgX, TLAS binding, ReSTIR hygiene, posed-bounds culling, editor safety). Baseline: metal furnace loses 1-64% on both paths (BSDF, not integrator). Closes #181 | 2026-12-09 |
 
 ---
 
@@ -162,11 +163,11 @@ Effort scale (scope/difficulty, not calendar time): **S** = small, contained · 
 
 ### Next: fidelity arc (UE5-class graphics before particles and characters)
 
-Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity/REPORT.md`, kept local) section 5; the owner decisions in its section 6 are still open and none of these rows pre-empts them. Each effort ships with a measurement that would fail if its approach were wrong (`scripts/quality/reference.ps1`).
+Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity/REPORT.md`, kept local) section 5; its section 6 owner decisions were made on 2026-12-09, every recommendation adopted. Each effort ships with a measurement that would fail if its approach were wrong (`scripts/quality/reference.ps1`).
 
 | Order | Effort | Issue | Size | Notes |
 |---|---|---|---|---|
-| 1 | `fidelity-baseline` | [#181](https://github.com/Hekbas/Luth/issues/181) | XL | In progress on `fix/fidelity-baseline`: harness that sees shared errors (unbiased PT, closed-form fixtures, display/temporal metrics, validation gate) + cheap defect sweep |
+| 1 | `fidelity-baseline` ✅ | [#181](https://github.com/Hekbas/Luth/issues/181) | XL | v3.15.0: harness that sees shared errors (unbiased PT, closed-form fixtures, display/temporal metrics, validation gate) + cheap defect sweep |
 | 2 | `signal-correctness` | NEW | L | sRGB decode by texture role, units + exposure with pre-exposure, exposure-relative clamps, one display transform, sky environment + sun |
 | 3 | `single-path-contracts` | NEW | XL | One light record/module + visibility entry point, finished-surface function, energy-conserving BSDF on every path |
 | 4 | `persistence-slice` | NEW | M | Scene-global resource class, per-view reset event, history validity |
