@@ -35,7 +35,7 @@ namespace Luth
     };
 
     struct MapInfo {
-        UUID Uuid;
+        UUID Uuid = UUID::Invalid();
         MapType type;
         u32 uvIndex = 0;
         bool useMap = true;
@@ -348,7 +348,7 @@ namespace Luth
         bool GetUniformData(const std::string& name, void* outData, uint32_t size) const;
         void InitializeStorage();
 
-        UUID m_ShaderUUID;
+        UUID m_ShaderUUID = UUID::Invalid();
         UUID m_GraphShaderUUID = UUID::Invalid();   // node-graph fragment override; invalid = stock pbr
         UUID m_GraphPreviewShaderUUID = UUID::Invalid();  // editor preview consumer; invalid = stock Lambert
         MaterialGraph m_Graph;                      // authoring source; empty = plain material

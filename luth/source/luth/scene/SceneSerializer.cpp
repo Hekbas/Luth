@@ -531,19 +531,19 @@ namespace Luth
 
             // Lazy migration helper: legacy `clipIndex` resolved against the companion Animation's model.
             // Cached after first call so a single controller with N layers triggers at most one LoadImmediate.
-            UUID modelUUID;
+            UUID modelUUID = UUID::Invalid();
             if (entity.HasComponent<Animation>())
                 modelUUID = entity.GetComponent<Animation>().ModelUUID;
             std::shared_ptr<Model> migrationModel;
             auto resolveLegacy = [&](i32 idx) -> UUID {
-                if (idx < 0 || !modelUUID.IsValid()) return UUID();
+                if (idx < 0 || !modelUUID.IsValid()) return UUID::Invalid();
                 if (!migrationModel) {
                     auto loaded = AssetManager::LoadImmediate(modelUUID);
                     migrationModel = std::dynamic_pointer_cast<Model>(loaded);
                 }
-                if (!migrationModel) return UUID();
+                if (!migrationModel) return UUID::Invalid();
                 const auto& uuids = migrationModel->GetAnimationClipUUIDs();
-                return ((u32)idx < uuids.size()) ? uuids[idx] : UUID();
+                return ((u32)idx < uuids.size()) ? uuids[idx] : UUID::Invalid();
             };
 
             if (cj.contains("currentClipUUID"))

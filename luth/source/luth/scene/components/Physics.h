@@ -65,7 +65,7 @@ namespace Luth::Component
         f32     gravityFactor   = 1.0f;
         f32     linearDamping   = 0.05f;
         f32     angularDamping  = 0.05f;
-        UUID    materialUUID;
+        UUID    materialUUID = UUID::Invalid();
     };
 
     // Runtime-only handle into PhysicsSystem's body table. PhysicsSystem attaches this when it creates a

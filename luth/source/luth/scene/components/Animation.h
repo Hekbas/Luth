@@ -20,8 +20,8 @@ namespace Luth::Component
     struct Animation {
         Animation() = default;
         Animation(UUID uuid) : ModelUUID(uuid) {}
-        UUID ModelUUID;
-        UUID ClipUUID;  // First-class clip handle. Independent of the model's clip ordering.
+        UUID ModelUUID = UUID::Invalid();
+        UUID ClipUUID = UUID::Invalid();  // First-class clip handle. Independent of the model's clip ordering.
 
         // Playback state
         f32 CurrentTime = 0.0f;   // seconds

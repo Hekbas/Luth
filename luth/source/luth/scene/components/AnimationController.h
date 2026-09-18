@@ -18,7 +18,7 @@ namespace Luth::Component
     };
 
     struct BlendLayer {
-        UUID ClipUUID;            // First-class clip handle (rig-agnostic)
+        UUID ClipUUID = UUID::Invalid();            // First-class clip handle (rig-agnostic)
         f32  CurrentTime = 0.0f;  // seconds
         f32  Speed       = 1.0f;
         f32  Weight      = 1.0f;
@@ -27,8 +27,8 @@ namespace Luth::Component
     };
 
     struct AnimationTransition {
-        UUID FromClipUUID;
-        UUID ToClipUUID;
+        UUID FromClipUUID = UUID::Invalid();
+        UUID ToClipUUID = UUID::Invalid();
         f32  Duration  = 0.2f;
         f32  Elapsed   = 0.0f;
         f32  FromTime  = 0.0f;   // "from" clip playback time (keeps advancing)
@@ -39,7 +39,7 @@ namespace Luth::Component
     struct AnimationController {
         std::vector<BlendLayer> Layers;  // [0] = base layer
         std::optional<AnimationTransition> ActiveTransition;
-        UUID CurrentClipUUID;
+        UUID CurrentClipUUID = UUID::Invalid();
         bool ApplyRootMotion  = false;
         f32  DefaultTransitionDuration = 0.2f;
 

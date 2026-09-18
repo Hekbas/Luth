@@ -17,7 +17,7 @@ namespace Luth
         void Draw(Model& model);
 
     private:
-        UUID m_LastModelUUID;
+        UUID m_LastModelUUID = UUID::Invalid();
         ModelImportSettings m_Settings;
 
         // Per-ModelViewer orbit state for the pinned-footer 3D preview.

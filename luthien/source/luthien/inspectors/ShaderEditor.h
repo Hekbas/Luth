@@ -15,7 +15,7 @@ namespace Luth
         void Draw(Shader& shader);
 
     private:
-        UUID m_LastShaderUUID;
+        UUID m_LastShaderUUID = UUID::Invalid();
         std::string m_SourceCode;
     };
 }

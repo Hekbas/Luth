@@ -27,8 +27,8 @@ namespace Luth
     struct MeshDrawSnapshot
     {
         Mat4 worldMatrix{ 1.0f };
-        UUID modelUUID;
-        UUID materialUUID;
+        UUID modelUUID = UUID::Invalid();
+        UUID materialUUID = UUID::Invalid();
         // Material-SSBO slot, resolved on the game stage that owns the slot map. invariant: the render
         // stage reads slots only from here; it runs concurrently with the next game stage's registrations.
         u32  materialSlot = 0;
