@@ -247,7 +247,10 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
     float2 brdf = u_BrdfLUT.Sample(float2(NoV, s.roughness)).rg;
 
     IblResult r;
-    r.envBRDF     = F * brdf.x + brdf.y;
+    // The DFG LUT's A already integrates (1 - Fc) and B integrates Fc, so the view-angle Fresnel rise is in
+    // the table: the environment BRDF is F0 * A + B (F90 = 1). Feeding the roughness-Fresnel F here instead
+    // counts the rise twice (+35-65% at grazing on smooth dielectrics). F stays the diffuse weight only.
+    r.envBRDF     = F0 * brdf.x + brdf.y;
     // envBRDF stays UNOCCLUDED: the consumer multiplies it by a traced reflection, which is already
     // occluded by construction. Only the cubemap-sourced term takes specOcc.
     r.specularIBL = prefilteredColor * r.envBRDF * specOcc;
@@ -281,7 +284,9 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
         float  ccR = clamp(s.clearcoatRoughness, 0.04, 1.0);
         float3 Rc  = reflect(-V, s.N);
         float2 ccB = u_BrdfLUT.Sample(float2(NoV, ccR)).rg;
-        float3 ccSpec = u_PrefilteredMap.SampleLevel(Rc, ccR * MAX_REFLECTION_LOD).rgb * (0.04 * ccB.x + ccB.y) * specOcc;
+        // Scaled by the coat weight like the direct-light coat lobe, so clearcoat 0 -> 0.01 is continuous.
+        float3 ccSpec = u_PrefilteredMap.SampleLevel(Rc, ccR * MAX_REFLECTION_LOD).rgb * (0.04 * ccB.x + ccB.y)
+                      * (s.clearcoat * specOcc);
         base = base * (1.0 - Fc) + ccSpec;
         diffusePart   *= (1.0 - Fc);
         r.envBRDF     *= (1.0 - Fc);

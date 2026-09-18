@@ -1,19 +1,103 @@
 #include "luthpch.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/renderer/lighting/EmissiveLightGatherer.h"
 #include "luth/renderer/lighting/EmissiveLight.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/resources/AssetManager.h"
+#include "luth/resources/AssetDatabase.h"
+#include "luth/resources/Image.h"
+#include "luth/jobs/IOThread.h"
+#include "luth/jobs/SpinLock.h"
 #include "luth/core/RenderSnapshot.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <unordered_map>
+#include <chrono>
 
 namespace Luth
 {
     namespace
     {
         inline f32 LumOf(const Vec3& c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+
+        // Mean texel of each emissive texture, decoded from its source image once, off the stages. The
+        // triangle list emits factor * strength * mean instead of a flat factor, so a mostly black emissive
+        // map no longer lights like a white panel. Same value space the shader multiplies in (raw texel /
+        // 255, no transfer decode); per-texel radiance across the triangle is a later step.
+        struct TextureAverages
+        {
+            SpinLock                                 lock;
+            std::unordered_map<UUID, Vec3, UUIDHash>                                  done;
+            std::unordered_map<UUID, std::chrono::steady_clock::time_point, UUIDHash> requested;   // last issue
+            std::atomic<u32>                                                          pending{ 0 };
+        };
+        TextureAverages& Averages() { static TextureAverages a; return a; }
+
+        // True with `out` once the average is known; the first call queues the source read on the IOThread.
+        // The IOThread drops a read when its callback slots are all busy, so an unanswered request is
+        // re-issued after a timeout; a late duplicate answer just rewrites the same value.
+        bool EmissiveTextureAverage(const UUID& tex, Vec3& out)
+        {
+            constexpr auto k_Retry = std::chrono::seconds(3);
+            TextureAverages& a = Averages();
+            const auto now = std::chrono::steady_clock::now();
+            bool retry = false;
+            {
+                SpinLockGuard g(a.lock);
+                if (auto it = a.done.find(tex); it != a.done.end()) { out = it->second; return true; }
+                auto [req, first] = a.requested.try_emplace(tex, now);
+                if (!first)
+                {
+                    if (now - req->second < k_Retry) return false;
+                    req->second = now;
+                    retry = true;
+                }
+            }
+            const std::filesystem::path path = AssetDatabase::Exists(tex) ? AssetDatabase::GetMetadata(tex).Path
+                                                                          : std::filesystem::path{};
+            std::error_code ec;
+            if (path.empty() || !std::filesystem::exists(path, ec))
+            {
+                SpinLockGuard g(a.lock);
+                a.done[tex] = Vec3(1.0f);   // unknown source: keep the untextured power rather than none
+                out = Vec3(1.0f);
+                if (retry) a.pending.fetch_sub(1, std::memory_order_release);
+                return true;
+            }
+            if (!retry) a.pending.fetch_add(1, std::memory_order_relaxed);
+            IOThread::ReadFile(path.string(), [tex](std::vector<u8> bytes) {
+                Vec3 avg(1.0f);
+                const Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
+                if (img.valid && img.width > 0 && img.height > 0)
+                {
+                    f64 sum[3] = {};
+                    const size_t n = size_t(img.width) * img.height;
+                    for (size_t i = 0; i < n; ++i)
+                        for (int c = 0; c < 3; ++c) sum[c] += img.pixels[i * 4 + c];
+                    avg = Vec3(f32(sum[0] / (255.0 * n)), f32(sum[1] / (255.0 * n)), f32(sum[2] / (255.0 * n)));
+                }
+                TextureAverages& av = Averages();
+                bool first = false;
+                {
+                    SpinLockGuard g(av.lock);
+                    first = av.done.insert_or_assign(tex, avg).second;
+                }
+                if (first) av.pending.fetch_sub(1, std::memory_order_release);
+            });
+            return false;
+        }
+
+        // The material's emissive map, if it samples one.
+        const MapInfo* EmissiveMap(const Material& mat)
+        {
+            for (const MapInfo& m : mat.GetTextures())
+                if (m.type == MapType::Emissive && m.Uuid.IsValid()) return &m;
+            return nullptr;
+        }
 
         // Vose alias-table build over per-light `power`. Fills out[i] = { prob, aliasIdx, pmf }, where pmf
         // is light i's true selection probability (power_i / total) and (prob, alias) drive the O(1) draw.
@@ -73,13 +157,24 @@ namespace Luth
         {
             lights.tris.clear();
             lights.alias.clear();
+            lights.emitterEntities.clear();
             m_LastHash = 0;
             return;
         }
 
-        // Hash the emissive-relevant state: each emissive instance's transform + emission (world-space
-        // triangles depend on the matrix) and each point light's POWER (color + intensity drive the alias
-        // pmf; positions do not, so they are excluded). Unchanged -> reuse last frame's tris/alias.
+        // Per-instance radiance: factor * strength * emissive-texture mean (placeholder 1 while the mean is
+        // still being computed, so a fresh scene starts at the old untextured power, never at zero).
+        auto instanceLe = [](const Material& mat) {
+            Vec3 texAvg(1.0f);
+            if (const MapInfo* em = EmissiveMap(mat))
+                if (!EmissiveTextureAverage(em->Uuid, texAvg)) texAvg = Vec3(1.0f);
+            return mat.GetEmissiveColor() * mat.GetEmissiveStrength() * texAvg * HarnessRenderSettings::Get().emissive;
+        };
+
+        // Hash everything the list depends on: each emissive instance's transform, radiance and whether its
+        // model is resident yet (a late-loading model must trigger a rebuild), each point light's POWER
+        // (color + intensity drive the alias pmf; positions do not), and the power cutoff. Unchanged ->
+        // reuse last frame's tris/alias.
         u64 h = 0xcbf29ce484222325ull;
         auto mix  = [&h](u64 v) { h ^= v; h *= 0x100000001b3ull; };
         auto mixF = [&](f32 f) { u32 u; std::memcpy(&u, &f, 4); mix(u); };
@@ -88,18 +183,21 @@ namespace Luth
             auto mat = AssetManager::GetAsset<Material>(m.materialUUID);
             if (!mat || !IsEmissiveLightMaterial(*mat, m.isSkinned, m.isDeformable)) continue;
             mix(m.entity); mix(m.modelUUID.GetHalf0()); mix(m.meshIndex);
+            mix(AssetManager::GetAsset<Model>(m.modelUUID) ? 1u : 0u);
             const f32* wm = &m.worldMatrix[0][0];
             for (int i = 0; i < 16; ++i) mixF(wm[i]);
-            const Vec3 le = mat->GetEmissiveColor() * mat->GetEmissiveStrength();
+            const Vec3 le = instanceLe(*mat);
             mixF(le.x); mixF(le.y); mixF(le.z);
         }
         for (const auto& p : lights.points) { mixF(p.color.x); mixF(p.color.y); mixF(p.color.z); mixF(p.intensity); }
         mix(lights.points.size());
-        if (h == m_LastHash && !lights.tris.empty()) return;   // static scene: keep cached tris/alias
+        mixF(settings.minPowerLum);
+        if (h == m_LastHash) return;   // static scene: keep cached tris/alias/emitters
         m_LastHash = h;
 
         // Rebuild the world-space emissive triangle list.
         lights.tris.clear();
+        lights.emitterEntities.clear();
         for (const auto& m : snapshot.meshes)
         {
             auto mat = AssetManager::GetAsset<Material>(m.materialUUID);
@@ -111,9 +209,10 @@ namespace Luth
             const MeshData& md = meshes[m.meshIndex];
             if (md.Vertices.empty() || md.Indices.empty()) continue;   // skinned mesh keeps verts in SkinnedVertices
 
-            const Vec3 avgLe = mat->GetEmissiveColor() * mat->GetEmissiveStrength();
+            const Vec3 avgLe = instanceLe(*mat);
             const f32  leLum = LumOf(avgLe);
             if (leLum <= 0.0f) continue;
+            const size_t trisBefore = lights.tris.size();
 
             const Mat4& W = m.worldMatrix;
             const auto& V = md.Vertices;
@@ -131,7 +230,9 @@ namespace Luth
                 if (Math::TwoPi<f32> * area * leLum < settings.minPowerLum) continue;
                 lights.tris.push_back({ p0, area, e1, 0.0f, e2, 0.0f, avgLe, 0.0f });
             }
+            if (lights.tris.size() > trisBefore) lights.emitterEntities.push_back(m.entity);
         }
+        std::sort(lights.emitterEntities.begin(), lights.emitterEntities.end());
 
         // Unified power-weighted alias table over [points | tris]. Skipped when no triangles survive, so a
         // point-only scene keeps ReSTIR DI's legacy uniform point sampling (zero regression when unused).
@@ -144,5 +245,10 @@ namespace Luth
         for (u32 i = 0; i < tc; ++i)
             power[pc + i] = Math::TwoPi<f32> * lights.tris[i].area * LumOf(lights.tris[i].avgLe);
         BuildAliasTable(power, lights.alias, lights.totalPower);
+    }
+
+    u32 EmissiveLightGatherer::PendingTextureAverages()
+    {
+        return Averages().pending.load(std::memory_order_acquire);
     }
 }

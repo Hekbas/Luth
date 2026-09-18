@@ -18,7 +18,7 @@ namespace Luth
     private:
         void Save(PhysicsMaterial& material);
 
-        UUID  m_LastUUID;
+        UUID  m_LastUUID = UUID::Invalid();
         f32   m_SaveTimer   = 0.0f;
         bool  m_PendingSave = false;
 

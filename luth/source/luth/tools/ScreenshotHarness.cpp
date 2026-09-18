@@ -16,6 +16,11 @@
 #include "luth/renderer/resources/Model.h"
 #include "luth/renderer/FrameTargets.h"
 #include "luth/tools/ImageMetrics.h"
+#include "luth/renderer/lighting/EmissiveLightGatherer.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
+#include <algorithm>
+#include <array>
+#include <fstream>
 #include <cstring>
 
 #include <vma/vk_mem_alloc.h>
@@ -108,6 +113,29 @@ namespace Luth
         Scene* scene = SystemRegistry::GetScene();
         if (!scene) return false;
 
+        const float aspectOverride = static_cast<float>(m_Spec.width) / static_cast<float>(m_Spec.height);
+        if (m_Spec.hasCamera)
+        {
+            // Still waits for geometry, so warmup does not start on an empty frame of a streaming scene.
+            const AABB bounds = ComputeSceneBounds(scene->Registry());
+            if (!bounds.IsValid()) return false;
+            if (!m_LastBounds.IsValid() || Math::Length(bounds.Max - m_LastBounds.Max) > 0.001f
+                || Math::Length(bounds.Min - m_LastBounds.Min) > 0.001f)
+            {
+                m_LastBounds = bounds;
+                m_Rendered   = 0;
+            }
+            const Vec3 eye(m_Spec.camEye[0], m_Spec.camEye[1], m_Spec.camEye[2]);
+            const Vec3 tgt(m_Spec.camTarget[0], m_Spec.camTarget[1], m_Spec.camTarget[2]);
+            const float farZ = Math::Max(Math::Length(bounds.Extents()) * 4.0f + Math::Length(eye - bounds.Center()), 10.0f);
+            out.view       = Math::LookAt(eye, tgt, Vec3(0.0f, 1.0f, 0.0f));
+            out.projection = Math::Perspective(Math::Radians(m_Spec.camFovDeg), aspectOverride, 0.05f, farZ);
+            out.position   = eye;
+            out.nearZ      = 0.05f;
+            out.farZ       = farZ;
+            return true;
+        }
+
         auto view = scene->Registry().view<Camera, WorldTransform>();
         auto it = view.begin();
         if (it == view.end()) return AutoFrame(out);
@@ -197,7 +225,7 @@ namespace Luth
         // Textures stream in long after the meshes they belong to, and a mesh with no albedo yet reads as
         // blown-out white. Hold the warmup at zero until nothing is in flight, so --frames stays a pure
         // TAA/ReSTIR convergence budget rather than doubling as an asset-loading guess.
-        if (AssetManager::AnyLoading()) {
+        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0) {
             m_Rendered = 0;
             return false;
         }
@@ -214,12 +242,21 @@ namespace Luth
                 return false;
         }
 
+        if (m_Spec.WantsSequence() && !m_SeqDone)
+        {
+            if (!StepSequence()) { m_Failed = true; return true; }
+            if (!m_SeqDone) return false;
+        }
+
         bool ok = true;
         // HDR first: it fills the linear buffer the scoring reads, and it must run whenever a reference
         // was given even if no --hdr file was requested.
         if (!m_Spec.hdrPath.empty() || m_Spec.WantsMetrics()) ok = WriteHdr() && ok;
+        if (!m_Spec.shotPath.empty() || !m_Spec.ldrMetricsPath.empty()) ok = ReadLdr() && ok;
         if (!m_Spec.shotPath.empty())                         ok = WritePng() && ok;
+        if (!m_Spec.ldrMetricsPath.empty())                   ok = WriteLdrMetrics() && ok;
         if (m_Spec.WantsMetrics())                            ok = RunMetrics() && ok;
+        if (!m_Spec.dumps.empty())                            ok = WriteDumps() && ok;
 
         m_Failed = !ok;
         return true;
@@ -330,7 +367,7 @@ namespace Luth
         return ok;
     }
 
-    bool ScreenshotHarness::WritePng()
+    bool ScreenshotHarness::ReadLdr()
     {
         LH_PROFILE_FUNCTION();
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -338,9 +375,86 @@ namespace Luth
 
         const auto& ldr = rs->GetSceneTargets().GetLDROutput();
         if (!ldr) { LH_CORE_ERROR("ScreenshotHarness: no LDR target to capture"); return false; }
+        return Readback(ldr, 4, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_Ldr, m_LdrW, m_LdrH);
+    }
 
-        std::vector<u8> bytes; u32 w = 0, h = 0;
-        if (!Readback(ldr, 4, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, bytes, w, h)) return false;
+    // Column statistics of the 8-bit output under an injected ramp. Column means average the per-pixel
+    // dither away, so "neutral within one code value" tests the colour science, not the noise.
+    bool ScreenshotHarness::WriteLdrMetrics()
+    {
+        LH_PROFILE_FUNCTION();
+        const u32 w = m_LdrW, h = m_LdrH;
+        if (m_Ldr.empty() || w == 0 || h == 0) return false;
+        const i32 mode = HarnessRenderSettings::Get().inject;
+
+        // Rows are split into bands: one for the neutral ramp and the uniform field, six for the hue ramp.
+        const u32 bands = (mode == 3) ? 6u : 1u;
+        nlohmann::json j;
+        j["inject"] = mode;
+        j["width"]  = w;
+        j["height"] = h;
+
+        f64 sum[3] = {}, sumSq = 0.0;
+        for (size_t i = 0; i < size_t(w) * h; ++i)
+            for (int c = 0; c < 3; ++c) { const f64 v = m_Ldr[i * 4 + c]; sum[c] += v; sumSq += v * v; }
+        const f64 npx = f64(w) * h;
+        j["meanCode"] = { sum[0] / npx, sum[1] / npx, sum[2] / npx };
+        const f64 meanAll = (sum[0] + sum[1] + sum[2]) / (3.0 * npx);
+        j["stdCode"]  = std::sqrt(std::max(0.0, sumSq / (3.0 * npx) - meanAll * meanAll));
+
+        nlohmann::json bandsJ = nlohmann::json::array();
+        for (u32 b = 0; b < bands; ++b)
+        {
+            // Inner rows only: a band edge sits between two hues and would average them.
+            const u32 y0 = (h * b) / bands + h / (bands * 8u + 2u);
+            const u32 y1 = (h * (b + 1)) / bands - h / (bands * 8u + 2u);
+            std::vector<std::array<f64, 3>> col(w, { 0.0, 0.0, 0.0 });
+            for (u32 x = 0; x < w; ++x)
+            {
+                for (u32 y = y0; y < y1; ++y)
+                    for (int c = 0; c < 3; ++c) col[x][c] += m_Ldr[(size_t(y) * w + x) * 4 + c];
+                for (int c = 0; c < 3; ++c) col[x][c] /= f64(std::max(1u, y1 - y0));
+            }
+
+            f64 maxNeutralDev = 0.0, maxDrop = 0.0;
+            f64 prevLum = -1.0;
+            i32 firstClip = -1;
+            for (u32 x = 0; x < w; ++x)
+            {
+                const auto& c = col[x];
+                maxNeutralDev = std::max({ maxNeutralDev, std::abs(c[0] - c[1]), std::abs(c[1] - c[2]),
+                                           std::abs(c[0] - c[2]) });
+                const f64 lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                if (prevLum >= 0.0) maxDrop = std::max(maxDrop, prevLum - lum);
+                prevLum = lum;
+                if (firstClip < 0 && std::max({ c[0], c[1], c[2] }) >= 254.5) firstClip = i32(x);
+            }
+            const auto& mid  = col[w / 2];    // uv.x = 0.5: scene 0.18
+            const auto& last = col[w - 1];
+            bandsJ.push_back({
+                { "maxNeutralDevCode", maxNeutralDev },          // neutral ramp: R=G=B within this
+                { "maxMonotonicDropCode", maxDrop },             // > 0 means a brighter input got darker
+                { "grey18Code", { mid[0], mid[1], mid[2] } },
+                { "endCode", { last[0], last[1], last[2] } },    // hue ramp: path to white ends near 255,255,255
+                { "firstClipColumnUV", firstClip < 0 ? -1.0 : (f64(firstClip) + 0.5) / f64(w) } });
+        }
+        j["bands"] = bandsJ;
+
+        const auto parent = m_Spec.ldrMetricsPath.parent_path();
+        if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
+        std::ofstream f(m_Spec.ldrMetricsPath, std::ios::trunc);
+        if (!f.is_open()) { LH_CORE_ERROR("ScreenshotHarness: cannot write '{}'", m_Spec.ldrMetricsPath.string()); return false; }
+        f << j.dump(2);
+        LH_CORE_INFO("ScreenshotHarness: wrote LDR metrics to '{}'", m_Spec.ldrMetricsPath.string());
+        return true;
+    }
+
+    bool ScreenshotHarness::WritePng()
+    {
+        LH_PROFILE_FUNCTION();
+        const std::vector<u8>& bytes = m_Ldr;
+        const u32 w = m_LdrW, h = m_LdrH;
+        if (bytes.empty()) return false;
 
         const auto parent = m_Spec.shotPath.parent_path();
         if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
@@ -352,6 +466,21 @@ namespace Luth
     }
 
     bool ScreenshotHarness::WriteHdr()
+    {
+        LH_PROFILE_FUNCTION();
+        if (!ReadHdr()) return false;
+        if (m_Spec.hdrPath.empty()) return true;   // scoring only; no file was asked for
+
+        const auto parent = m_Spec.hdrPath.parent_path();
+        if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
+
+        const bool ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH, 4);
+        if (ok) LH_CORE_INFO("ScreenshotHarness: wrote {}x{} linear HDR to '{}'", m_HdrW, m_HdrH, m_Spec.hdrPath.string());
+        else    LH_CORE_ERROR("ScreenshotHarness: failed to write '{}'", m_Spec.hdrPath.string());
+        return ok;
+    }
+
+    bool ScreenshotHarness::ReadHdr()
     {
         LH_PROFILE_FUNCTION();
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -389,15 +518,173 @@ namespace Luth
             for (size_t i = 0; i < comps; ++i) m_HdrLinear[i] = HalfToFloat(src[i]);
         }
         m_HdrW = w; m_HdrH = h;
+        return true;
+    }
 
-        if (m_Spec.hdrPath.empty()) return true;   // scoring only; no file was asked for
+    void ScreenshotHarness::ApplySequenceEvent(const std::string& kind)
+    {
+        auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
+        HarnessRenderSettings& hs = HarnessRenderSettings::Get();
+        if (kind == "lights-off" || kind == "lights-on")
+        {
+            const bool on = (kind == "lights-on");
+            hs.sun = hs.local = hs.emissive = on ? 1.0f : 0.0f;
+            if (rs)
+            {
+                auto& v = rs->GetViewRenderSettings();
+                if (!on) { m_SavedIbl = v.iblIntensity; m_SavedSkybox = v.skyboxIntensity; }
+                v.iblIntensity    = on ? m_SavedIbl : 0.0f;
+                v.skyboxIntensity = on ? m_SavedSkybox : 0.0f;
+            }
+        }
+        else if (kind == "sun-off") hs.sun = 0.0f;
+        else if (kind == "sun-on")  hs.sun = 1.0f;
+        else LH_CORE_ERROR("ScreenshotHarness: unknown sequence event '{}'", kind);
+        LH_CORE_INFO("ScreenshotHarness: sequence frame {}: {}", m_SeqFrame, kind);
+    }
 
-        const auto parent = m_Spec.hdrPath.parent_path();
+    bool ScreenshotHarness::StepSequence()
+    {
+        LH_PROFILE_FUNCTION();
+        if (!ReadHdr()) return false;
+        const u32 w = m_HdrW, h = m_HdrH;
+        const size_t n = size_t(w) * h;
+        const ImageMetrics::Roi roi{ m_Spec.roiCx, m_Spec.roiCy, m_Spec.roiR };
+
+        const u32 firstEvent = m_Spec.seqEvents.empty() ? m_Spec.seqFrames : m_Spec.seqEvents.front().first;
+        const bool inStatic = m_SeqFrame <= firstEvent;
+        if (m_SeqMean.empty()) { m_SeqMean.assign(n, 0.0); m_SeqM2.assign(n, 0.0); }
+        if (inStatic) ++m_SeqStaticN;
+
+        f64 sum = 0.0; u32 cnt = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (!roi.Contains(u32(i % w), u32(i / w), w, h)) continue;
+            const f32* p = &m_HdrLinear[i * 4];
+            const f64 l = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+            sum += l; ++cnt;
+            if (inStatic)
+            {
+                // Welford: numerically stable running variance without storing every frame.
+                const f64 d = l - m_SeqMean[i];
+                m_SeqMean[i] += d / f64(m_SeqStaticN);
+                m_SeqM2[i]   += d * (l - m_SeqMean[i]);
+            }
+        }
+        m_SeqFrameLum.push_back(cnt ? sum / f64(cnt) : 0.0);
+
+        for (const auto& [frame, kind] : m_Spec.seqEvents)
+            if (frame == m_SeqFrame) ApplySequenceEvent(kind);
+
+        if (++m_SeqFrame < m_Spec.seqFrames) return true;
+        m_SeqDone = true;
+        return WriteSequence();
+    }
+
+    bool ScreenshotHarness::WriteSequence()
+    {
+        const u32 w = m_HdrW, h = m_HdrH;
+        const ImageMetrics::Roi roi{ m_Spec.roiCx, m_Spec.roiCy, m_Spec.roiR };
+
+        // Coefficient of variation per pixel over the static window: frame-to-frame noise relative to the
+        // pixel's own level, so a dark corner boiling counts as much as a bright wall.
+        std::vector<f64> cov;
+        if (m_SeqStaticN > 1)
+            for (size_t i = 0; i < m_SeqMean.size(); ++i)
+            {
+                if (!roi.Contains(u32(i % w), u32(i / w), w, h) || m_SeqMean[i] < 1.0e-3) continue;
+                cov.push_back(std::sqrt(m_SeqM2[i] / f64(m_SeqStaticN - 1)) / m_SeqMean[i]);
+            }
+        f64 covMean = 0.0;
+        for (f64 c : cov) covMean += c;
+        covMean = cov.empty() ? 0.0 : covMean / f64(cov.size());
+        std::vector<f64> covSorted = cov;
+        std::sort(covSorted.begin(), covSorted.end());
+        const f64 covP95 = covSorted.empty() ? 0.0 : covSorted[size_t(0.95 * f64(covSorted.size() - 1))];
+
+        nlohmann::json j;
+        j["frames"]      = m_SeqFrameLum;
+        j["staticWindow"] = m_SeqStaticN;
+        j["temporalCoV"] = { { "mean", covMean }, { "p95", covP95 }, { "pixels", cov.size() } };
+
+        nlohmann::json events = nlohmann::json::array();
+        for (size_t e = 0; e < m_Spec.seqEvents.size(); ++e)
+        {
+            const u32 f0 = m_Spec.seqEvents[e].first;
+            const u32 f1 = (e + 1 < m_Spec.seqEvents.size()) ? m_Spec.seqEvents[e + 1].first
+                                                             : u32(m_SeqFrameLum.size()) - 1;
+            if (f0 >= m_SeqFrameLum.size()) continue;
+            const f64 before = m_SeqFrameLum[f0];
+            // Settled value: mean of the last quarter of the event's window.
+            const u32 tail0 = f1 - (f1 - f0) / 4;
+            f64 after = 0.0; u32 an = 0;
+            for (u32 f = tail0; f <= f1; ++f) { after += m_SeqFrameLum[f]; ++an; }
+            after = an ? after / an : before;
+
+            // Frames until the response covers 90% of the step, and (for a decay) until it is within 1%
+            // of the start level: the two numbers a lag or a stuck history shows up in.
+            i32 to90 = -1, to1pct = -1;
+            for (u32 f = f0 + 1; f <= f1; ++f)
+            {
+                const f64 frac = (before != after) ? (m_SeqFrameLum[f] - before) / (after - before) : 1.0;
+                if (to90 < 0 && frac >= 0.9) to90 = i32(f - f0);
+                if (to1pct < 0 && after < before && m_SeqFrameLum[f] <= before * 0.01) to1pct = i32(f - f0);
+            }
+            events.push_back({ { "frame", f0 }, { "kind", m_Spec.seqEvents[e].second },
+                               { "before", before }, { "settled", after },
+                               { "framesTo90pct", to90 }, { "framesTo1pctOfStart", to1pct } });
+        }
+        j["events"] = events;
+
+        const auto parent = m_Spec.sequencePath.parent_path();
         if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
+        std::ofstream f(m_Spec.sequencePath, std::ios::trunc);
+        if (!f.is_open()) { LH_CORE_ERROR("ScreenshotHarness: cannot write '{}'", m_Spec.sequencePath.string()); return false; }
+        f << j.dump(2);
+        LH_CORE_INFO("ScreenshotHarness: sequence {} frames, temporal CoV mean {:.4f} p95 {:.4f}",
+                     m_SeqFrameLum.size(), covMean, covP95);
+        return true;
+    }
 
-        const bool ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), w, h, 4);
-        if (ok) LH_CORE_INFO("ScreenshotHarness: wrote {}x{} linear HDR to '{}'", w, h, m_Spec.hdrPath.string());
-        else    LH_CORE_ERROR("ScreenshotHarness: failed to write '{}'", m_Spec.hdrPath.string());
+    bool ScreenshotHarness::WriteDumps()
+    {
+        LH_PROFILE_FUNCTION();
+        auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
+        if (!rs) return false;
+        bool ok = true;
+        for (const auto& [name, path] : m_Spec.dumps)
+        {
+            auto tex = rs->GetNamedTexture(name);
+            if (!tex) { LH_CORE_ERROR("ScreenshotHarness: no named texture '{}'", name); ok = false; continue; }
+            const TextureFormat fmt = tex->GetFormat();
+            if (fmt != TextureFormat::RGBA16F && fmt != TextureFormat::RGBA32F)
+            {
+                LH_CORE_ERROR("ScreenshotHarness: --dump '{}' is not RGBA16F/RGBA32F", name);
+                ok = false; continue;
+            }
+            // Dumpable targets are compute storage images, which end the frame in GENERAL.
+            const u32 bpp = (fmt == TextureFormat::RGBA16F) ? 8u : 16u;
+            std::vector<u8> raw; u32 w = 0, h = 0;
+            if (!Readback(tex, bpp, VK_IMAGE_LAYOUT_GENERAL, raw, w, h)) { ok = false; continue; }
+
+            const size_t comps = size_t(w) * h * 4;
+            std::vector<f32> px(comps);
+            if (bpp == 8) { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < comps; ++i) px[i] = HalfToFloat(s[i]); }
+            else          std::memcpy(px.data(), raw.data(), raw.size());
+
+            f64 mean[4] = {};
+            for (size_t i = 0; i < comps; ++i) mean[i & 3u] += px[i];
+            for (f64& m : mean) m /= f64(size_t(w) * h);
+            LH_CORE_INFO("ScreenshotHarness: dump '{}' {}x{} mean ({:.4f}, {:.4f}, {:.4f}, {:.4f})",
+                         name, w, h, mean[0], mean[1], mean[2], mean[3]);
+
+            if (!path.empty())
+            {
+                const auto parent = path.parent_path();
+                if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
+                ok = Image::SaveHDR(path, px.data(), w, h, 4) && ok;
+            }
+        }
         return ok;
     }
 
@@ -406,13 +693,29 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         if (m_HdrLinear.empty()) { LH_CORE_ERROR("ScreenshotHarness: no HDR buffer to score"); return false; }
 
+        const u32 w = m_HdrW, h = m_HdrH;
+        const ImageMetrics::Roi roi{ m_Spec.roiCx, m_Spec.roiCy, m_Spec.roiR };
+
+        ImageMetrics::AbsResult abs;
+        const bool hasAbs = m_Spec.expectLum > 0.0f;
+        if (hasAbs)
+        {
+            abs = ImageMetrics::Absolute(m_HdrLinear.data(), w, h, m_Spec.expectLum, roi);
+            LH_CORE_INFO("ScreenshotHarness: absolute mean {:.5f} vs expected {:.5f} ({:+.2f}%), "
+                         "mean |err| {:.2f}%, p99 |err| {:.2f}% over {} px",
+                         abs.meanLum, abs.expected, abs.meanRelErr * 100.0, abs.meanAbsRelErr * 100.0,
+                         abs.p99AbsRelErr * 100.0, abs.pixels);
+            if (m_Spec.comparePath.empty())
+                return m_Spec.metricsPath.empty()
+                    || ImageMetrics::WriteJson(m_Spec.metricsPath, nullptr, &abs, m_Spec.hdrPath, {});
+        }
+
         Image::LoadResultF ref = Image::LoadHDR(m_Spec.comparePath);
         if (!ref.valid) {
             LH_CORE_ERROR("ScreenshotHarness: cannot load reference '{}'", m_Spec.comparePath.string());
             return false;
         }
 
-        const u32 w = m_HdrW, h = m_HdrH;
         if (ref.width != w || ref.height != h) {
             // Rescaling here would make every number a measure of the resampler, so refuse instead.
             LH_CORE_ERROR("ScreenshotHarness: reference is {}x{} but capture is {}x{}; re-bake the "
@@ -420,14 +723,15 @@ namespace Luth
             return false;
         }
 
-        const ImageMetrics::Result r = ImageMetrics::Compare(m_HdrLinear.data(), ref.pixels.data(), w, h);
+        const ImageMetrics::Result r = ImageMetrics::Compare(m_HdrLinear.data(), ref.pixels.data(), w, h, roi);
         LH_CORE_INFO("ScreenshotHarness: relMSE {:.6f}  p99 {:.4f}  p99.9 {:.4f}  SSIM {:.4f}  lumRatio {:.3f}",
                      r.relMSE, r.p99RelErr, r.p999RelErr, r.ssim,
                      (r.refMeanLum > 0.0) ? r.testMeanLum / r.refMeanLum : 0.0);
 
         bool ok = true;
         if (!m_Spec.metricsPath.empty())
-            ok = ImageMetrics::WriteJson(m_Spec.metricsPath, r, m_Spec.hdrPath, m_Spec.comparePath) && ok;
+            ok = ImageMetrics::WriteJson(m_Spec.metricsPath, &r, hasAbs ? &abs : nullptr,
+                                         m_Spec.hdrPath, m_Spec.comparePath) && ok;
         if (!m_Spec.errorMapPath.empty())
             ok = ImageMetrics::WriteErrorMap(m_Spec.errorMapPath, m_HdrLinear.data(),
                                              ref.pixels.data(), w, h) && ok;

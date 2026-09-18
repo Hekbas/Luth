@@ -18,6 +18,7 @@
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
+#include "luth/scene/systems/LightingSystem.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/core/diagnostics/Log.h"
 #include "luth/core/BuildConfig.h"
@@ -94,7 +95,8 @@ namespace Luth
             scratchCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             VkBuffer scratchBuf = VK_NULL_HANDLE;
             VmaAllocation scratchAlloc = VulkanAllocator::AllocateBuffer(
-                scratchCi, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, scratchBuf);
+                scratchCi, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, scratchBuf, GpuResourceClass::Count,
+                VulkanContext::Get().GetAsProperties().minAccelerationStructureScratchOffsetAlignment);
 
             VkBufferDeviceAddressInfo scratchAddrInfo{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
             scratchAddrInfo.buffer = scratchBuf;
@@ -499,31 +501,40 @@ namespace Luth
                 dep2.pMemoryBarriers    = &mem2;
                 vkCmdPipelineBarrier2(cmd, &dep2);
 
-                // TLAS build with hash-skip. When skip fires, prior TLAS + storage + geom table stay
-                // alive; PushDeletion only fires when an actual rebuild replaces them. The geom table
-                // shares the TLAS lifetime exactly (same retire schedule).
-                // Emissive area lights: mark emitter instances in the geometry table when the feature and
-                // ReSTIR DI are both on (DI then owns their direct lighting; GI drops the on-hit seed).
-                const bool markEmitters = rs->GetEmissiveLightSettings().enabled && rs->GetRestirSettings().enabled;
-                TlasBuildResult fresh = TlasBuilder::BuildTlas(
-                    cmd, snapshot.meshes, static_cast<u32>(frameAbs), m_LastResult,
-                    m_Pipeline->GetMaterialSlotMap(), m_BlasReadyGeneration, markEmitters);
-                if (!fresh.reused && m_LastResult.tlas != VK_NULL_HANDLE)
-                {
-                    auto old       = m_LastResult.tlas;
-                    auto oldBuf    = m_LastResult.storageBuffer;
-                    auto oldAlloc  = m_LastResult.storageAlloc;
-                    auto oldGeom   = m_LastResult.geomTableBuffer;
-                    auto oldGeomAl = m_LastResult.geomTableAlloc;
-                    VulkanContext::Get().PushDeletion([old, oldBuf, oldAlloc, oldGeom, oldGeomAl]() {
-                        auto& ctx2 = VulkanContext::Get();
-                        if (old != VK_NULL_HANDLE)
-                            ctx2.GetRtFn().vkDestroyAccelerationStructureKHR(ctx2.GetDevice(), old, nullptr);
-                        if (oldBuf != VK_NULL_HANDLE)  VulkanAllocator::FreeBuffer(oldBuf, oldAlloc);
-                        if (oldGeom != VK_NULL_HANDLE) VulkanAllocator::FreeBuffer(oldGeom, oldGeomAl);
-                    });
-                }
-                m_LastResult = fresh;
+                // The TLAS this frame binds was prepared in PrepareTlas; record its build after the refits.
+                TlasBuilder::RecordBuild(cmd, m_LastResult);
             });
+    }
+
+    void RtSubsystem::PrepareTlas(const RenderSnapshot& snapshot, u64 frameAbs, bool markEmitters)
+    {
+        LH_PROFILE_FUNCTION();
+        if (m_LastPrepareFrame == frameAbs) return;
+        m_LastPrepareFrame = frameAbs;
+
+        // Hash-skip keeps the prior TLAS + storage + geom table alive; PushDeletion fires only when a rebuild
+        // replaces them (same retire schedule for all three). Emissive area lights: emitter instances are
+        // marked in the geometry table when the feature and ReSTIR DI are both on.
+        std::span<const u32> emitters;
+        if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
+            emitters = lighting->GetLights().emitterEntities;
+        TlasBuildResult fresh = TlasBuilder::BuildTlas(snapshot.meshes, static_cast<u32>(frameAbs), m_LastResult,
+                                                       m_BlasReadyGeneration, markEmitters, emitters);
+        if (!fresh.reused && m_LastResult.tlas != VK_NULL_HANDLE)
+        {
+            auto old       = m_LastResult.tlas;
+            auto oldBuf    = m_LastResult.storageBuffer;
+            auto oldAlloc  = m_LastResult.storageAlloc;
+            auto oldGeom   = m_LastResult.geomTableBuffer;
+            auto oldGeomAl = m_LastResult.geomTableAlloc;
+            VulkanContext::Get().PushDeletion([old, oldBuf, oldAlloc, oldGeom, oldGeomAl]() {
+                auto& ctx2 = VulkanContext::Get();
+                if (old != VK_NULL_HANDLE)
+                    ctx2.GetRtFn().vkDestroyAccelerationStructureKHR(ctx2.GetDevice(), old, nullptr);
+                if (oldBuf != VK_NULL_HANDLE)  VulkanAllocator::FreeBuffer(oldBuf, oldAlloc);
+                if (oldGeom != VK_NULL_HANDLE) VulkanAllocator::FreeBuffer(oldGeom, oldGeomAl);
+            });
+        }
+        m_LastResult = fresh;
     }
 }

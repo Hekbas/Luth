@@ -7,6 +7,7 @@
 #include "luth/jobs/JobSystem.h"
 #include "luth/renderer/backend/vulkan/PipelineCache.h"
 #include "luth/renderer/backend/vulkan/VulkanSwapchain.h"
+#include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/rendergraph/RenderGraphSnapshot.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
@@ -182,6 +183,7 @@ namespace Luth
             { "engine",       Luth::GetVersionString() },
             { "build",        BuildName() },
             { "validation",   LUTH_ENABLE_VALIDATION != 0 },
+            { "validationErrors", VulkanContext::ValidationErrorCount() },
             { "scene",        m_Spec.scenePath.string() },
             { "width",        m_Spec.width },
             { "height",       m_Spec.height },

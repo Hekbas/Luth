@@ -280,7 +280,7 @@ namespace Luth
         ImGui::EndChild();
 
         if (UI::Splitter("##ModelSplitter", &footerH, kMinFooterH, kMaxFooterH, kSplitterH))
-            Editor::SaveSettings();
+            Editor::SaveEditorPrefs();
 
         // Pinned 3D preview footer with orbit drag input. Snapshot-sized.
         if (ImGui::BeginChild("##Preview", { -1, footerH_snap }, false))

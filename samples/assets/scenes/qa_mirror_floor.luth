@@ -1,0 +1,95 @@
+{
+ "version": 1,
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fb000000-0000-4000-9000-00000000002c",
+   "transform": {
+    "position": [
+     0.0,
+     2.5,
+     6.0
+    ],
+    "rotation": [
+     -20.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.01,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 50.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Floor",
+   "uuid": "fb000000-0000-4000-9000-00000000002d",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -90.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     10.0,
+     10.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-00000000000f",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Block",
+   "uuid": "fb000000-0000-4000-9000-00000000002e",
+   "transform": {
+    "position": [
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     30.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-000000000010",
+    "meshIndex": 0,
+    "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+   }
+  }
+ ]
+}

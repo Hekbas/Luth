@@ -7,6 +7,8 @@
 #include "luth/renderer/settings/RestirSettings.h"
 #include "luth/renderer/shader/ShaderLibrary.h"
 #include "luth/scene/systems/RenderingSystem.h"
+#include "luth/scene/systems/LightingSystem.h"
+#include "luth/scene/systems/SystemRegistry.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/material/MaterialSystem.h"
@@ -53,8 +55,9 @@ namespace Luth
             i32  gbufferScale;
             i32  dispatchW;
             i32  dispatchH;
+            u32  historyValid;   // 0 when the light set changed since the history was written
         };
-        static_assert(sizeof(RestirTemporalPC) == 92, "RestirTemporalPC must match restir_temporal.slang push_constant");
+        static_assert(sizeof(RestirTemporalPC) == 96, "RestirTemporalPC must match restir_temporal.slang push_constant");
 
         // Spatial-pass push constants. Shares the fixed COMPUTE pcRange with the other three pipelines;
         // only the field meanings differ (neighbour disk + reject + final-visibility geometry table).
@@ -531,6 +534,13 @@ namespace Luth
         tpc.gbufferScale    = diScale;
         tpc.dispatchW       = diW2;
         tpc.dispatchH       = diH2;
+        if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
+        {
+            const GatheredLights& gl = lighting->GetLights();
+            const u64 sig = (u64(gl.points.size()) << 32) | u64(gl.tris.size());
+            tpc.historyValid = (sig == preflightVr->restirLightSig) ? 1u : 0u;
+            preflightVr->restirLightSig = sig;
+        }
 
         RestirSpatialPC spc{};
         spc.invViewProj    = invVP;

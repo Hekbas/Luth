@@ -127,6 +127,11 @@ namespace Luth
         // Play-mode state + single-frame step request. Defaults keep the runtime-only (no-editor) build
         // "always ticking" game systems.
         virtual PlayState GetPlayState() const { return PlayState::Editing; }
+
+        // Window close request: false defers it (the editor asks about unsaved changes first) and the
+        // answer arrives later through ConsumeQuitRequest. A runtime-only build always closes.
+        virtual bool RequestClose() { return true; }
+        virtual bool ConsumeQuitRequest() { return false; }
         virtual bool ConsumeStepRequest() { return false; }
 
         // ProjectPanel: current directory for file-drop ingestion. Returns empty path if no panel is available.

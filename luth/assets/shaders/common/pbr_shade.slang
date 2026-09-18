@@ -213,12 +213,13 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
         color -= ibl.diffuseIBL;
 
     // RT specular reflection supersedes IBL specular above the roughness cutoff. reflRad is a
-    // traced scene reflection (decoupled from iblIntensity); subtract the iblSpecular it replaces.
+    // traced scene reflection (decoupled from iblIntensity); subtract the iblSpecular it replaces, at the
+    // ao it was added with. The traced term itself takes no ao: its rays are already occluded.
     if (ubo.reflParams.x > 0.5)
     {
         float  reflWeight = 1.0 - smoothstep(ubo.reflParams.y, ubo.reflParams.z, roughness);
         float3 reflRad    = reflRadiance.Sample(screenUv).rgb;
-        color += (reflRad * ibl.envBRDF - ibl.specularIBL * ubo.iblIntensity) * ao * reflWeight;
+        color += (reflRad * ibl.envBRDF - ibl.specularIBL * ubo.iblIntensity * ao) * reflWeight;
     }
 
     // Debug: raw GTAO buffer (gtao.visualize toggle or the AmbientOcclusion shade-mode).

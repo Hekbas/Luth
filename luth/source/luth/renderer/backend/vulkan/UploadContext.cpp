@@ -29,6 +29,7 @@ namespace Luth
 
         // Wait for all uploads; m_CurrentValue is the highest fence value signaled by either ring.
         s_Instance->m_UploadTimeline.Wait(s_Instance->m_CurrentValue);
+        s_Instance->ReclaimDedicated(s_Instance->m_CurrentValue);
 
         s_Instance->m_UploadTimeline.Shutdown();
         vkDestroyCommandPool(device, s_Instance->m_CommandPool, nullptr);
@@ -148,7 +149,7 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
 
-        LH_CORE_ASSERT(size <= STAGING_SIZE, "AllocateStaging: size exceeds ring capacity");
+        LH_CORE_ASSERT(size <= STAGING_SIZE / 2, "AllocateStaging: oversize payloads go through Stage's dedicated path");
 
         u64 alignedHead = (m_StagingHead + (alignment - 1)) & ~(alignment - 1);
 
@@ -208,18 +209,97 @@ namespace Luth
         return m_CurrentValue + 1;
     }
 
+    bool UploadContext::Stage(u64 size, u64 alignment, Staged& out)
+    {
+        // A payload larger than half the ring would stall behind, or overrun, every other upload in flight
+        // (the ring assert is compiled out in Release). It gets its own staging buffer instead, retired on
+        // its upload fence by ReclaimDedicated.
+        if (size > STAGING_SIZE / 2)
+        {
+            VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bi.size  = size;
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            out.alloc = VulkanAllocator::AllocateBuffer(bi, VMA_MEMORY_USAGE_CPU_ONLY, out.buffer);
+            out.ptr   = out.alloc ? VulkanAllocator::Map(out.alloc) : nullptr;
+            if (!out.ptr)
+            {
+                LH_LOG(Renderer, error, "UploadContext: dedicated staging of {} B failed; upload skipped", size);
+                if (out.alloc) VulkanAllocator::FreeBuffer(out.buffer, out.alloc);
+                out = {};
+                return false;
+            }
+            out.offset    = 0;
+            out.dedicated = true;
+            return true;
+        }
+        AllocateStaging(size, alignment, &out.ptr, out.buffer, out.offset);
+        return true;
+    }
+
+    void UploadContext::RetireStaging(const Staged& staged, u64 size, u64 fenceValue)
+    {
+        m_CurrentValue = fenceValue;
+        if (staged.dedicated) m_DedicatedStaging.push_back({ staged.buffer, staged.alloc, fenceValue });
+        else                  m_InFlightBlocks.push_back({ staged.offset, size, fenceValue });
+        ReclaimDedicated(m_UploadTimeline.GetValue());
+    }
+
+    void UploadContext::ReclaimDedicated(u64 completedValue)
+    {
+        for (size_t i = 0; i < m_DedicatedStaging.size(); )
+        {
+            if (m_DedicatedStaging[i].fenceValue > completedValue) { ++i; continue; }
+            VulkanAllocator::Unmap(m_DedicatedStaging[i].alloc);
+            VulkanAllocator::FreeBuffer(m_DedicatedStaging[i].buffer, m_DedicatedStaging[i].alloc);
+            m_DedicatedStaging[i] = m_DedicatedStaging.back();
+            m_DedicatedStaging.pop_back();
+        }
+    }
+
+    void UploadContext::SubmitUpload(VkCommandBuffer cmd, u64 fenceValue, bool blitQueue)
+    {
+        // One timeline, two queues. Completion is read as "timeline >= fence", which only means anything if
+        // the timeline advances in fence order; a signal must also exceed the value already reached. The
+        // same queue orders its own signals, so a submit that follows one on the OTHER queue waits for that
+        // value first. Uploads then retire strictly in order at the cost of transfer/blit overlap.
+        VkSemaphoreSubmitInfo waitInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+        const bool crossQueue = m_HasSubmitted && m_LastSubmitBlit != blitQueue && fenceValue > 1;
+        if (crossQueue)
+        {
+            waitInfo.semaphore = m_UploadTimeline.GetHandle();
+            waitInfo.value     = fenceValue - 1;
+            waitInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        }
+        VkSemaphoreSubmitInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+        signalInfo.semaphore = m_UploadTimeline.GetHandle();
+        signalInfo.value     = fenceValue;
+        signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkCommandBufferSubmitInfo cmdInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+        cmdInfo.commandBuffer = cmd;
+        VkSubmitInfo2 submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+        submitInfo.waitSemaphoreInfoCount   = crossQueue ? 1u : 0u;
+        submitInfo.pWaitSemaphoreInfos      = crossQueue ? &waitInfo : nullptr;
+        submitInfo.commandBufferInfoCount   = 1;
+        submitInfo.pCommandBufferInfos      = &cmdInfo;
+        submitInfo.signalSemaphoreInfoCount = 1;
+        submitInfo.pSignalSemaphoreInfos    = &signalInfo;
+        if (blitQueue) VulkanContext::Get().SubmitGraphics2(submitInfo, VK_NULL_HANDLE);
+        else           VulkanContext::Get().SubmitTransfer2(submitInfo, VK_NULL_HANDLE);
+        m_LastSubmitBlit = blitQueue;
+        m_HasSubmitted   = true;
+    }
+
     u64 UploadContext::UploadBuffer(const void* data, u64 size, VkBuffer dstBuffer, u64 dstOffset)
     {
         std::lock_guard<std::mutex> lock(m_Lock);
         LH_PROFILE_FUNCTION();
 
-        void* stagingPtr;
-        VkBuffer stagingBuffer;
-        u64 stagingOffset;
-
-        u64 fenceValue = AllocateStaging(size, 4, &stagingPtr, stagingBuffer, stagingOffset);
-
-        memcpy(stagingPtr, data, size);
+        Staged staged;
+        if (!Stage(size, 4, staged)) return k_FailedUpload;
+        const u64 fenceValue    = m_CurrentValue + 1;
+        const VkBuffer stagingBuffer = staged.buffer;
+        const u64 stagingOffset = staged.offset;
+        memcpy(staged.ptr, data, size);
 
         VkCommandBuffer cmd = BeginTransferRingSlot();
 
@@ -236,21 +316,8 @@ namespace Luth
 
         vkEndCommandBuffer(cmd);
 
-        VkSemaphoreSubmitInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-        signalInfo.semaphore = m_UploadTimeline.GetHandle();
-        signalInfo.value     = fenceValue;
-        signalInfo.stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        VkCommandBufferSubmitInfo cmdInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-        cmdInfo.commandBuffer = cmd;
-        VkSubmitInfo2 submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-        submitInfo.commandBufferInfoCount   = 1;
-        submitInfo.pCommandBufferInfos      = &cmdInfo;
-        submitInfo.signalSemaphoreInfoCount = 1;
-        submitInfo.pSignalSemaphoreInfos    = &signalInfo;
-        VulkanContext::Get().SubmitTransfer2(submitInfo, VK_NULL_HANDLE);
-
-        m_CurrentValue = fenceValue;
-        m_InFlightBlocks.push_back({ stagingOffset, size, fenceValue });
+        SubmitUpload(cmd, fenceValue, /*blitQueue*/ false);
+        RetireStaging(staged, size, fenceValue);
         RecordTransferRingSlotFence(fenceValue);
 
         return fenceValue;
@@ -261,13 +328,12 @@ namespace Luth
         std::lock_guard<std::mutex> lock(m_Lock);
         LH_PROFILE_FUNCTION();
 
-        void* stagingPtr;
-        VkBuffer stagingBuffer;
-        u64 stagingOffset;
-
-        u64 fenceValue = AllocateStaging(size, 4, &stagingPtr, stagingBuffer, stagingOffset);
-
-        memcpy(stagingPtr, data, size);
+        Staged staged;
+        if (!Stage(size, 4, staged)) return k_FailedUpload;
+        const u64 fenceValue    = m_CurrentValue + 1;
+        const VkBuffer stagingBuffer = staged.buffer;
+        const u64 stagingOffset = staged.offset;
+        memcpy(staged.ptr, data, size);
 
         copyRegion.bufferOffset += stagingOffset;
 
@@ -319,21 +385,8 @@ namespace Luth
 
         vkEndCommandBuffer(cmd);
 
-        VkSemaphoreSubmitInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-        signalInfo.semaphore = m_UploadTimeline.GetHandle();
-        signalInfo.value     = fenceValue;
-        signalInfo.stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        VkCommandBufferSubmitInfo cmdInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-        cmdInfo.commandBuffer = cmd;
-        VkSubmitInfo2 submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-        submitInfo.commandBufferInfoCount   = 1;
-        submitInfo.pCommandBufferInfos      = &cmdInfo;
-        submitInfo.signalSemaphoreInfoCount = 1;
-        submitInfo.pSignalSemaphoreInfos    = &signalInfo;
-        VulkanContext::Get().SubmitTransfer2(submitInfo, VK_NULL_HANDLE);
-
-        m_CurrentValue = fenceValue;
-        m_InFlightBlocks.push_back({ stagingOffset, size, fenceValue });
+        SubmitUpload(cmd, fenceValue, /*blitQueue*/ false);
+        RetireStaging(staged, size, fenceValue);
         RecordTransferRingSlotFence(fenceValue);
 
         return fenceValue;
@@ -345,24 +398,14 @@ namespace Luth
         std::lock_guard<std::mutex> lock(m_Lock);
         LH_PROFILE_FUNCTION();
 
-        // The whole chain stages in one allocation; an oversized payload would overrun the ring (the
-        // AllocateStaging assert is NDEBUG-compiled out in Release -> heap corruption). Skip rather than
-        // corrupt; a per-level split upload is the future path for single textures over the ring size.
-        if (size > STAGING_SIZE)
-        {
-            LH_LOG(Renderer, error, "UploadImageLevels: {} B chain exceeds the {} B staging ring; texture skipped (use BC1 / lower resolution)", size, (u64)STAGING_SIZE);
-            return 0;
-        }
-
-        void* stagingPtr;
-        VkBuffer stagingBuffer;
-        u64 stagingOffset;
-
         // Align 16 so each level's bufferOffset stays a multiple of the BC block size (8 or 16 B) once
         // rebased -- the per-level relative offsets are already block multiples.
-        u64 fenceValue = AllocateStaging(size, 16, &stagingPtr, stagingBuffer, stagingOffset);
-
-        memcpy(stagingPtr, data, size);
+        Staged staged;
+        if (!Stage(size, 16, staged)) return k_FailedUpload;
+        const u64 fenceValue    = m_CurrentValue + 1;
+        const VkBuffer stagingBuffer = staged.buffer;
+        const u64 stagingOffset = staged.offset;
+        memcpy(staged.ptr, data, size);
 
         // Regions arrive with payload-relative offsets (VKTexture owns the block-size math); rebase.
         std::vector<VkBufferImageCopy> copies(regions);
@@ -416,21 +459,8 @@ namespace Luth
 
         vkEndCommandBuffer(cmd);
 
-        VkSemaphoreSubmitInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-        signalInfo.semaphore = m_UploadTimeline.GetHandle();
-        signalInfo.value     = fenceValue;
-        signalInfo.stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        VkCommandBufferSubmitInfo cmdInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-        cmdInfo.commandBuffer = cmd;
-        VkSubmitInfo2 submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-        submitInfo.commandBufferInfoCount   = 1;
-        submitInfo.pCommandBufferInfos      = &cmdInfo;
-        submitInfo.signalSemaphoreInfoCount = 1;
-        submitInfo.pSignalSemaphoreInfos    = &signalInfo;
-        VulkanContext::Get().SubmitTransfer2(submitInfo, VK_NULL_HANDLE);
-
-        m_CurrentValue = fenceValue;
-        m_InFlightBlocks.push_back({ stagingOffset, size, fenceValue });
+        SubmitUpload(cmd, fenceValue, /*blitQueue*/ false);
+        RetireStaging(staged, size, fenceValue);
         RecordTransferRingSlotFence(fenceValue);
 
         return fenceValue;
@@ -442,13 +472,12 @@ namespace Luth
         std::lock_guard<std::mutex> lock(m_Lock);
         LH_PROFILE_FUNCTION();
 
-        void* stagingPtr;
-        VkBuffer stagingBuffer;
-        u64 stagingOffset;
-
-        u64 fenceValue = AllocateStaging(size, 4, &stagingPtr, stagingBuffer, stagingOffset);
-
-        memcpy(stagingPtr, data, size);
+        Staged staged;
+        if (!Stage(size, 4, staged)) return k_FailedUpload;
+        const u64 fenceValue    = m_CurrentValue + 1;
+        const VkBuffer stagingBuffer = staged.buffer;
+        const u64 stagingOffset = staged.offset;
+        memcpy(staged.ptr, data, size);
 
         // Mipped path runs on the graphics queue: vkCmdBlitImage requires VK_QUEUE_GRAPHICS_BIT per spec, so it
         // can't share the transfer ring. Inner barriers stay sync1 (legacy vkCmdPipelineBarrier); they run on the
@@ -573,23 +602,9 @@ namespace Luth
 
         vkEndCommandBuffer(cmd);
 
-        // Submit on the graphics queue (BLIT_DST is graphics-only). Shared m_UploadTimeline: both rings signal
-        // monotonically into the same timeline so DrainPendingBinds polls one value regardless of which queue.
-        VkSemaphoreSubmitInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-        signalInfo.semaphore = m_UploadTimeline.GetHandle();
-        signalInfo.value     = fenceValue;
-        signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-        VkCommandBufferSubmitInfo cmdInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-        cmdInfo.commandBuffer = cmd;
-        VkSubmitInfo2 submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-        submitInfo.commandBufferInfoCount   = 1;
-        submitInfo.pCommandBufferInfos      = &cmdInfo;
-        submitInfo.signalSemaphoreInfoCount = 1;
-        submitInfo.pSignalSemaphoreInfos    = &signalInfo;
-        VulkanContext::Get().SubmitGraphics2(submitInfo, VK_NULL_HANDLE);
-
-        m_CurrentValue = fenceValue;
-        m_InFlightBlocks.push_back({ stagingOffset, size, fenceValue });
+        // Graphics queue: BLIT_DST is graphics-only. SubmitUpload orders it after any transfer-queue upload.
+        SubmitUpload(cmd, fenceValue, /*blitQueue*/ true);
+        RetireStaging(staged, size, fenceValue);
         RecordBlitRingSlotFence(fenceValue);
 
         return fenceValue;
@@ -621,6 +636,7 @@ namespace Luth
         // Single GetValue call per drain: fence values are monotonic, completedValue captured
         // once is a safe lower bound for the rest of this iteration.
         const u64 completedValue = m_UploadTimeline.GetValue();
+        ReclaimDedicated(completedValue);
         auto& bindless = VulkanContext::Get().GetBindlessSet();
 
         // Reverse swap-and-pop: removing index i never invalidates indices < i.
@@ -653,6 +669,7 @@ namespace Luth
 
     void UploadContext::WaitForUpload(u64 fenceValue)
     {
+        if (fenceValue == k_FailedUpload) return;
         m_UploadTimeline.Wait(fenceValue);
     }
 }

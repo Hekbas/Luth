@@ -457,7 +457,7 @@ namespace Luth
             if (beginSection(Tab_Post, "Bloom")) {
                 if (UI::BeginProperties("BloomProps")) {
                     UI::Property("Threshold", pp.bloomThreshold, 0.01f, 0.0f, 5.0f);
-                    UI::Property("Strength", pp.bloomStrength, 0.01f, 0.0f, 2.0f);
+                    UI::Property("Intensity", pp.bloomIntensity, 0.005f, 0.0f, 1.0f);
                     UI::Property("Radius", pp.bloomRadius, 0.01f, 0.0f, 2.0f);
                     UI::EndProperties();
                 }
@@ -478,22 +478,11 @@ namespace Luth
                 endSection();
             }
 
-            if (beginSection(Tab_Post, "Color Grading")) {
-                if (UI::BeginProperties("ColorBalProps")) {
-                    UI::PropertyColor("Shadows", pp.shadowBalance);
-                    UI::PropertyColor("Midtones", pp.midtoneBalance);
-                    UI::PropertyColor("Highlights", pp.highlightBalance);
-                    UI::EndProperties();
-                }
-                endSection();
-            }
-
             if (beginSection(Tab_Post, "Lens")) {
                 if (UI::BeginProperties("VignetteProps")) {
                     UI::Property("Vignette Amount", pp.vignetteAmount, 0.01f, 0.0f, 1.0f);
                     UI::Property("Vignette Hardness", pp.vignetteHardness, 0.01f, 0.0f, 1.0f);
                     UI::Property("Grain", pp.grainAmount, 0.001f, 0.0f, 0.2f);
-                    UI::Property("Sharpness", pp.sharpness, 0.01f, -1.0f, 1.0f);
                     UI::Property("Chromatic Aberration", pp.chromaticAberration, 0.001f, 0.0f, 0.02f);
                     UI::EndProperties();
                 }

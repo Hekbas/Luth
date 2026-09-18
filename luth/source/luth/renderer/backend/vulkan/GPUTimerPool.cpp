@@ -102,6 +102,7 @@ namespace Luth
         if (!m_Initialized || m_FrameCounter < MAX_FRAMES_IN_FLIGHT)
         {
             // Not enough frames have elapsed to have completed results
+            m_SlotPassCount[(m_FrameCounter + 1) % MAX_FRAMES_IN_FLIGHT] = passCount;
             outTimesMs.resize(passCount, -1.0f);
             m_FrameCounter++;
             return;
@@ -111,7 +112,9 @@ namespace Luth
         u32 readPoolIndex = (u32)((m_FrameCounter - 2) % MAX_FRAMES_IN_FLIGHT);
         u32 queryCount = passCount * 2;
 
-        if (queryCount == 0 || passCount > m_MaxPasses)
+        const bool shapeChanged = m_SlotPassCount[readPoolIndex] != passCount;
+        m_SlotPassCount[readPoolIndex] = passCount;
+        if (queryCount == 0 || passCount > m_MaxPasses || shapeChanged)
         {
             if (passCount > m_MaxPasses)
             {
@@ -124,6 +127,7 @@ namespace Luth
                 }
             }
             outTimesMs.resize(passCount, -1.0f);
+            m_LastSpanMs = -1.0f;
             m_FrameCounter++;
             return;
         }

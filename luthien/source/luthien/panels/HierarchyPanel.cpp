@@ -73,9 +73,8 @@ namespace Luth
                 ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && ImGui::IsKeyDown(ImGuiKey_LeftShift) && ImGui::IsKeyPressed(ImGuiKey_N))
             {
                 auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "New Entity");
-                auto* rawCmd = cmd.get();
-                CommandHistory::Execute(std::move(cmd));
-                SetSelectedEntity(rawCmd->GetCreatedEntity());
+                auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                SetSelectedEntity((rawCmd ? rawCmd->GetCreatedEntity() : Entity{}));
             }
 
             // Main Hierarchy Area
@@ -520,9 +519,8 @@ namespace Luth
                 ? parent.GetComponent<Component::ID>().Value : UUID::Invalid();
             m_DeferredActions.push_back([this, parentUUID]() {
                 auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "New Entity", parentUUID);
-                auto* rawCmd = cmd.get();
-                CommandHistory::Execute(std::move(cmd));
-                SetSelectedEntity(rawCmd->GetCreatedEntity());
+                auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                SetSelectedEntity((rawCmd ? rawCmd->GetCreatedEntity() : Entity{}));
             });
         }
 
@@ -585,9 +583,8 @@ namespace Luth
             m_DeferredActions.push_back([this, parentUUID]() {
                 CommandHistory::BeginCompound("Create Camera");
                 auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "Camera", parentUUID);
-                auto* rawCmd = cmd.get();
-                CommandHistory::Execute(std::move(cmd));
-                Entity cam = rawCmd->GetCreatedEntity();
+                auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                Entity cam = (rawCmd ? rawCmd->GetCreatedEntity() : Entity{});
                 if (cam.IsValid())
                     CommandHistory::Execute(std::make_unique<ComponentAddCommand<Camera>>(
                         "Add Camera", m_Context.get(), (entt::entity)cam));
@@ -604,9 +601,8 @@ namespace Luth
                 m_DeferredActions.push_back([this, parentUUID]() {
                     CommandHistory::BeginCompound("Create Directional Light");
                     auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "Directional Light", parentUUID);
-                    auto* rawCmd = cmd.get();
-                    CommandHistory::Execute(std::move(cmd));
-                    Entity light = rawCmd->GetCreatedEntity();
+                    auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                    Entity light = (rawCmd ? rawCmd->GetCreatedEntity() : Entity{});
                     if (light.IsValid()) {
                         CommandHistory::Execute(std::make_unique<ComponentAddCommand<DirectionalLight>>(
                             "Add DirectionalLight", m_Context.get(), (entt::entity)light));
@@ -629,9 +625,8 @@ namespace Luth
                 m_DeferredActions.push_back([this, parentUUID]() {
                     CommandHistory::BeginCompound("Create Point Light");
                     auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "Point Light", parentUUID);
-                    auto* rawCmd = cmd.get();
-                    CommandHistory::Execute(std::move(cmd));
-                    Entity light = rawCmd->GetCreatedEntity();
+                    auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                    Entity light = (rawCmd ? rawCmd->GetCreatedEntity() : Entity{});
                     if (light.IsValid())
                         CommandHistory::Execute(std::make_unique<ComponentAddCommand<PointLight>>(
                             "Add PointLight", m_Context.get(), (entt::entity)light));
@@ -646,9 +641,8 @@ namespace Luth
                 m_DeferredActions.push_back([this, parentUUID]() {
                     CommandHistory::BeginCompound("Create Spot Light");
                     auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "Spot Light", parentUUID);
-                    auto* rawCmd = cmd.get();
-                    CommandHistory::Execute(std::move(cmd));
-                    Entity light = rawCmd->GetCreatedEntity();
+                    auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                    Entity light = (rawCmd ? rawCmd->GetCreatedEntity() : Entity{});
                     if (light.IsValid())
                         CommandHistory::Execute(std::make_unique<ComponentAddCommand<SpotLight>>(
                             "Add SpotLight", m_Context.get(), (entt::entity)light));
@@ -756,9 +750,8 @@ namespace Luth
             ? parent.GetComponent<Component::ID>().Value : UUID::Invalid();
 
         auto cmd = std::make_unique<ModelInstantiateCommand>(m_Context.get(), assetUuid, parentUUID);
-        auto* rawCmd = cmd.get();
-        CommandHistory::Execute(std::move(cmd));
-        Entity root = rawCmd->GetRootEntity();
+        auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+        Entity root = (rawCmd ? rawCmd->GetRootEntity() : Entity{});
         if (root.IsValid())
             SetSelectedEntity(root);
     }

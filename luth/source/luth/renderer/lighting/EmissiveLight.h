@@ -4,9 +4,9 @@
 
 namespace Luth
 {
-    // Shared per-instance predicate: is this mesh instance an emissive AREA LIGHT? The
-    // EmissiveLightGatherer (which produces the triangle lights) and TlasBuilder (which sets the
-    // geometry-table emitter bit) MUST agree, or ReSTIR DI/GI double-count or lose emitter energy.
+    // Per-instance predicate: may this mesh instance become an emissive AREA LIGHT? The gatherer applies it
+    // and records which instances actually produced triangles; TlasBuilder sets the geometry-table emitter
+    // bit from that record, so DI and GI never both count, or both drop, an instance's emission.
     // The two GLOBAL gates (feature enabled, ReSTIR DI enabled) are applied by the callers; this is the
     // per-instance part only. Skinned/deformable are excluded: their CPU bind-pose triangles would cast
     // light + shadows from the wrong place (the deformed positions live GPU-only). see arch/rendering-pipeline.md

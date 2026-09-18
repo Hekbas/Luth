@@ -13,6 +13,7 @@
 #include "luth/renderer/settings/PostProcessSettings.h"
 #include "luth/core/FrameData.h"
 #include "luth/core/time/Time.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/jobs/JobSystem.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
 
@@ -38,7 +39,7 @@ namespace Luth
         f32   threshold;  // 16
         f32   knee;       // 20
         u32   prefilter;  // 24
-        u32   _pad;       // 28
+        i32   inject;     // 28
     };
     static_assert(sizeof(BloomDownPC) == 32, "BloomDownPC must match bloom_downsample.slang");
 
@@ -336,7 +337,7 @@ namespace Luth
         const auto& s = m_Pipeline->GetSystem().GetPostProcessSettings();
         PostProcessUBO ubo{};
         ubo.bloomThreshold      = s.bloomThreshold;
-        ubo.bloomStrength       = s.bloomStrength;
+        ubo.bloomIntensity      = s.bloomIntensity;
         ubo.exposure            = s.exposure;
         ubo.contrast            = s.contrast;
         ubo.saturation          = s.saturation;
@@ -348,12 +349,12 @@ namespace Luth
         ubo.vignetteAmount      = s.vignetteAmount;
         ubo.vignetteHardness    = s.vignetteHardness;
         ubo.grainAmount         = s.grainAmount;
-        ubo.sharpness           = s.sharpness;
         ubo.chromaticAberration = s.chromaticAberration;
         ubo.time                = Time::GetTime();
-        ubo.shadowBalance       = s.shadowBalance;
-        ubo.midtoneBalance      = s.midtoneBalance;
-        ubo.highlightBalance    = s.highlightBalance;
+        ubo.injectMode          = HarnessRenderSettings::Get().inject;
+        ubo.frameIndex          = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
+        ubo.viewportSize[0]     = vr->width;
+        ubo.viewportSize[1]     = vr->height;
 
         // invariant: the composite UBO write rides one tagged-heap region against the per-frame slot.
         auto* jobCtx = JobSystem::GetCurrentJobContext();
@@ -586,6 +587,7 @@ namespace Luth
                 pc.threshold = s.bloomThreshold;
                 pc.knee      = 0.5f;
                 pc.prefilter = 1u;
+                pc.inject    = HarnessRenderSettings::Get().inject;
                 RecordBloomDispatch(ctx, m_BloomDownPipeline.get(), vr->bloomPrefilterDescSet[slot],
                                     &pc, sizeof(pc), dstW, dstH, "BloomPrefilter", "bloom_downsample");
             });

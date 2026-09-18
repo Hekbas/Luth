@@ -184,6 +184,32 @@ namespace Luth
         RegisterNamedTextures();
     }
 
+    bool RenderPipeline::NeedsTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams) const
+    {
+        // Any RT consumer: RT shadows / ReSTIR DI/GI / PathTrace / reflections / volumetric RT fog shadows.
+        // The per-view fog toggle gates the volumetric term so a fog-off view does not build a TLAS the
+        // (then-unregistered) scatter pass would never read.
+        const bool runRtShadows = shadowParams.mode == ShadowingMode::RtShadows && shadowParams.castShadows;
+        return runRtShadows || m_Restir.IsEnabled() || m_RestirGi.IsEnabled()
+            || m_PathTrace.IsEnabled() || m_Reflections.IsEnabled()
+            || (view.camera.enableVolumetricFog && m_Volumetric.IsRtShadowsEnabled());
+    }
+
+    void RenderPipeline::PrepareFrameTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams)
+    {
+        if (!NeedsTlas(view, shadowParams)) return;
+        const bool markEmitters = m_System.GetEmissiveLightSettings().enabled && m_System.GetRestirSettings().enabled;
+        m_Rt.PrepareTlas(m_System.GetActiveSnapshot(), Renderer::GetFrameData()->GetRenderFrameIndex(), markEmitters);
+    }
+
+    GPUTimerPool& RenderPipeline::ViewTimers()
+    {
+        if (!m_CurrentViewResources) return m_GPUTimers;
+        auto& t = m_CurrentViewResources->gpuTimers;
+        if (!t) { t = std::make_shared<GPUTimerPool>(); t->Init(256); }
+        return *t;
+    }
+
     void RenderPipeline::Shutdown()
     {
         LH_PROFILE_FUNCTION();
@@ -352,15 +378,8 @@ namespace Luth
         // not execution ordering. Multi-view guard inside RtSubsystem short-circuits the second view (TLAS is scene-global).
         const bool runRtShadows = (m_Global.GetShadowParams().mode == ShadowingMode::RtShadows)
                                && m_Global.GetShadowParams().castShadows;
-        // Per-view fog toggle: also gates the volumetric term in needTlas, so a fog-off view doesn't
-        // build a TLAS the (then-unregistered) scatter pass would never read.
         const bool volumetricEnabled = view.camera.enableVolumetricFog;
-        // Build the TLAS whenever ANY RT consumer needs it: RT shadows / ReSTIR DI/GI / PathTrace /
-        // reflections / volumetric RT fog shadows. The RT sun-shadow trace below stays runRtShadows-only.
-        const bool needTlas = runRtShadows || m_Restir.IsEnabled() || m_RestirGi.IsEnabled()
-                            || m_PathTrace.IsEnabled() || m_Reflections.IsEnabled()
-                            || (volumetricEnabled && m_Volumetric.IsRtShadowsEnabled());
-        if (needTlas)
+        if (NeedsTlas(view, m_Global.GetShadowParams()))
             m_Rt.AddTlasBuildPass(rg);
 
         // Volumetric chain: gated by per-view editor toggle. When off the inject + integrate + composite passes
@@ -583,14 +602,15 @@ namespace Luth
         // Bloom is skipped at strength 0 (composite adds bloom x strength; AddCompositePass guards an
         // invalid handle) and for every non-Lit mode: bloom is a radiance effect that smears over data
         // views and clutters radiance debug. Reads PRE-grid color so grid lines don't bloom.
-        RG::ResourceHandle bloomResult = (m_System.GetPostProcessSettings().bloomStrength > 0.0f
+        RG::ResourceHandle bloomResult = (m_System.GetPostProcessSettings().bloomIntensity > 0.0f
                                           && shadeMode == ShadeMode::Lit)
                                          ? m_PostProcess.AddBloomPasses(rg, hdrForPost)
                                          : RG::ResourceHandle{};
-        RG::ResourceHandle gridColor   = (view.drawGrid && !ptActive)
-                                         ? m_EditorOverlays.AddGridPass(rg, hdrForPost, geoOutput.depth)
-                                         : hdrForPost;
-        RG::ResourceHandle ldrOutput = m_PostProcess.AddCompositePass(rg, gridColor, bloomResult);
+        RG::ResourceHandle ldrOutput = m_PostProcess.AddCompositePass(rg, hdrForPost, bloomResult);
+        // Grid composites over the display output, never into hdrForPost: with TAA on that image IS the
+        // history, and lines drawn into it would be reprojected into the next frame.
+        if (view.drawGrid && !ptActive)
+            ldrOutput = m_EditorOverlays.AddGridPass(rg, ldrOutput, geoOutput.depth);
 
         // Slim G-buffer ShadeMode toggles overwrite LDROutput with a decoded attachment. Mode index = enum offset
         // from ShadeMode::SlimNormal (0..3). Motion scale hardcoded: the frame-debugger panel exposes a slider for
@@ -641,8 +661,9 @@ namespace Luth
         for (auto& p : m_GraphSnapshot.passes)
             if (!p.culled) nonCulledCount++;
 
-        m_GPUTimers.ReadStats(nonCulledCount, gpuStats);
-        m_GPUTimers.ReadResults(nonCulledCount, gpuTimes);
+        GPUTimerPool& timers = ViewTimers();
+        timers.ReadStats(nonCulledCount, gpuStats);
+        timers.ReadResults(nonCulledCount, gpuTimes);
         float totalMs = 0.0f;
         RG::GpuPipelineStats total{};
         u32 timerIdx = 0;
@@ -668,7 +689,7 @@ namespace Luth
             timerIdx++;
         }
         m_GraphSnapshot.totalGpuTimeMs = totalMs;
-        m_GraphSnapshot.gpuSpanMs      = m_GPUTimers.LastSpanMs();
+        m_GraphSnapshot.gpuSpanMs      = timers.LastSpanMs();
         m_GraphSnapshot.totalStats = total;
 
         // Wire the archive sink for this capture. The sink copies each tracked RT after the pass that writes it.
@@ -722,7 +743,7 @@ namespace Luth
         if (suppressDebuggerMetadata)
             m_System.GetFrameDebugger().state = DebuggerState::Inactive;
 
-        const bool hasComputeWork = Renderer::RecordGraph(recorders, rg, &m_GPUTimers);
+        const bool hasComputeWork = Renderer::RecordGraph(recorders, rg, &ViewTimers());
 
         if (suppressDebuggerMetadata)
             m_System.GetFrameDebugger().state = savedDbgState;
@@ -983,6 +1004,9 @@ namespace Luth
             if (it->second.volInScatterHistA)   m_NamedTextures["VolInScatterHistA"]   = it->second.volInScatterHistA;
             if (it->second.volInScatterHistB)   m_NamedTextures["VolInScatterHistB"]   = it->second.volInScatterHistB;
             if (it->second.reflRadiance)        m_NamedTextures["Reflections"]         = it->second.reflRadiance;
+            // Reflection SVGF moments (mu1, mu2, historyLength): the harness reads .z to prove history accumulates.
+            if (it->second.svgfSpecMoments[0])  m_NamedTextures["SvgfSpecMoments0"]    = it->second.svgfSpecMoments[0];
+            if (it->second.svgfSpecMoments[1])  m_NamedTextures["SvgfSpecMoments1"]    = it->second.svgfSpecMoments[1];
         }
         if (m_Lighting.GetIrradianceMap())  m_NamedTextures["IrradianceMap"]  = m_Lighting.GetIrradianceMap();
         if (m_Lighting.GetPrefilteredMap()) m_NamedTextures["PrefilteredMap"] = m_Lighting.GetPrefilteredMap();
@@ -1073,6 +1097,7 @@ namespace Luth
         {
             ctx.irradianceView  = std::static_pointer_cast<VKTexture>(m_Lighting.GetIrradianceMap())->GetImageView();
             ctx.prefilteredView = std::static_pointer_cast<VKTexture>(m_Lighting.GetPrefilteredMap())->GetImageView();
+            ctx.environmentView = std::static_pointer_cast<VKTexture>(m_Lighting.GetEnvironmentMap())->GetImageView();
             ctx.brdfView        = std::static_pointer_cast<VKTexture>(m_Lighting.GetBRDFLut())->GetImageView();
         }
         for (auto& [targets, vr] : m_ViewResources)

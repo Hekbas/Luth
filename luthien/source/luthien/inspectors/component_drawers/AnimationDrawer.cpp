@@ -22,7 +22,7 @@ namespace Luth::ComponentDrawers
     {
         ComponentDrawerOptions opts;
         opts.OnAdd = [](Entity e) {
-            UUID modelUUID;
+            UUID modelUUID = UUID::Invalid();
             if (e.HasComponent<MeshRenderer>())
                 modelUUID = e.GetComponent<MeshRenderer>().ModelUUID;
             Animation initAnim(modelUUID);

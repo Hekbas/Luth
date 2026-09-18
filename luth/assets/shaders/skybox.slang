@@ -1,13 +1,13 @@
-// Skybox fragment: samples the prefiltered env at mip 0 (unfiltered) * skybox intensity.
+// Skybox fragment: samples the full-resolution environment cube * skybox intensity.
 import globals;
 
-[[vk::binding(2, 0)]] SamplerCube prefilteredMap;
+[[vk::binding(7, 0)]] SamplerCube u_EnvironmentMap;
 
 struct FIn { [[vk::location(0)]] float3 texCoord; };
 
 [shader("fragment")]
 float4 main(FIn i) : SV_Target
 {
-    float3 color = prefilteredMap.SampleLevel(i.texCoord, 0.0).rgb * ubo.skyboxIntensity;
+    float3 color = u_EnvironmentMap.SampleLevel(i.texCoord, 0.0).rgb * ubo.skyboxIntensity;
     return float4(color, 1.0);
 }

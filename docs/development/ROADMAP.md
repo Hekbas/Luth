@@ -153,12 +153,30 @@
 | v3.13.2 | `vulkan-validation` | Drove the LuthShot capture to zero validation errors (281 under the uncapped tier, not the 44 the dedup cap showed), making the harness exit code a real gate: enabled shaderInt64/Int16/Float16 + fragmentStoresAndAtomics, explicit sample LOD in 8 compute shaders (GGX-pdf source mip for prefilter_env), nearest sampler + matching format operand on the R16_UINT matID reads, UAB on the Geometry per-frame sets, and RG declarations for the two SVGF bindings that were bound but untracked; VkImage debug names + one shared RenderGraph::GetLayout. Closes #179 | 2026-09-08 |
 | v3.13.3 | `frame-floor` | Measured GPU-bound perf slice: half-res ReSTIR DI + GI by default (empty scene 1080p 5.95 -> 4.09 ms, reflections stay full-res since specular upscales worst), swapchain sized frames-in-flight + 1 (~5%), render-graph snapshot detail captured only on request; headless `--bench` frame-time harness with `--half` / `--present` A/B flags + `empty.luth` fixture, GPU wall span + lifetime PSO count. Part of #164 | 2026-09-09 |
 | v3.14.0 | `render-quality-harness` | Scores the renderer against its own path tracer instead of eyeballing it: linear-HDR relMSE/p99/SSIM + error maps, deterministic captures, render-settings persistence with `--set`, emissive NEE + MIS making the PT a valid oracle, and gated white-furnace fixtures. Found three lighting defects, none of them the denoiser: GI dropped sky-on-miss, env specular/sheen/coat applied unoccluded (a 0.05 additive floor owning every shadowed pixel), and one-bounce transport depth (sized, not fixed: +21% semi-open, up to 17x enclosed). Sponza relMSE 0.514 -> 0.165. Closes #180 | 2026-09-10 |
+| v3.15.0 | `fidelity-baseline` | First fidelity effort: closed-form furnace fixtures, unbiased `--reference` PT, display/temporal metrics and a validation gate, then a defect sweep (split-sum F0*A+B, neutral AgX, TLAS binding, ReSTIR hygiene, posed-bounds culling, editor safety). Baseline: metal furnace loses 1-64% on both paths (BSDF, not integrator). Closes #181 | 2026-12-09 |
 
 ---
 
 ## Planned Epics
 
 Effort scale (scope/difficulty, not calendar time): **S** = small, contained · **M** = some design decisions · **L** = significant refactor or new system · **XL** = full new subsystem.
+
+### Next: fidelity arc (UE5-class graphics before particles and characters)
+
+Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity/REPORT.md`, kept local) section 5; its section 6 owner decisions were made on 2026-12-09, every recommendation adopted. Each effort ships with a measurement that would fail if its approach were wrong (`scripts/quality/reference.ps1`).
+
+| Order | Effort | Issue | Size | Notes |
+|---|---|---|---|---|
+| 1 | `fidelity-baseline` ✅ | [#181](https://github.com/Hekbas/Luth/issues/181) | XL | v3.15.0: harness that sees shared errors (unbiased PT, closed-form fixtures, display/temporal metrics, validation gate) + cheap defect sweep |
+| 2 | `signal-correctness` | NEW | L | sRGB decode by texture role, units + exposure with pre-exposure, exposure-relative clamps, one display transform, sky environment + sun |
+| 3 | `single-path-contracts` | NEW | XL | One light record/module + visibility entry point, finished-surface function, energy-conserving BSDF on every path |
+| 4 | `persistence-slice` | NEW | M | Scene-global resource class, per-view reset event, history validity |
+| 5 | `world-space-lighting` | NEW | XL | Radiance cache with feedback, environment importance sampling, rough-specular from the cache |
+| 6 | `denoise-reconstruct` | NEW | XL | Internal/output extents, NRD, temporal upscaler, auto exposure |
+| 7 | `volumetrics` | NEW | L | Ray-query fog visibility, height medium, media in the PT |
+| 8 | `geometry-scale` | NEW | XL | GPU scene, geometry cook + LODs, HZB culling, VRAM budget |
+
+Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5); `reflection-registry` slots into the 2-3 window.
 
 ### Closed series — `rt-renderer` (Mode A, v3.0.0 → v3.0.18) ✅
 
@@ -261,8 +279,8 @@ Agreed forward order (2026-06-14) — dependency-clean, **params as the keystone
 
 - **`surface-detail` (v3.11.0) ✅:** `parallax-occlusion` first (adds the `TangentViewDir` fetch getter, foundation), then `decals` (UV-space; blood/grime, Bhaal-thematic).
 - **`shading-models` (v3.12.0) ✅:** `clear-coat`+`anisotropy`, then `dielectric-transmission` (RT refraction, closes the transparent-as-opaque gap), `sheen-cloth`, `subsurface-skin`; each extends `MaterialInputs` + `brdf.slang`, raster==RT.
-- **`material-authoring-redesign` (v3.13.0) ✅:** consolidation over the locked surface (not a rewrite) — terminology (dielectric F0 via IOR + `specular`, `thickness` split into glass + `subsurfaceThickness`, `scatterRadius`→`subsurfaceRadius`, glossary) → HDRP-style inspector IA (Base group, packed Mask Map, feature-gated lobes) → graph-declared (Blackboard) inputs (`MaterialGraph::properties` + `PropertyRef`, declared textures via `gMatTexParams` lifting the fixed-8-map ceiling, raster==RT==PT). Closes #177; **`virtual-texturing` (v3.14.0) is next**.
-- **`virtual-texturing` (v3.14.0):** separable XL capstone; may spin out as its own series.
+- **`material-authoring-redesign` (v3.13.0) ✅:** consolidation over the locked surface (not a rewrite) — terminology (dielectric F0 via IOR + `specular`, `thickness` split into glass + `subsurfaceThickness`, `scatterRadius`→`subsurfaceRadius`, glossary) → HDRP-style inspector IA (Base group, packed Mask Map, feature-gated lobes) → graph-declared (Blackboard) inputs (`MaterialGraph::properties` + `PropertyRef`, declared textures via `gMatTexParams` lifting the fixed-8-map ceiling, raster==RT==PT). Closes #177.
+- **`virtual-texturing`:** unscheduled; v3.14.0 shipped `render-quality-harness` instead, and whether VT stays on the plan is owner decision 6 in `reviews/fidelity/REPORT.md`.
 - **`hair` deferred out of arc** to the character vertical (asset-gated on hair geometry/cards).
 - **Fable5** drives the BRDF/BTDF derivation + raster==RT seam on each shading-model effort; normal model for surface-detail plumbing (Fable5 verify pass on POM's raymarch).
 
@@ -281,7 +299,7 @@ Agreed forward order (2026-06-14) — dependency-clean, **params as the keystone
 | M4 shading | `sheen-cloth` ✅ | M | Estevez17: Charlie NDF + paper soft-V + analytic energy comp; `MaterialInputs`/`GPUMaterialData` 128->144 B, sheen lobe under the coat on the shared `SurfaceBRDF`, raster==RT (analytic + IBL env + PathTrace, no new PT RNG draw); graph pins + glTF import; DI/reflections keep the primary surface sheen-free (Option A). Shipped on `feat/shading-models`. |
 | M4 shading | `subsurface-skin` ✅ | L | Jimenez15/Burley skin/wax/marble: a local diffusion-profile diffuse (Burley wrap + Frostbite thickness translucency) on the shared `SurfaceBRDF`, `MaterialInputs`/`GPUMaterialData` 144->160 B; PT random-walk oracle (Chiang albedo->sigma, collision walk reusing the glass medium), raster==RT, RNG-stream bit-identical at subsurfaceColor 0; subsurface + thickness texture maps + graph pins. Closes the shading-models sub-arc (v3.12.0). Shipped on `feat/shading-models`. |
 | M4 shading | `hair` | L | Marschner03 / Karis16 — needs hair geometry/cards (= the deferred `character-shading`). |
-| M5 texturing | `virtual-texturing` + sRGB-authoring revisit | XL | Streaming-scale texturing; revisit the v3.1.6 sRGB-authoring revert. Long-tail. |
+| M5 texturing | `virtual-texturing` | XL | Streaming-scale texturing; unscheduled (fidelity REPORT decision 6). The sRGB-authoring revisit moved to `signal-correctness`. |
 
 ### Gameplay enablement
 

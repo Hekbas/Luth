@@ -40,8 +40,30 @@ namespace Luth
             f64 testMeanLum = 0.0;
         };
 
+        // Scoring region: a disc in UV with its radius as a fraction of image HEIGHT, so it stays round at
+        // any aspect. r <= 0 means the whole frame. Fixtures put a sphere under it so grazing angles count.
+        struct Roi
+        {
+            f32 cx = 0.5f, cy = 0.5f, r = 0.0f;
+            bool Contains(u32 x, u32 y, u32 w, u32 h) const;
+        };
+
+        // Closed-form scoring: the image against a value physics dictates (a white furnace returns 1, a
+        // sealed box 1/(1-albedo)), not against another render that may share the same mistake.
+        struct AbsResult
+        {
+            u32 pixels = 0;
+            f64 expected    = 0.0;
+            f64 meanLum     = 0.0;
+            f64 meanRelErr  = 0.0;   // signed (mean - expected) / expected: the energy verdict
+            f64 meanAbsRelErr = 0.0; // per-pixel |L - E| / E averaged: catches cancelling errors
+            f64 p99AbsRelErr  = 0.0;
+            f64 minLum = 0.0, maxLum = 0.0;
+        };
+
         // channels must be 4 (RGBA32F) for both buffers.
-        Result Compare(const f32* test, const f32* ref, u32 w, u32 h);
+        Result Compare(const f32* test, const f32* ref, u32 w, u32 h, const Roi& roi = {});
+        AbsResult Absolute(const f32* img, u32 w, u32 h, f64 expected, const Roi& roi = {});
 
         // False-colour per-pixel relative error, log-scaled so both a 5% bias and a 50x firefly are
         // visible in one image. Written as 8-bit PNG because it is for looking at, not measuring.
@@ -50,7 +72,8 @@ namespace Luth
 
         // Appends the result as a JSON object to the file at `path`, in the shape FrameBenchmark writes
         // so a sweep can parse both with one reader. Overwrites any existing file.
-        bool WriteJson(const std::filesystem::path& path, const Result& r,
+        // Either result may be null: a closed-form fixture has no reference image, a plain A/B no expectation.
+        bool WriteJson(const std::filesystem::path& path, const Result* r, const AbsResult* a,
                        const std::filesystem::path& testPath,
                        const std::filesystem::path& refPath);
     }

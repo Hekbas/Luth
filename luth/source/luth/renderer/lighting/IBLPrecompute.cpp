@@ -104,6 +104,7 @@ namespace Luth
                 result.prefilteredMap = std::make_shared<VKTexture>(1, 1, TextureFormat::RGBA16F, 6,
                     VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1);
                 result.brdfLut = std::make_shared<VKTexture>(1, 1, TextureFormat::RG16F, 1, 0, 1);
+                result.environmentMap = result.prefilteredMap;
             }
             else
             {
@@ -556,7 +557,7 @@ namespace Luth
                     vkDestroyDescriptorSetLayout(device, descLayout, nullptr);
                 }
 
-                // envCubemap goes out of scope here; temp resource freed
+                result.environmentMap = envCubemap;
                 vkDestroyDescriptorPool(device, iblPool, nullptr);
             }
 

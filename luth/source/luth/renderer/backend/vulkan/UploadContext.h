@@ -16,8 +16,9 @@ namespace Luth
     // Async data uploads on a dedicated transfer queue, backed by a staging ring buffer that avoids per-call VMA
     // allocations. UploadBuffer / UploadImage submit on the DMA-capable transfer queue (truly concurrent with
     // frame rendering on discrete GPUs); UploadImageMipped stays on the graphics queue because vkCmdBlitImage
-    // requires VK_QUEUE_GRAPHICS_BIT per spec. Both share m_UploadTimeline; timeline semaphores accept multi-queue
-    // signal, so DrainPendingBinds polls one value regardless of which queue signaled. See arch/multi-queue.md.
+    // requires VK_QUEUE_GRAPHICS_BIT per spec. Both share m_UploadTimeline. invariant: it advances in fence order,
+    // because a submit following one on the other queue waits for that value (SubmitUpload), so every
+    // "timeline >= fence" check means that upload and all before it are done. See arch/multi-queue.md.
     // All three uploaders return a fence value the caller can poll if they need to gate texture binding on completion.
 
     class UploadContext
@@ -44,6 +45,10 @@ namespace Luth
         u64 UploadImageLevels(const void* data, u64 size, VkImage dstImage,
                               const std::vector<VkBufferImageCopy>& regions);
 
+        // Returned when staging fails. It never completes, so fence-gated consumers (pending binds, draw
+        // gates) keep the resource out instead of reading an image still in UNDEFINED layout.
+        static constexpr u64 k_FailedUpload = ~0ull;
+
         // Checks if a specific upload has finished.
         bool IsComplete(u64 fenceValue);
 
@@ -63,6 +68,20 @@ namespace Luth
 
     private:
         void CreateResources();
+
+        // Staging for one upload: a ring slice, or a dedicated buffer for payloads over half the ring.
+        struct Staged
+        {
+            void*         ptr       = nullptr;
+            VkBuffer      buffer    = VK_NULL_HANDLE;
+            u64           offset    = 0;
+            bool          dedicated = false;
+            VmaAllocation alloc     = nullptr;
+        };
+        bool Stage(u64 size, u64 alignment, Staged& out);
+        void RetireStaging(const Staged& staged, u64 size, u64 fenceValue);
+        void ReclaimDedicated(u64 completedValue);
+        void SubmitUpload(VkCommandBuffer cmd, u64 fenceValue, bool blitQueue);
 
         // Allocates space in the staging ring; blocks until the GPU catches up when full.
         u64 AllocateStaging(u64 size, u64 alignment, void** outMappedPtr, VkBuffer& outBuffer, u64& outOffset);
@@ -116,6 +135,11 @@ namespace Luth
             u64 fenceValue;
         };
         std::vector<StagingBlock> m_InFlightBlocks;
+
+        struct DedicatedStaging { VkBuffer buffer; VmaAllocation alloc; u64 fenceValue; };
+        std::vector<DedicatedStaging> m_DedicatedStaging;
+        bool m_LastSubmitBlit = false;
+        bool m_HasSubmitted   = false;
 
         struct PendingBind
         {

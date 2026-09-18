@@ -26,6 +26,10 @@ namespace Luth
         bool Load(RenderingSystem& rs, const std::filesystem::path& path);
         bool Save(const RenderingSystem& rs, const std::filesystem::path& path);
 
+        // Snapshot of the constructed values, taken before any project loads. Load resets to it first so a
+        // project with no render.json never inherits the previous project's settings.
+        void CaptureDefaults(const RenderingSystem& rs);
+
         // One "restirGi.halfResolution=0" style override, as taken by LuthShot's --set. Routed through
         // the same visitor by round-tripping the struct set through json, so every serialized field is
         // settable with no second mapping table to drift.

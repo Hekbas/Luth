@@ -8,6 +8,7 @@
 #include "luth/memory/GPUTaggedPageAllocator.h"
 #include "luth/renderer/material/MaterialLayoutGuard.h"
 #include "luth/resources/FileSystem.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 
 namespace Luth
 {
@@ -133,6 +134,7 @@ namespace Luth
         // Lock spans slot iteration (~25us at MAX_MATERIALS=16384). Borderline for V1 strictly, but contention is
         // zero today: Register/Unregister also assert game stage and serialize through RenderSnapshot::Capture.
         // Future parallel-register would justify shrinking to slot-alloc-only via an atomic free list.
+        const f32 emissiveScale = HarnessRenderSettings::Get().emissive;
         {
             SpinLockGuard lock(m_Lock);
             for (u32 i = 0; i < MAX_MATERIALS; ++i)
@@ -142,7 +144,10 @@ namespace Luth
                 // Refresh GPU data each frame to pick up newly-loaded bindless texture indices.
                 m_Slots[i].material->UpdateGPUData();
                 const GPUMaterialData& data = m_Slots[i].material->GetGPUData();
-                memcpy(static_cast<u8*>(region.mappedPtr) + (i * MATERIAL_SIZE), &data, MATERIAL_SIZE);
+                u8* dst = static_cast<u8*>(region.mappedPtr) + (i * MATERIAL_SIZE);
+                memcpy(dst, &data, MATERIAL_SIZE);
+                if (emissiveScale != 1.0f)
+                    reinterpret_cast<GPUMaterialData*>(dst)->emissive.w *= emissiveScale;
 
                 // Graph constants fill the parallel param region at the same slot (paramBase = i*MAT_GRAPH_STRIDE).
                 // The region is fresh each frame, so write every graph material; non-graph slots stay untouched.

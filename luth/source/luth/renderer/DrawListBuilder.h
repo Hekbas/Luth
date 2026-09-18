@@ -20,7 +20,6 @@ namespace Luth
     {
     public:
         void Build(const RenderSnapshot& snapshot,
-                   const std::unordered_map<UUID, u32, UUIDHash>& materialSlotMap,
                    const std::unordered_map<entt::entity, u32>& entityToSSBOIndex,
                    DrawList& out);
     };

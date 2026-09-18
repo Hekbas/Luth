@@ -28,7 +28,10 @@ namespace Luth
         LH_LOG(Editor, info, "Created Inspector panel");
     }
 
-    void InspectorPanel::OnInit() {}
+    void InspectorPanel::OnInit()
+    {
+        CommandHistory::SetPendingEditFlush([this]() { m_MaterialEditor.FlushPending(); });
+    }
 
     void InspectorPanel::OnGather(EditorSnapshotBuilder& builder)
     {
@@ -42,6 +45,8 @@ namespace Luth
     void InspectorPanel::OnDraw(const EditorSnapshot& /*snapshot*/)
     {
         LH_PROFILE_FUNCTION();
+        // A material edited and then deselected before the autosave delay is committed, not stranded.
+        m_MaterialEditor.FlushIfNotDrawn();
         ImGui::PushFont(Editor::GetIconRegular());
         std::string inspector = ICON_INFO + std::string("  Inspector");
 

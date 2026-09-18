@@ -1,0 +1,66 @@
+{
+ "version": 1,
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fb000000-0000-4000-9000-000000000003",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     4.503086712256116
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.01,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 30.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Sphere",
+   "uuid": "fb000000-0000-4000-9000-000000000004",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-000000000002",
+    "meshIndex": 0,
+    "modelUUID": "4c5ad301-7125-475e-954d-80c64c38a552"
+   }
+  }
+ ]
+}

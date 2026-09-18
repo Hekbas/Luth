@@ -21,6 +21,7 @@
 #include "luth/core/FrameData.h"
 #include "luth/core/RenderSnapshot.h"
 #include "luth/jobs/JobSystem.h"
+#include "luth/jobs/MainThreadPump.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
 #include "luth/resources/AssetManager.h"
 
@@ -534,11 +535,12 @@ namespace Luth
     u32 GeometrySubsystem::EnsureMaterialRegistered(std::shared_ptr<Material> material)
     {
         LH_PROFILE_FUNCTION();
-        // Lazily lower a graph material to its generated fragment shader on first encounter. This runs in
-        // the game-stage snapshot capture (off the render-recording path); the once-guard makes the Slang
-        // compile a one-time cost. An editor edit clears the guard entry to force a re-emit.
+        // Lazily lower a graph material to its generated fragment shader on first encounter. The compile
+        // mutates the material (params, shader UUID, variant) that the concurrent render stage reads, and a
+        // Slang compile cannot yield, so it runs on the main-thread pump between frames, when no stage is
+        // live. Until it lands the material renders stock in every tier, which keeps raster == RT.
         if (material->HasGraph() && m_GraphCompiled.insert(material->Handle).second)
-            MaterialGraphCodegen::GenerateAndCompile(*material);
+            MainThreadPump::Post([material]() { MaterialGraphCodegen::GenerateAndCompile(*material); });
 
         auto it = m_MaterialSlotMap.find(material->Handle);
         if (it != m_MaterialSlotMap.end()) return it->second;
@@ -563,6 +565,7 @@ namespace Luth
         const u32 frameAbs = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
         const u32 slot     = frameAbs % MAX_FRAMES_IN_FLIGHT;
         jobCtx->GpuCache.CurrentTag = frameAbs;
+        const WindSettings& wind = m_Pipeline->GetSystem().GetWindSettings();
 
         auto& heap = Memory::GPUTaggedPageAllocator::Get();
         const u64 objBytes = static_cast<u64>(RenderPipeline::k_MaxGPUObjects) * sizeof(GPUObjectData);
@@ -584,6 +587,22 @@ namespace Luth
         m_EntityLookup.clear();
         m_EntityLookup.push_back(entt::null);
         m_EntityToSSBOIndex.clear();
+
+        // Every instance of a wind mesh dispatches into the one per-mesh deform buffer and the last write
+        // wins, so any instance can be drawn with another's multipliers: pad by the max over all of them.
+        // A key collision only merges two maxima, which stays a conservative bound.
+        const auto windKey = [](const MeshDrawSnapshot& m) {
+            return static_cast<u64>(UUIDHash{}(m.modelUUID)) ^ (static_cast<u64>(m.meshIndex) * 0x9E3779B97F4A7C15ull);
+        };
+        m_WindMulMax.clear();
+        if (wind.enabled)
+            for (const MeshDrawSnapshot& m : snapshot.meshes)
+            {
+                if (!m.isDeformable || m.isSkinned || !m.windRespond) continue;
+                const Vec3 mul(std::abs(m.windStrengthMul), std::abs(m.windGustMul), std::abs(m.windDetailMul));
+                auto [it, inserted] = m_WindMulMax.try_emplace(windKey(m), mul);
+                if (!inserted) it->second = Math::Max(it->second, mul);
+            }
 
         for (const MeshDrawSnapshot& meshSnap : snapshot.meshes)
         {
@@ -612,15 +631,26 @@ namespace Luth
             const bool firstFrame = (pmIt == m_PrevModelByEntity.end());
             obj.prevModel = firstFrame ? obj.model : pmIt->second;
 
+            // Cull sphere: posed bounds for skinned rows, the bind box padded by the wind's largest possible
+            // displacement for wind-deformed rows; both used to pop out at the bind-pose sphere's edge.
             const auto& aabb   = meshesData[meshSnap.meshIndex].BindPoseAABB;
             obj.boundingSphere = Vec4(aabb.Center(), Math::Length(aabb.Extents()));
-
-            u32 matSlot = 0;
-            if (meshSnap.materialUUID.IsValid()) {
-                auto it = m_MaterialSlotMap.find(meshSnap.materialUUID);
-                if (it != m_MaterialSlotMap.end()) matSlot = it->second;
+            if (meshSnap.isSkinned && meshSnap.cullSphere.w > 0.0f)
+                obj.boundingSphere = meshSnap.cullSphere;
+            else if (auto wm = meshSnap.isDeformable ? m_WindMulMax.find(windKey(meshSnap)) : m_WindMulMax.end();
+                     wm != m_WindMulMax.end())
+            {
+                // Upper bound of deform.slang: main bend <= s * mainBend * height * (1 + gust), detail along
+                // the unit normal <= s * detail * (1 + turbulence).
+                const Vec3 mul   = wm->second;
+                const f32 s      = std::abs(wind.strength) * mul.x;
+                const f32 height = Math::Max(aabb.Max.y, 0.0f);
+                const f32 gust   = 1.0f + std::abs(wind.gustStrength) * mul.y;
+                const f32 detail = std::abs(wind.detailScale) * mul.z * (1.0f + std::abs(wind.turbulenceAmplitude) * mul.z);
+                obj.boundingSphere.w += s * (std::abs(wind.mainBendScale) * height * gust + detail);
             }
-            obj.materialIndex = matSlot;
+
+            obj.materialIndex = meshSnap.materialSlot;
             obj.shadeMode     = static_cast<u32>(m_Pipeline->GetSystem().GetShadeMode());
             obj.entityID      = (u32)m_EntityLookup.size();
             obj.boneOffset    = meshSnap.boneOffset;

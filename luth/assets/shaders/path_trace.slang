@@ -9,7 +9,7 @@ import brdf;                // Cook-Torrance + GGX-VNDF sampling + lobe pdfs
 import material;
 import material_bindings_rt; // FetchHitSurface + RtConfirmAlphaCandidates (Set 3 material, Set 4 bindless)
 
-[[vk::binding(2, 0)]] SamplerCube u_PrefilteredEnv;   // IBL prefiltered env (LOD 0 ~ sky radiance)
+[[vk::binding(7, 0)]] SamplerCube u_EnvironmentMap;   // full-resolution sky radiance (not the 128 px prefilter)
 [[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> u_Accum;   // fp32 progressive mean
@@ -52,7 +52,7 @@ float3 SampleEnv(float3 dir, bool isBackdrop)
 {
     if (pc.envReady == 0u) return float3(0.0);
     const float weight = isBackdrop ? ubo.skyboxIntensity : ubo.iblIntensity;
-    return u_PrefilteredEnv.SampleLevel(dir, 0.0).rgb * weight;
+    return u_EnvironmentMap.SampleLevel(dir, 0.0).rgb * weight;
 }
 
 // Shadow ray: true iff `dir` is unoccluded from x up to maxDist (Wächter-Binder geometric-normal offset).

@@ -389,7 +389,10 @@ namespace Luth
                 if (s = OutSrc(n, extBase + 8); !s.empty()) ss << "    " << tgt << ".attenuationDistance = " << s << ".x;\n";
                 if (s = OutSrc(n, extBase + 9); !s.empty()) ss << "    " << tgt << ".sheenColor          = " << s << ".rgb;\n";
                 if (s = OutSrc(n, extBase + 10); !s.empty()) ss << "    " << tgt << ".sheenRoughness      = clamp(" << s << ".x, 0.04, 1.0);\n";
-                if (s = OutSrc(n, extBase + 11); !s.empty()) ss << "    " << tgt << ".subsurfaceColor     = " << s << ".rgb;\n";
+                // A graph-driven subsurface colour folds like the stock decode, so SSS stays off on metal + glass.
+                if (s = OutSrc(n, extBase + 11); !s.empty())
+                    ss << "    " << tgt << ".subsurfaceColor     = saturate(" << s << ".rgb) * (1.0 - saturate(" << tgt
+                       << ".metallic)) * (1.0 - saturate(" << tgt << ".transmission));\n";
                 if (s = OutSrc(n, extBase + 12); !s.empty()) ss << "    " << tgt << ".subsurfaceRadius    = max(" << s << ".x, 0.0);\n";
                 if (s = OutSrc(n, extBase + 13); !s.empty()) ss << "    " << tgt << ".subsurfaceThickness = max(" << s << ".x, 0.0);\n";
             }
@@ -445,7 +448,7 @@ namespace Luth
                         ss << "    mi = " << SourceExpr(*byId.at(l->fromNode), l->fromSlot) << ";\n";
                     EmitChannelOverrides(ss, "mi", *out, 7);   // Output ext channels sit after Surface (slot 6)
                 }
-                ss << "    return mi;\n}\n";
+                ss << "    return SanitizeMaterialInputs(mi);\n}\n";
                 return ss.str();
             }
         };

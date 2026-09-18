@@ -12,12 +12,10 @@
 
 namespace Luth
 {
-    // Entity serialization helpers used by destroy/duplicate commands.
+    // Hierarchy helpers for the destroy/duplicate commands. Their entity snapshots go through
+    // SceneSerializer::SerializeEntitySubtree / DeserializeEntitySubtree, the scene format's own coverage.
     namespace CommandUtil
     {
-        nlohmann::json SerializeEntity(Entity entity);
-        nlohmann::json SerializeEntitySubtree(Entity root);
-        void DeserializeEntitySubtree(Scene& scene, const nlohmann::json& snapshot);
         i32 GetSiblingIndex(Entity entity);
         void InsertAtSiblingIndex(Scene& scene, Entity entity, Entity parent, i32 index);
     }
@@ -56,7 +54,7 @@ namespace Luth
     private:
         Scene* m_Scene;
         std::string m_EntityName;
-        UUID m_ParentUUID;
+        UUID m_ParentUUID = UUID::Invalid();
         UUID m_CreatedUUID;
         bool m_FirstExecution = true;
     };
@@ -73,7 +71,7 @@ namespace Luth
     private:
         Scene* m_Scene;
         UUID m_EntityUUID;
-        UUID m_ParentUUID;
+        UUID m_ParentUUID = UUID::Invalid();
         i32 m_SiblingIndex = -1;
         nlohmann::json m_Snapshot;
         bool m_WasSelected = false;
@@ -97,7 +95,7 @@ namespace Luth
     private:
         struct Record {
             UUID uuid;
-            UUID parentUUID;
+            UUID parentUUID = UUID::Invalid();
             i32  siblingIndex = -1;
             nlohmann::json snapshot;
         };
@@ -153,8 +151,8 @@ namespace Luth
     private:
         Scene* m_Scene;
         UUID m_EntityUUID;
-        UUID m_OldParentUUID;
-        UUID m_NewParentUUID;
+        UUID m_OldParentUUID = UUID::Invalid();
+        UUID m_NewParentUUID = UUID::Invalid();
         i32 m_OldSiblingIndex = -1;
     };
 
@@ -170,7 +168,7 @@ namespace Luth
     private:
         Scene* m_Scene;
         UUID m_EntityUUID;
-        UUID m_OldParentUUID;
+        UUID m_OldParentUUID = UUID::Invalid();
         UUID m_TargetUUID;
         bool m_After;
         i32 m_OldSiblingIndex = -1;

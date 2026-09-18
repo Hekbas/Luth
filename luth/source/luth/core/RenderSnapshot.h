@@ -27,8 +27,18 @@ namespace Luth
     struct MeshDrawSnapshot
     {
         Mat4 worldMatrix{ 1.0f };
-        UUID modelUUID;
-        UUID materialUUID;
+        UUID modelUUID = UUID::Invalid();
+        UUID materialUUID = UUID::Invalid();
+        // Material-SSBO slot, resolved on the game stage that owns the slot map. invariant: the render
+        // stage reads slots only from here; it runs concurrently with the next game stage's registrations.
+        u32  materialSlot = 0;
+        // Graph fragment shader, captured with the slot. Invalid = stock. A graph compile lands between
+        // stages, so reading it live at render time could switch raster to the graph shader in a frame
+        // whose material upload still carried no graph params and stock RT flags.
+        UUID graphShaderUUID = UUID::Invalid();   // UUID() is random, which would key a new pipeline per row
+        // Culling sphere in mesh space (xyz centre, w radius) for a skinned row, from the animation's posed
+        // bounds. w == 0: no animated bounds, the renderer uses the bind-pose box.
+        Vec4 cullSphere  = Vec4(0.0f);
         u32  meshIndex   = 0;
         u32  boneOffset  = 0;        // Pre-resolved from Animation / Parent chain
         bool isSkinned   = false;

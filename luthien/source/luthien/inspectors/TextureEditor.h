@@ -15,7 +15,7 @@ namespace Luth
         void Draw(Texture& texture);
 
     private:
-        UUID m_LastTextureUUID;
+        UUID m_LastTextureUUID = UUID::Invalid();
         int  m_WrapMode = 0;
         int  m_MinFilter = 0;
         int  m_MagFilter = 0;

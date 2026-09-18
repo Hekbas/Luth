@@ -2,6 +2,7 @@
 #include "luth/renderer/settings/RenderSettingsIO.h"
 
 #include "luth/scene/systems/RenderingSystem.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 
 #include <fstream>
 
@@ -46,11 +47,10 @@ namespace Luth
 
         template<typename J> void Visit(J& j, PostProcessSettings& s)
         {
-            F(bloomThreshold); F(bloomStrength); F(bloomRadius);
+            F(bloomThreshold); F(bloomIntensity); F(bloomRadius);
             FE(tonemapOp); F(exposure); F(contrast); F(saturation);
-            F(shadowBalance); F(midtoneBalance); F(highlightBalance);
             F(vignetteAmount); F(vignetteHardness); F(grainAmount);
-            F(sharpness); F(chromaticAberration);
+            F(chromaticAberration);
             F(specularAaEnabled); F(specularAaSigma);
             F(taaEnabled); F(taaTemporalAlpha);
             // gtao is a sibling section, not flattened in here: --set takes a single <section>.<field>,
@@ -131,6 +131,11 @@ namespace Luth
             F(iblIntensity); F(skyboxIntensity); F(enableVolumetricFog);
         }
 
+        template<typename J> void Visit(J& j, HarnessRenderSettings& s)
+        {
+            F(sun); F(local); F(emissive); F(inject);
+        }
+
 #undef F
 #undef FE
 
@@ -165,6 +170,7 @@ namespace Luth
         constexpr const char* k_Reflections = "reflections";
         constexpr const char* k_Emissive    = "emissiveLights";
         constexpr const char* k_RenderMode  = "renderMode";
+        constexpr const char* k_Harness     = "harness";   // never saved; see HarnessRenderSettings
 
         json ToJson(const RenderingSystem& rs)
         {
@@ -185,6 +191,7 @@ namespace Luth
             SaveSub(j, k_Reflections,  rs.GetReflectionsSettings());
             SaveSub(j, k_Emissive,     rs.GetEmissiveLightSettings());
             j[k_RenderMode] = static_cast<i32>(rs.GetRenderMode());
+            SaveSub(j, k_Harness,      HarnessRenderSettings::Get());
             return j;
         }
 
@@ -205,6 +212,7 @@ namespace Luth
             LoadSub(j, k_PathTrace,    rs.GetPathTraceSettings());
             LoadSub(j, k_Reflections,  rs.GetReflectionsSettings());
             LoadSub(j, k_Emissive,     rs.GetEmissiveLightSettings());
+            LoadSub(j, k_Harness,      HarnessRenderSettings::Get());
             if (j.contains(k_RenderMode))
                 rs.SetRenderMode(static_cast<RenderMode>(
                     j.value(k_RenderMode, static_cast<i32>(rs.GetRenderMode()))));
@@ -213,6 +221,14 @@ namespace Luth
 
     namespace RenderSettingsIO
     {
+        static json s_Defaults;
+
+        void CaptureDefaults(const RenderingSystem& rs)
+        {
+            s_Defaults = ToJson(rs);
+            s_Defaults.erase(k_Harness);
+        }
+
         std::filesystem::path DefaultPath(const std::filesystem::path& projectRoot)
         {
             return projectRoot / ".luth" / "render.json";
@@ -220,6 +236,8 @@ namespace Luth
 
         bool Load(RenderingSystem& rs, const std::filesystem::path& path)
         {
+            if (!s_Defaults.is_null()) FromJson(rs, s_Defaults);
+
             std::error_code ec;
             if (!std::filesystem::exists(path, ec)) return false;
 
@@ -253,7 +271,9 @@ namespace Luth
                 LH_CORE_ERROR("RenderSettingsIO: cannot write '{}'", path.string());
                 return false;
             }
-            file << ToJson(rs).dump(4);
+            json j = ToJson(rs);
+            j.erase(k_Harness);
+            file << j.dump(4);
             return true;
         }
 

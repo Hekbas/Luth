@@ -108,9 +108,10 @@ namespace Luth
 
         const std::shared_ptr<Texture>& GetIrradianceMap()  const { return m_IrradianceMap; }
         const std::shared_ptr<Texture>& GetPrefilteredMap() const { return m_PrefilteredMap; }
+        const std::shared_ptr<Texture>& GetEnvironmentMap() const { return m_EnvironmentMap; }
         const std::shared_ptr<Texture>& GetBRDFLut()        const { return m_BRDFLut; }
         VkSampler                       GetIBLSampler()     const { return m_IBLSampler; }
-        bool IsIBLReady() const { return m_IrradianceMap && m_PrefilteredMap && m_BRDFLut && m_IBLSampler; }
+        bool IsIBLReady() const { return m_IrradianceMap && m_PrefilteredMap && m_EnvironmentMap && m_BRDFLut && m_IBLSampler; }
 
     private:
         void CreateShadowResources(VkDevice device);
@@ -138,6 +139,7 @@ namespace Luth
         // IBL.
         std::shared_ptr<Texture> m_IrradianceMap;
         std::shared_ptr<Texture> m_PrefilteredMap;
+        std::shared_ptr<Texture> m_EnvironmentMap;
         std::shared_ptr<Texture> m_BRDFLut;
         VkSampler                m_IBLSampler = VK_NULL_HANDLE;
 

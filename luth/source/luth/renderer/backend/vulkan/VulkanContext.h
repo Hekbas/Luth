@@ -141,6 +141,11 @@ namespace Luth
         static void SetDebugName(VkDescriptorSet h, const char* name);
         static void SetDebugName(VkAccelerationStructureKHR h, const char* name);
 
+        // Validation-layer ERROR messages since process start. The harness fails a run on any, because a
+        // capture rendered through invalid API usage measures undefined behaviour, not the renderer.
+        static u32  ValidationErrorCount();
+        bool        ValidationEnabled() const { return m_EnableValidationLayers; }
+
     private:
         void CreateInstance();
         void SetupDebugMessenger();

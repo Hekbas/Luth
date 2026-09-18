@@ -45,7 +45,7 @@ namespace Luth
         // Written by the MeshRenderer drawer, read after the component loop to
         // render the trailing MaterialEditor panel. Reset at the top of each
         // DrawEntityComponents call.
-        UUID m_ActiveMaterialUUID;
+        UUID m_ActiveMaterialUUID = UUID::Invalid();
 
         ModelViewer           m_ModelViewer;
         MaterialEditor        m_MaterialEditor;

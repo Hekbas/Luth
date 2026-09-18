@@ -1246,8 +1246,12 @@ namespace Luth
                     m_IntegratePipeline->GetLayout(), 0, 1, &vr->volIntegrateDescSet[slot], 0, nullptr);
 
                 IntegratePC pc{};
-                pc.nearFarPad = Vec4(m_Pipeline->GetCurrentView()->camera.nearZ,
-                                     m_Pipeline->GetCurrentView()->camera.farZ, 0.0f, 0.0f);
+                const CameraParams& cam = m_Pipeline->GetCurrentView()->camera;
+                // zw = tan(half-FOV) per axis; an orthographic camera (w row 0,0,0,1) has parallel rays.
+                const bool ortho = cam.projection[3][3] == 1.0f;
+                pc.nearFarPad = Vec4(cam.nearZ, cam.farZ,
+                                     ortho ? 0.0f : 1.0f / Math::Max(cam.projection[0][0], 1e-6f),
+                                     ortho ? 0.0f : 1.0f / Math::Max(cam.projection[1][1], 1e-6f));
                 pc.volDimX = vr->volDimX; pc.volDimY = vr->volDimY; pc.volDimZ = vr->volDimZ;
                 vkCmdPushConstants(cmd, m_IntegratePipeline->GetLayout(),
                     VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(IntegratePC), &pc);

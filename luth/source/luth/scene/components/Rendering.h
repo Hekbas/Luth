@@ -8,9 +8,9 @@
 namespace Luth::Component
 {
     struct MeshRenderer {
-        UUID ModelUUID;
+        UUID ModelUUID = UUID::Invalid();
         uint32_t MeshIndex = 0;
-        UUID MaterialUUID;
+        UUID MaterialUUID = UUID::Invalid();
         bool isSkinned;
 
         // Tmp state for ImGui

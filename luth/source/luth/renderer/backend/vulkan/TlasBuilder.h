@@ -34,13 +34,17 @@ namespace Luth
         VkBuffer                   geomTableBuffer = VK_NULL_HANDLE;
         VmaAllocation              geomTableAlloc  = nullptr;
         VkDeviceAddress            geomTableBDA    = 0;
+
+        // Build recorded by RecordBuild. Split from BuildTlas so the handle and geometry table exist before
+        // Set 0 and the RT push constants are written, while the GPU build still lands in the TLAS pass.
+        void*                      pendingBuild    = nullptr;
     };
 
     class TlasBuilder
     {
     public:
-        // Per-frame TLAS rebuild from a pre-captured snapshot.
-        //   `cmd`        - open command buffer, queue supports compute.
+        // Per-frame TLAS rebuild from a pre-captured snapshot: CPU half only (instance buffer, geometry table,
+        // storage, handle). The GPU build is recorded later by RecordBuild on the TLAS pass's command buffer.
         //   `instances`  - per-frame mesh draw snapshot (resolves Model->Mesh->BLAS internally).
         //   `frameAbs`   - absolute render-frame index (used for tagged-heap scratch tagging).
         //   `prev`       - last frame's result, returned unchanged on hash match.
@@ -49,20 +53,22 @@ namespace Luth
         //   - On hash match:    do NOT delete prev; the same handles are reused (Set 0 b6 + GI geom table).
         //   - The instance buffer used as build input is allocated here + PushDeletion-d immediately
         //     (retires N+2 frames out).
-        // `materialSlotMap` resolves each instance's materialUUID -> Material-SSBO slot for the
-        // geometry table (built in the same packed-instance loop). Defaults to slot 0 (white) on miss.
+        // Each instance's Material-SSBO slot comes pre-resolved in MeshDrawSnapshot::materialSlot (0 = white).
         // `blasReadyGen` is folded into the reuse guard so a BLAS that first-builds late (identical instance
         // hash) still forces one rebuild that gathers it, instead of staying skipped until the mesh moves.
         // markEmitters (emissive-area-lights on AND ReSTIR DI on): sets vertexStride bit 31 on the geometry
         // table for emissive-light instances so DI/GI/reflections gate on it; folded into the instance hash
         // so a runtime emissive edit re-masks via the rebuild.
-        static TlasBuildResult BuildTlas(VkCommandBuffer cmd,
-                                         std::span<const MeshDrawSnapshot> instances,
+        // A frame with any deformable instance never reuses: its BLASes are refit in place, and Vulkan requires
+        // the TLAS to be rebuilt after a referenced BLAS changes.
+        // `emitters`: sorted entities the emissive gatherer actually turned into triangle lights; only those
+        // get the emitter bit, so GI keeps the on-hit emission of any instance DI does not carry.
+        static TlasBuildResult BuildTlas(std::span<const MeshDrawSnapshot> instances,
                                          u32 frameAbs,
                                          const TlasBuildResult& prev,
-                                         const std::unordered_map<UUID, u32, UUIDHash>& materialSlotMap,
                                          u64 blasReadyGen,
-                                         bool markEmitters);
+                                         bool markEmitters,
+                                         std::span<const u32> emitters);
 
         // Batched skinned-BLAS refit. Walks `instances` filtering for isSkinned + non-null skinned BLAS, packs one
         // VkAccelerationStructureBuildGeometryInfoKHR per mesh, all sharing a single tagged-heap scratch allocation
@@ -73,6 +79,9 @@ namespace Luth
         // Per-entry mode: a deformable BLAS whose build has not been recorded yet gets a MODE_BUILD
         // (its first, over the deform's CURR region); the rest MODE_UPDATE. Gated on the source VB/IB
         // upload. Returns the number of first-builds recorded (a null->ready transition the TLAS folds in).
+        // Records the build BuildTlas prepared, once. No-op for a reused or empty result.
+        static void RecordBuild(VkCommandBuffer cmd, TlasBuildResult& result);
+
         static u32 RefitSkinnedBLASes(VkCommandBuffer cmd,
                                       std::span<const MeshDrawSnapshot> instances,
                                       u32 frameAbs);

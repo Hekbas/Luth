@@ -26,7 +26,7 @@ namespace Luth
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
     static constexpr u32 k_ViewPoolStorageImageCount    = 248;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips
     static constexpr u32 k_ViewPoolStorageBufferCount   = 126;  // + Transparency b2 OIT nodes x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 317;  // + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 320;  // + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -43,6 +43,7 @@ namespace Luth
             {
                 ctx.irradianceView  = std::static_pointer_cast<VKTexture>(lighting.GetIrradianceMap())->GetImageView();
                 ctx.prefilteredView = std::static_pointer_cast<VKTexture>(lighting.GetPrefilteredMap())->GetImageView();
+                ctx.environmentView = std::static_pointer_cast<VKTexture>(lighting.GetEnvironmentMap())->GetImageView();
                 ctx.brdfView        = std::static_pointer_cast<VKTexture>(lighting.GetBRDFLut())->GetImageView();
             }
             ctx.gtaoFinalView = vr.gtaoFinal
@@ -318,7 +319,7 @@ namespace Luth
 
         // Bloom pyramid mips: RGBA16F STORAGE+SAMPLED, mip[0] at half-res then halving each level.
         // STORAGE for the compute prefilter/down/up imageStore + SAMPLED (ctor) for the next stage's
-        // filtered taps. The ctor leaves them SHADER_READ_ONLY, so the bloomStrength==0 skip (passes
+        // filtered taps. The ctor leaves them SHADER_READ_ONLY, so the bloomIntensity==0 skip (passes
         // not registered) keeps the composite's stale bloom binding valid; no bootstrap clear needed
         // (every mip is fully written before read each frame; no cross-frame dependency).
         for (u32 i = 0; i < ViewResources::kBloomMipCount; ++i)
@@ -712,9 +713,21 @@ namespace Luth
                 toGen[i].srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
                 toGen[i].dstAccessMask       = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             }
+            // Reservoirs persist across frames and the temporal passes read last frame's on frame 0. Recycled
+            // device memory is not zero, so a stale reservoir could pass validation with a light index past
+            // the current light buffer; M = 0 everywhere makes the first history read an empty one.
+            const Memory::GPUSubRegion reservoirs[] = { vr.restirReservoir, vr.restirSpatial,
+                                                        vr.restirGiReservoir, vr.restirGiSpatial };
+            for (const auto& r : reservoirs)
+                if (r.buffer != VK_NULL_HANDLE && r.size > 0)
+                    vkCmdFillBuffer(cmd, r.buffer, r.offset, r.size, 0u);   // sizes are W*H*{32,64} B
+            VkMemoryBarrier fillDone{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+            fillDone.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            fillDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                 0, 0, nullptr, 0, nullptr, kClearCount + 1, toGen);
+                                 0, 1, &fillDone, 0, nullptr, kClearCount + 1, toGen);
         });
     }
 
@@ -818,6 +831,9 @@ namespace Luth
             vr.restirGiSpatialTag = 0;
             vr.restirGiSpatial = {};
         }
+
+        if (vr.gpuTimers)
+            VulkanContext::Get().PushDeletion([timers = vr.gpuTimers]() { timers->Shutdown(); });
 
         if (vr.descPool != VK_NULL_HANDLE)
         {
