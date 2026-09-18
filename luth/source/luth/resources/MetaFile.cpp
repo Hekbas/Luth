@@ -3,14 +3,54 @@
 
 namespace Luth
 {
+    // Reads only the "uuid" field, so a sidecar that fails the full Load (old version, missing key) still
+    // yields its identity.
+    static UUID RecoverUUID(const fs::path& metaPath)
+    {
+        std::ifstream file(metaPath);
+        if (!file.is_open()) return UUID::Invalid();
+        try {
+            nlohmann::json json;
+            file >> json;
+            if (json.contains("uuid") && json["uuid"].is_string())
+                return UUID::FromString(json["uuid"].get<std::string>());
+        }
+        catch (...) {}
+        return UUID::Invalid();
+    }
+
     UUID MetaFile::Create(const fs::path& path, AssetType type)
     {
+        const auto metaPath = path.string() + ".meta";
+
+        // A sidecar already on disk owns the asset's identity. Callers reach Create when the database has not
+        // registered the path yet (async import order) or the sidecar failed to parse; minting a fresh UUID
+        // there orphans every material and scene that references the old one.
+        if (fs::exists(metaPath))
+        {
+            MetaFile existing(UUID::Invalid());
+            if (existing.Load(metaPath) && existing.GetUUID().IsValid())
+                return existing.GetUUID();
+
+            if (UUID kept = RecoverUUID(metaPath); kept.IsValid())
+            {
+                MetaFile meta(kept);
+                SetDefaultTypeSettings(type, meta);
+                LH_LOG(Assets, warn, "MetaFile: '{}' was unreadable; rewrote it keeping UUID {}", metaPath, kept.ToString());
+                if (!meta.Save(metaPath)) throw std::runtime_error("Failed to rewrite .meta file");
+                return kept;
+            }
+
+            std::error_code ec;
+            fs::rename(metaPath, metaPath + ".bad", ec);
+            LH_LOG(Assets, error, "MetaFile: '{}' has no recoverable UUID; kept as .meta.bad, minting a new one", metaPath);
+        }
+
         UUID newUuid;
         MetaFile meta(newUuid);
 
         SetDefaultTypeSettings(type, meta);
 
-        const auto metaPath = path.string() + ".meta";
         if (!meta.Save(metaPath)) {
             throw std::runtime_error("Failed to create .meta file");
         }
@@ -116,14 +156,25 @@ namespace Luth
         // Type-specific settings
         json["type_settings"] = m_TypeSettings;
 
-        std::ofstream file(metaPath);
-        if (!file.is_open())
+        // tmp + rename: a reader racing the write (file watcher, concurrent import) never sees a torn sidecar.
+        fs::path tmpPath = metaPath;
+        tmpPath += ".tmp";
         {
-            LH_LOG(Assets, error, "MetaFile::Save: Cannot open file for writing: {0}", metaPath.string());
+            std::ofstream file(tmpPath);
+            if (!file.is_open())
+            {
+                LH_LOG(Assets, error, "MetaFile::Save: Cannot open file for writing: {0}", tmpPath.string());
+                return false;
+            }
+            file << json.dump(4);
+        }
+        std::error_code ec;
+        fs::rename(tmpPath, metaPath, ec);
+        if (ec)
+        {
+            LH_LOG(Assets, error, "MetaFile::Save: rename to '{0}' failed: {1}", metaPath.string(), ec.message());
             return false;
         }
-
-        file << json.dump(4);
         return true;
     }
 

@@ -280,7 +280,7 @@ Agreed forward order (2026-06-14) — dependency-clean, **params as the keystone
 - **`surface-detail` (v3.11.0) ✅:** `parallax-occlusion` first (adds the `TangentViewDir` fetch getter, foundation), then `decals` (UV-space; blood/grime, Bhaal-thematic).
 - **`shading-models` (v3.12.0) ✅:** `clear-coat`+`anisotropy`, then `dielectric-transmission` (RT refraction, closes the transparent-as-opaque gap), `sheen-cloth`, `subsurface-skin`; each extends `MaterialInputs` + `brdf.slang`, raster==RT.
 - **`material-authoring-redesign` (v3.13.0) ✅:** consolidation over the locked surface (not a rewrite) — terminology (dielectric F0 via IOR + `specular`, `thickness` split into glass + `subsurfaceThickness`, `scatterRadius`→`subsurfaceRadius`, glossary) → HDRP-style inspector IA (Base group, packed Mask Map, feature-gated lobes) → graph-declared (Blackboard) inputs (`MaterialGraph::properties` + `PropertyRef`, declared textures via `gMatTexParams` lifting the fixed-8-map ceiling, raster==RT==PT). Closes #177.
-- **`virtual-texturing`:** unscheduled; v3.14.0 shipped `render-quality-harness` instead, and whether VT stays on the plan is owner decision 6 in `reviews/fidelity/REPORT.md`.
+- **`virtual-texturing`:** dropped (fidelity REPORT decision 6, 2026-12-09): levels stay resident under a texture budget, so streaming-scale texturing is not needed.
 - **`hair` deferred out of arc** to the character vertical (asset-gated on hair geometry/cards).
 - **Fable5** drives the BRDF/BTDF derivation + raster==RT seam on each shading-model effort; normal model for surface-detail plumbing (Fable5 verify pass on POM's raymarch).
 
@@ -299,7 +299,7 @@ Agreed forward order (2026-06-14) — dependency-clean, **params as the keystone
 | M4 shading | `sheen-cloth` ✅ | M | Estevez17: Charlie NDF + paper soft-V + analytic energy comp; `MaterialInputs`/`GPUMaterialData` 128->144 B, sheen lobe under the coat on the shared `SurfaceBRDF`, raster==RT (analytic + IBL env + PathTrace, no new PT RNG draw); graph pins + glTF import; DI/reflections keep the primary surface sheen-free (Option A). Shipped on `feat/shading-models`. |
 | M4 shading | `subsurface-skin` ✅ | L | Jimenez15/Burley skin/wax/marble: a local diffusion-profile diffuse (Burley wrap + Frostbite thickness translucency) on the shared `SurfaceBRDF`, `MaterialInputs`/`GPUMaterialData` 144->160 B; PT random-walk oracle (Chiang albedo->sigma, collision walk reusing the glass medium), raster==RT, RNG-stream bit-identical at subsurfaceColor 0; subsurface + thickness texture maps + graph pins. Closes the shading-models sub-arc (v3.12.0). Shipped on `feat/shading-models`. |
 | M4 shading | `hair` | L | Marschner03 / Karis16 — needs hair geometry/cards (= the deferred `character-shading`). |
-| M5 texturing | `virtual-texturing` | XL | Streaming-scale texturing; unscheduled (fidelity REPORT decision 6). The sRGB-authoring revisit moved to `signal-correctness`. |
+| M5 texturing | ~~`virtual-texturing`~~ | XL | Dropped (fidelity REPORT decision 6): a resident level under a VRAM budget needs no streaming texturing. The sRGB revisit moved to `signal-correctness`. |
 
 ### Gameplay enablement
 
