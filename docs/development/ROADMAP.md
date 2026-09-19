@@ -154,6 +154,7 @@
 | v3.13.3 | `frame-floor` | Measured GPU-bound perf slice: half-res ReSTIR DI + GI by default (empty scene 1080p 5.95 -> 4.09 ms, reflections stay full-res since specular upscales worst), swapchain sized frames-in-flight + 1 (~5%), render-graph snapshot detail captured only on request; headless `--bench` frame-time harness with `--half` / `--present` A/B flags + `empty.luth` fixture, GPU wall span + lifetime PSO count. Part of #164 | 2026-09-09 |
 | v3.14.0 | `render-quality-harness` | Scores the renderer against its own path tracer instead of eyeballing it: linear-HDR relMSE/p99/SSIM + error maps, deterministic captures, render-settings persistence with `--set`, emissive NEE + MIS making the PT a valid oracle, and gated white-furnace fixtures. Found three lighting defects, none of them the denoiser: GI dropped sky-on-miss, env specular/sheen/coat applied unoccluded (a 0.05 additive floor owning every shadowed pixel), and one-bounce transport depth (sized, not fixed: +21% semi-open, up to 17x enclosed). Sponza relMSE 0.514 -> 0.165. Closes #180 | 2026-09-10 |
 | v3.15.0 | `fidelity-baseline` | First fidelity effort: closed-form furnace fixtures, unbiased `--reference` PT, display/temporal metrics and a validation gate, then a defect sweep (split-sum F0*A+B, neutral AgX, TLAS binding, ReSTIR hygiene, posed-bounds culling, editor safety). Baseline: metal furnace loses 1-64% on both paths (BSDF, not integrator). Closes #181 | 2026-12-09 |
+| v3.16.0 | `signal-correctness` | Fidelity Phase 1: colour textures decode from sRGB by role (`*_SRGB`, linear-light mips), photometric lights with per-view EV100 and pre-exposure at the emitters (histories rescaled, one firefly clamp per path with clamped-energy stats), one AgX display transform, scene-owned sky with the sun extracted once; v1 content converts at EV 14. Gates: grey patches 0.27%, x100 scale relMSE 6e-10, sun once -0.3% (PT). Closes #182 | 2026-12-09 |
 
 ---
 
@@ -168,7 +169,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | Order | Effort | Issue | Size | Notes |
 |---|---|---|---|---|
 | 1 | `fidelity-baseline` ✅ | [#181](https://github.com/Hekbas/Luth/issues/181) | XL | v3.15.0: harness that sees shared errors (unbiased PT, closed-form fixtures, display/temporal metrics, validation gate) + cheap defect sweep |
-| 2 | `signal-correctness` | NEW | L | sRGB decode by texture role, units + exposure with pre-exposure, exposure-relative clamps, one display transform, sky environment + sun |
+| 2 | `signal-correctness` ✅ | [#182](https://github.com/Hekbas/Luth/issues/182) | L | v3.16.0: sRGB decode by role, photometric units + pre-exposed EV100, one clamp per path, one AgX display transform, scene sky with one sun |
 | 3 | `single-path-contracts` | NEW | XL | One light record/module + visibility entry point, finished-surface function, energy-conserving BSDF on every path |
 | 4 | `persistence-slice` | NEW | M | Scene-global resource class, per-view reset event, history validity |
 | 5 | `world-space-lighting` | NEW | XL | Radiance cache with feedback, environment importance sampling, rough-specular from the cache |
