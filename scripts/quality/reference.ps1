@@ -295,13 +295,18 @@ $scenes = @(
     @{ Name = 'Bistro';     Kind = 'outdoor';   Scene = 'Bistro.luth' }
 )
 $testScenes = Join-Path (Split-Path -Parent $TestProject) 'assets\scenes'
+# Scene captures are scored in exposed units (what the display transform receives): relMSE's denominator floor
+# (ImageMetrics k_RelEps) is absolute, so it only means "near black" at display scale, not in nits. The realtime
+# runs force renderMode=0: a project may persist the path tracer as its render mode.
+$sceneCommon = @('--hdr-exposed')
+$rasterOnly  = @('--set', 'renderMode=0')
 
 if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $tag = "$($s.Name).temporal"
-        $code = Invoke-Shot @($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth",
+        $code = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth",
                               '--height', "$SceneHeight", '--frames', '48', '--sequence', "$Out\$tag.json",
-                              '--seq-frames', '60') "$Out\$tag.log"
+                              '--seq-frames', '60') + $sceneCommon + $rasterOnly) "$Out\$tag.log"
         $j = Read-Json "$Out\$tag.json"
         $v = if ($j) { [math]::Round($j.temporalCoV.mean, 4) } else { $null }
         Add-Row 'temporal' $tag 'static per-pixel CoV (mean)' $v 'record' (Status-For $code ($j -ne $null)) ("p95 {0:N4}" -f $j.temporalCoV.p95)
@@ -311,11 +316,11 @@ if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
 if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $scene = Join-Path $testScenes $s.Scene
-        $base  = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight")
+        $base  = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sceneCommon
         $ref   = "$Out\$($s.Name).pt.hdr"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref,
                                      '--shot', "$Out\$($s.Name).pt.png")) "$Out\$($s.Name).pt.log"
-        $c2 = Invoke-Shot ($base + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
+        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$($s.Name).json", '--error-map', "$Out\$($s.Name).err.png",
                                      '--shot', "$Out\$($s.Name).raster.png", '--timing', "$Out\$($s.Name).timing.json")) "$Out\$($s.Name).raster.log"
         $m = Read-Json "$Out\$($s.Name).json"
@@ -342,10 +347,10 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     foreach ($iso in $isolations) {
         $sets = @(); foreach ($kv in $iso.Set) { $sets += @('--set', $kv) }
         $tag  = "$($s.Name).only-$($iso.Tag)"
-        $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets
+        $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets + $sceneCommon
         $ref  = "$Out\$tag.pt.hdr"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref)) "$Out\$tag.pt.log"
-        $c2 = Invoke-Shot ($base + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
+        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$tag.json")) "$Out\$tag.raster.log"
         $m = Read-Json "$Out\$tag.json"
         if ($m -and $m.refMeanLum -lt 1e-3 -and $m.testMeanLum -lt 1e-3) {
