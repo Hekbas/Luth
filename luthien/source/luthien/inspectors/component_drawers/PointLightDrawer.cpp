@@ -52,7 +52,7 @@ namespace Luth::ComponentDrawers
                                 UI::ConsumeItemPreEdit<Vec3>(state.itemId), pointLight.Color));
                     }
                     {
-                        auto state = UI::Property("Intensity", pointLight.Intensity, 0.1f, 0.0f, 1000.0f);
+                        auto state = UI::Property("Intensity (cd)", pointLight.Intensity, 50.0f, 0.0f, 1.0e7f);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<PointLight, float>>(
                                 "Change Light Intensity", scene, ent, &PointLight::Intensity,

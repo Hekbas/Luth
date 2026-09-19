@@ -519,7 +519,7 @@ namespace Luth
         pc.candidateCount = settings.candidateCount;
         pc.diSpecClamp    = settings.diSpecClamp;
         pc.confidenceNorm = settings.confidenceNorm;
-        pc.frameSeed      = frameAbs;
+        pc.frameSeed      = Renderer::GetFrameData()->GetSeedFrameIndex();
         pc.gbufferScale   = diScale;
         pc.dispatchW      = diW2;
         pc.dispatchH      = diH2;
@@ -528,7 +528,7 @@ namespace Luth
         RestirTemporalPC tpc{};
         tpc.invViewProj     = invVP;
         tpc.mCap            = settings.temporalMCap;
-        tpc.frameSeed       = frameAbs;
+        tpc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         tpc.depthThreshold  = settings.temporalDepthThreshold;
         tpc.normalThreshold = settings.temporalNormalThreshold;
         tpc.gbufferScale    = diScale;
@@ -546,7 +546,7 @@ namespace Luth
         spc.invViewProj    = invVP;
         spc.neighbourCount = settings.spatialNeighbours;
         spc.radius         = settings.spatialRadius;
-        spc.frameSeed      = frameAbs;
+        spc.frameSeed      = Renderer::GetFrameData()->GetSeedFrameIndex();
         spc.depthThreshold = settings.spatialDepthThreshold;
         spc.normalThreshold    = settings.spatialNormalThreshold;
         spc.roughnessThreshold = settings.roughnessThreshold;

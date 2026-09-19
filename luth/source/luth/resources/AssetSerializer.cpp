@@ -288,7 +288,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         return SerializeAtomic(path, [&](std::ofstream& out) {
             AssetHeader header;
-            header.Version = 6; // V6: Vertex gains tangent.w handedness sign + Vec4 color (was V5 per-mesh IsDeformable)
+            header.Version = 7; // V7: ModelLight intensities photometric (lux / cd). V6: tangent.w sign + Vec4 color
             header.Type = AssetType::Model;
             out.write((const char*)&header, sizeof(AssetHeader));
 
@@ -360,7 +360,7 @@ namespace Luth
 
         // V6 schema: Vertex gains tangent.w handedness sign + Vec4 color. Older artifacts are rejected so
         // they get re-imported under the new schema on first load (mirrors the Shader V1->V2 reject pattern).
-        if (header.Version != 6) return false;
+        if (header.Version != 7) return false;
 
         ModelHeader modelHeader;
         in.read((char*)&modelHeader, sizeof(ModelHeader));

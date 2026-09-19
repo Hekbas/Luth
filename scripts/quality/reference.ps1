@@ -109,7 +109,7 @@ if ($Suites -contains 'fixtures') {
     foreach ($a in 30, 50, 80) {
         $name  = "qa_box_a$a"
         $sceneArgs = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
-                       '--set', 'view.iblIntensity=0', '--set', 'view.skyboxIntensity=0')
+                       '--set', 'harness.sky=0')
         $depthMean = @{}
         $cAlb = 0
         foreach ($d in 1, 2, 3) {
@@ -141,7 +141,7 @@ if ($Suites -contains 'fixtures') {
     # Lights-off decay and light-on step in the brightest box: how long history keeps energy that is gone.
     $name = 'qa_box_a80'
     $code = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
-                          '--set', 'view.iblIntensity=0', '--set', 'view.skyboxIntensity=0', '--frames', '48',
+                          '--set', 'harness.sky=0', '--frames', '48',
                           '--sequence', "$Out\$name.seq.json", '--seq-frames', '120',
                           '--seq-event', '30:lights-off', '--seq-event', '75:lights-on') "$Out\$name.seq.log"
     $seq = Read-Json "$Out\$name.seq.json"
@@ -222,6 +222,41 @@ if ($Suites -contains 'signal') {
             Add-Row 'signal' $tag 'grey patches max |rel err|' ([math]::Round($worst, 5)) ('<= {0}' -f $case.Gate) (Status-For $code ($worst -le $case.Gate))
         }
     }
+
+    # Scale invariance: every emitter x s with the EV raised by log2(s) must leave the exposed image (what the
+    # display transform receives) unchanged, on a fixture holding every emitter class. Seeds restart at warmup,
+    # so the x1 rerun is the determinism control. x128 / EV+7 is the strict gate; x100 and x1/100 are the
+    # REPORT's criterion. An absolute clamp, threshold or un-pre-exposed emitter fails it.
+    $scene = Join-Path $sceneDir 'qa_emitters.luth'
+    foreach ($mode in 'raster', 'pt') {
+        $base = @($Project, '--scene', $scene, '--width', '480', '--height', '270', '--hdr-exposed')
+        $base += if ($mode -eq 'pt') { @('--reference', '--frames', '4', '--spp', '32') } else { @('--frames', '24') }
+        $ref  = "$Out\scale.$mode.base.pfm"
+        $c0   = Invoke-Shot ($base + @('--hdr', $ref)) "$Out\scale.$mode.base.log"
+        $cases = @(@{ Tag = 'x1 (control)'; S = 1; Ev = 0 }, @{ Tag = 'x128 EV+7'; S = 128; Ev = 7 },
+                   @{ Tag = 'x100'; S = 100; Ev = [math]::Log(100, 2) }, @{ Tag = 'x1/100'; S = 0.01; Ev = -[math]::Log(100, 2) })
+        foreach ($c in $cases) {
+            $tag  = "scale.$mode.$($c.S)"
+            $code = Invoke-Shot ($base + @('--hdr', "$Out\$tag.pfm", '--set', "harness.scale=$($c.S)",
+                                           '--set', ('harness.evOffset={0:R}' -f $c.Ev))) "$Out\$tag.log"
+            $m = (& python (Join-Path $PSScriptRoot 'hdr_stats.py') --compare "$Out\$tag.pfm" $ref) | ConvertFrom-Json
+            $v = if ($m) { $m.relMSE } else { $null }
+            Add-Row 'signal' "scale $mode $($c.Tag)" 'relMSE vs x1' $v '<= 1e-4' (Status-For ([math]::Max($c0, $code)) ($m -and $v -le 1e-4))
+        }
+    }
+
+    # Exposure step: EV +3 mid-sequence with the scene unchanged. Histories are stored pre-exposed, so they must
+    # be rescaled; the frames after the step then match a run that was at EV +3 all along.
+    $seqArgs = @($Project, '--scene', $scene, '--width', '480', '--height', '270', '--hdr-exposed', '--frames', '24',
+                 '--seq-frames', '40')
+    $c1 = Invoke-Shot ($seqArgs + @('--sequence', "$Out\evstep.json", '--seq-event', '20:ev-up')) "$Out\evstep.log"
+    $c2 = Invoke-Shot ($seqArgs + @('--sequence', "$Out\evsteady.json", '--set', 'harness.evOffset=3')) "$Out\evsteady.log"
+    $a = Read-Json "$Out\evstep.json"; $b = Read-Json "$Out\evsteady.json"
+    if ($a -and $b) {
+        $worst = 0.0
+        for ($f = 23; $f -le 30; $f++) { $worst = [math]::Max($worst, [math]::Abs($a.frames[$f] / $b.frames[$f] - 1)) }
+        Add-Row 'signal' 'exposure step EV+3' 'max |step / steady - 1|, frames 3-10 after' ([math]::Round($worst, 5)) '<= 0.01' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.01))
+    }
 }
 
 # ---- Reference scenes ----
@@ -270,10 +305,10 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     $s = $scenes[0]
     $scene = Join-Path $testScenes $s.Scene
     $isolations = @(
-        @{ Tag = 'sun';      Set = @('harness.local=0', 'harness.emissive=0', 'view.iblIntensity=0', 'view.skyboxIntensity=0') },
+        @{ Tag = 'sun';      Set = @('harness.local=0', 'harness.emissive=0', 'harness.sky=0') },
         @{ Tag = 'sky';      Set = @('harness.sun=0', 'harness.local=0', 'harness.emissive=0') },
-        @{ Tag = 'local';    Set = @('harness.sun=0', 'harness.emissive=0', 'view.iblIntensity=0', 'view.skyboxIntensity=0') },
-        @{ Tag = 'emissive'; Set = @('harness.sun=0', 'harness.local=0', 'view.iblIntensity=0', 'view.skyboxIntensity=0') }
+        @{ Tag = 'local';    Set = @('harness.sun=0', 'harness.emissive=0', 'harness.sky=0') },
+        @{ Tag = 'emissive'; Set = @('harness.sun=0', 'harness.local=0', 'harness.sky=0') }
     )
     foreach ($iso in $isolations) {
         $sets = @(); foreach ($kv in $iso.Set) { $sets += @('--set', $kv) }

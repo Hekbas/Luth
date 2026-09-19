@@ -61,6 +61,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         float  prevSliceW = clamp(log(max(prevVZ, prevNearZ) / prevNearZ) / log(prevFarZ / prevNearZ), 0.0, 1.0);
 
         float4 historySample = u_VolPrev.SampleLevel(float3(prevUV, prevSliceW), 0.0);
+        historySample.rgb *= ubo.exposureParams.y;   // pre-exposure change; .a is transmittance, unitless
 
         // Karis 3x3x3 min/max clamp from scratch neighbours (RG barrier guarantees integrate wrote first).
         float4 lo = float4( 1e9);

@@ -2,6 +2,8 @@
 #include "luthien/panels/RenderPanel.h"
 #include "luthien/EditorSnapshot.h"
 #include "luthien/EditorSettings.h"
+#include "luthien/Editor.h"
+#include "luth/scene/Scene.h"
 #include "luth/scene/systems/SystemRegistry.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/settings/PostProcessSettings.h"
@@ -33,6 +35,16 @@ namespace Luth
         void Tip(const char* tip)
         {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+        }
+
+        // Share of the path's luminance its firefly clamp removed last frame (common/clamp_stats.slang).
+        void ClampReadout(RenderingSystem* rs, u32 path)
+        {
+            const auto& c = rs->GetPipeline().GetLastClampReadout();
+            const f64 frac = c.seen[path] > 0.0 ? c.removed[path] / c.seen[path] : 0.0;
+            UI::PropertyLabel("Clamped Energy");
+            ImGui::TextDisabled("%.3f %%", frac * 100.0);
+            ImGui::PopItemWidth();
         }
 
         // SVGF tunables shared by all four denoiser instances (DI / GI / Specular / DI-Spec).
@@ -181,7 +193,8 @@ namespace Luth
                     if (rs.specular) {
                         UI::Property("Specular Intensity", rs.specularIntensity, 0.01f, 0.0f, 4.0f);
                         UI::Property("Specular Firefly Clamp", rs.diSpecClamp, 1.0f, 0.0f, 512.0f);
-                        Tip("Luminance cap on the demodulated spec lobe. Smooth metals drive D_GGX and 1/(4*NoV)\nto huge values at grazing angles; this bounds the spike before the denoiser smears it.");
+                        Tip("Luminance cap on the demodulated spec lobe, in exposed units. Smooth metals drive D_GGX and\n1/(4*NoV) to huge values at grazing angles; this bounds the spike before the denoiser smears it.");
+                        ClampReadout(m_RS, 0);
                     }
 
                     int candidateCount = static_cast<int>(rs.candidateCount);
@@ -222,7 +235,8 @@ namespace Luth
                     UI::Property("Half Resolution", gi.halfResolution);
                     ReallocHint("Trace + denoise GI at half-res, then bilateral-upscale. ~4x fewer rays/denoise pixels.");
                     UI::Property("Max Indirect (firefly)", gi.maxIndirect, 0.5f, 0.0f, 100.0f);
-                    Tip("Luminance clamp on the secondary-hit radiance before reuse.\nLower kills fireflies harder; higher preserves bright bounces.");
+                    Tip("The GI path's one firefly control: luminance clamp on each sample's radiance (hit or sky)\nbefore reuse, in exposed units. Lower kills fireflies harder; higher preserves bright bounces.");
+                    ClampReadout(m_RS, 1);
 
                     int giMCap = static_cast<int>(gi.temporalMCap);
                     if (UI::Property("Temporal M-Cap", giMCap, 1, 64)) gi.temporalMCap = static_cast<u32>(giMCap);
@@ -265,10 +279,9 @@ namespace Luth
                     UI::Property("Max Ray Distance", rf.maxRayDistance, 1.0f, 0.0f, 10000.0f);
                     UI::Property("Min Lobe Alpha", rf.minLobeAlpha, 0.0002f, 0.0f, 0.05f);
                     Tip("GGX rough^2 floor. Spreads near-mirror lobes so the 1-spp ray stops point-sampling\nbright hits into fireflies the 3-tap specular denoiser cannot remove.");
-                    UI::Property("NEE Clamp", rf.neeClamp, 0.5f, 0.0f, 100.0f);
-                    Tip("Luminance cap on the reflection-hit point-light term (the x-light-count spike).\nSun and emission stay unclamped.");
                     UI::Property("Firefly Clamp", rf.fireflyClamp, 1.0f, 0.0f, 256.0f);
-                    Tip("Per-ray radiance backstop, after the lobe floor + NEE clamp do the real work.");
+                    Tip("The reflection path's one firefly control: luminance cap on each ray's radiance, in\nexposed units (it follows the camera, not the scene).");
+                    ClampReadout(m_RS, 2);
                     UI::Property("Denoise", rf.denoise);
                     Tip("Run the specular denoiser. Off = raw 1-spp reflection (the A/B compare).");
                     UI::EndProperties();
@@ -306,15 +319,18 @@ namespace Luth
             }
 
             // ---- Environment ----
-            // Engine-owned (ViewRenderSettings) so a headless capture renders the same weights; they used
-            // to be editor-only, which made every offscreen frame run at iblIntensity 1.0.
-            if (beginSection(Tab_Environment, "Image-Based Lighting")) {
+            // Scene-owned (SceneEnvironment, saved in the .luth): sky radiance and the camera exposure the
+            // scene was authored for. Units per PhotometricUnits.h.
+            if (beginSection(Tab_Environment, "Sky and Exposure")) {
                 auto& vrs = m_RS->GetViewRenderSettings();
                 if (UI::BeginProperties("IblProps")) {
-                    UI::Property("IBL Intensity", vrs.iblIntensity, 0.01f, 0.0f, 8.0f);
-                    Tip("Diffuse + specular environment ambient strength.");
-                    UI::Property("Skybox Intensity", vrs.skyboxIntensity, 0.01f, 0.0f, 8.0f);
-                    Tip("Background skybox brightness.");
+                    if (auto scene = Editor::GetActiveScene()) {
+                        SceneEnvironment& env = scene->GetEnvironment();
+                        if (UI::Property("Exposure (EV100)", env.exposure.ev100, 0.05f, -6.0f, 20.0f).committed) Editor::MarkDirty();
+                        Tip("Manual camera exposure. EV 14-15 daylight, 8-10 bright interior, 3-6 dim interior.");
+                        if (UI::Property("Sky Intensity (nits)", env.sky.intensity, 50.0f, 0.0f, 1.0e6f).committed) Editor::MarkDirty();
+                        Tip("Luminance of an HDRI texel of value 1. Lights and shows the sky.");
+                    }
                     UI::Property("Volumetric Fog", vrs.enableVolumetricFog);
                     Tip("Master toggle for the froxel fog pass.");
                     UI::EndProperties();
@@ -470,7 +486,8 @@ namespace Luth
                     int currentOp = static_cast<int>(pp.tonemapOp);
                     if (UI::PropertyCombo("Operator", currentOp, operators, IM_ARRAYSIZE(operators)))
                         pp.tonemapOp = static_cast<TonemapOperator>(currentOp);
-                    UI::Property("Exposure", pp.exposure, 0.01f, 0.1f, 10.0f);
+                    UI::Property("Exposure Compensation", pp.exposureCompensation, 0.05f, -8.0f, 8.0f);
+                    Tip("Stops on top of the scene's EV100 (Environment tab). A display grade: it does not\nmove any firefly clamp.");
                     UI::Property("Contrast", pp.contrast, 0.01f, 0.5f, 2.0f);
                     UI::Property("Saturation", pp.saturation, 0.01f, 0.0f, 2.0f);
                     UI::EndProperties();
@@ -503,6 +520,7 @@ namespace Luth
                     if (UI::Property("RR Start Depth", rr, 1, 16)) pt.rrStartDepth = static_cast<u32>(rr);
                     Tip("Russian roulette begins after this bounce depth (unbiased path termination).");
                     UI::Property("Firefly Clamp", pt.fireflyClamp, 1.0f, 0.0f, 10000.0f);   // 0 = unbiased
+                    ClampReadout(m_RS, 3);
                     Tip("Luminance clamp on INDIRECT bounces (primary stays unbiased). High = true ground-truth.");
                     UI::Property("Accumulate", pt.accumulate);
                     Tip("Progressive accumulation (resets on camera/scene change). Off = single-frame noisy preview.");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "luth/renderer/PhotometricUnits.h"
+
 #include "luth/core/types/LuthMath.h"
 #include "luth/renderer/lighting/LightTypes.h"  // ShadowingMode enum
 
@@ -7,7 +9,7 @@ namespace Luth::Component
 {
     struct DirectionalLight {
         Vec3 Color = Vec3(1.0f);
-        float Intensity = 1.0f;
+        float Intensity = Units::kLegacyUnitScale;   // illuminance at normal incidence, lux
         bool CastShadows = true;
         float ShadowOrthoSize = 200.0f;
         float ShadowDistance = 200.0f;
@@ -31,7 +33,7 @@ namespace Luth::Component
 
     struct PointLight {
         Vec3 Color = Vec3(1.0f);
-        float Intensity = 1.0f;
+        float Intensity = Units::kLegacyUnitScale;   // luminous intensity, candela
         float Range = 350.0f;
     };
 
@@ -39,7 +41,7 @@ namespace Luth::Component
     // half-angles from that axis; inner is the full-bright cap, outer the cutoff. Unshadowed MVP.
     struct SpotLight {
         Vec3 Color = Vec3(1.0f);
-        float Intensity = 1.0f;
+        float Intensity = Units::kLegacyUnitScale;   // luminous intensity, candela
         float Range = 350.0f;
         float InnerConeAngleDeg = 25.0f;
         float OuterConeAngleDeg = 45.0f;

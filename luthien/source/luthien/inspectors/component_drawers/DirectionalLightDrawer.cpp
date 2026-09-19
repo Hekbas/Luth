@@ -105,7 +105,7 @@ namespace Luth::ComponentDrawers
                                 UI::ConsumeItemPreEdit<Vec3>(state.itemId), dirLight.Color));
                     }
                     {
-                        auto state = UI::Property("Intensity", dirLight.Intensity, 0.1f, 0.0f, 1000.0f);
+                        auto state = UI::Property("Illuminance (lux)", dirLight.Intensity, 50.0f, 0.0f, 2.0e5f);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<DirectionalLight, float>>(
                                 "Change Light Intensity", scene, ent, &DirectionalLight::Intensity,

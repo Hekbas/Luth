@@ -42,13 +42,16 @@ namespace Luth
         // Closed-form gate (--expect <luminance>): scored against what physics dictates, not another
         // render. --roi cx,cy,r restricts every metric to a disc (UV centre, radius in image heights).
         f32 expectLum = -1.0f;
+        // --hdr-exposed: --hdr / metrics read the pre-exposed buffer as the display transform receives it,
+        // instead of absolute nits.
+        bool hdrExposed = false;
         // Display-chain scoring of the 8-bit output (--ldr-metrics): neutrality, monotonicity and code
         // values of a synthetic ramp injected with --set harness.inject=N. see common/harness_inject.slang
         std::filesystem::path ldrMetricsPath;
 
         // Frame sequence (--sequence out.json): after warmup, seqFrames consecutive linear-HDR frames are
         // scored for temporal noise on a static view and for response to scripted events
-        // (--seq-event <frame>:<lights-off|lights-on|sun-off|sun-on>). An event applies between frames,
+        // (--seq-event <frame>:<lights-off|lights-on|sun-off|sun-on|ev-up|ev-down>). An event applies between frames,
         // so the measured response includes the engine's own Game/Render pipelining latency.
         std::filesystem::path sequencePath;
         u32 seqFrames = 60;

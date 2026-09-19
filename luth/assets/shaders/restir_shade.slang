@@ -7,6 +7,7 @@
 // Both outputs' ALPHA carries reservoir confidence saturate(M / confidenceNorm) for the SVGF reproject.
 // Keep this contract in lockstep with pbr_shade.slang's read. see arch/rendering-pipeline.md
 import globals;
+import clamp_stats;
 import restir_common;
 import restir_di_target;
 import brdf;                 // D_GGX / G_Smith (specular shade)
@@ -100,8 +101,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
         // The spec lobe's 1/(4*NoV) reaches ~2500x at grazing; cap its luminance before the denoiser
         // smears the spike. Diffuse E is left to the boiling filter + final visibility.
-        float slum = Luminance(S);
-        if (slum > pc.diSpecClamp) S *= pc.diSpecClamp / slum;
+        S = ClampAndReport(CLAMP_DI_SPEC, S, Luminance(S), pc.diSpecClamp);
 
         // Demodulate the roughness/view response AFTER the clamp (clamp semantics unchanged); the
         // denoiser filters the flat(ter) signal, pbr_shade.slang multiplies DiSpecRho back. With the

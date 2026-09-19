@@ -822,8 +822,6 @@ namespace Luth
             cf.capturedPrefiltered    = m_Lighting.GetPrefilteredMap();
             cf.capturedBRDF           = m_Lighting.GetBRDFLut();
             cf.capturedGTAOFinal      = m_CurrentViewResources ? m_CurrentViewResources->gtaoFinal : nullptr;
-            cf.capturedIblIntensity   = view.camera.iblIntensity;
-            cf.capturedSkyboxIntensity = view.camera.skyboxIntensity;
             // Resolve descendants once at capture; replay reads this without touching m_CurrentView (stack-allocated, dangles in Frozen).
             {
                 std::unordered_set<entt::entity> resolved;

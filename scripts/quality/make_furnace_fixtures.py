@@ -24,6 +24,7 @@ Run:  python scripts/quality/make_furnace_fixtures.py
 Then: scripts/quality/furnace.ps1   to score them all.
 """
 import json
+import math
 import os
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,6 +52,13 @@ SCENES = {
 }
 
 
+# Photometric fixtures at unit exposure: EV100 = -log2(1.2) makes exposure exactly 1, so the sky and emitters are
+# authored in nits and every expected value reads the same in absolute and exposed terms. PhotometricUnits.h
+FIXTURE_ENV = {"sky": {"hdri": "00000000-0000-0000-0000-000000000000", "intensity": 1.0, "rotation": 0.0,
+                       "sunThreshold": 0.0},
+               "exposure": {"ev100": -math.log2(1.2)}}
+
+
 def write(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', newline='\n') as f:
@@ -64,7 +72,7 @@ def material(name, uuid, albedo, metal, rough):
         "color": [albedo, albedo, albedo, 1.0], "cull_mode": 0,
         "emissive": [0.0, 0.0, 0.0, 1.0],
         "metalness": metal, "render_mode": 0, "roughness": rough,
-        "shader": SHADER, "textures": [], "uniforms": None,
+        "version": 2, "shader": SHADER, "textures": [], "uniforms": None,
     })
     write(os.path.join(ASSETS, 'materials', name + '.mat.meta'), {
         "dependencies": [], "type_settings": {"blend_mode": "Opaque", "shader": "Lit"},
@@ -100,7 +108,7 @@ def scene(name, mat_uuid, roofed, tag):
                               "materialUUID": MATERIALS['qa_furnace_white'][0],
                               "meshIndex": 0, "modelUUID": CUBE}})
 
-    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 1, "entities": ents})
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": FIXTURE_ENV, "entities": ents})
     write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
         "dependencies": [], "type_settings": {},
         "uuid": f"fa000000-0000-4000-9000-0000000000f{tag}", "version": 1,

@@ -1,6 +1,7 @@
 #include "luthpch.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
+#include "luth/renderer/PhotometricUnits.h"
 
 namespace Luth
 {
@@ -73,9 +74,28 @@ namespace Luth
         m_GPUData.flags |= (m_GraphVariant & 0xFFu) << 8;
     }
 
+    // v2: colour factors are linear and the emissive strength is luminance in nits (factor x strength); graph
+    // emission is a colour multiplied by that strength. see PhotometricUnits.h
+    static constexpr int kMaterialVersion = 2;
+
+    // Does the graph write the emissive channel (Output or MakeLayer slot 5)? Before v2 that channel ignored
+    // the strength, so the migration must set the strength rather than scale it.
+    static bool GraphDrivesEmissive(const MaterialGraph& g)
+    {
+        for (const MatLink& l : g.links)
+        {
+            if (l.toSlot != 5) continue;
+            for (const MatNode& n : g.nodes)
+                if (n.id == l.toNode && (n.type == MatNodeType::Output || n.type == MatNodeType::MakeLayer))
+                    return true;
+        }
+        return false;
+    }
+
     void Material::Serialize(nlohmann::json& json) const
     {
         LH_PROFILE_FUNCTION();
+        json["version"] = kMaterialVersion;
         json["shader"] = m_ShaderUUID.ToString();
         if (m_GraphShaderUUID.IsValid())
             json["graph_shader"] = m_GraphShaderUUID.ToString();   // only present when the material carries a graph
@@ -372,6 +392,14 @@ namespace Luth
                 if (m.type == MapType::Emissive && m.Uuid.IsValid()) { hasEmissiveTex = true; break; }
             m_GPUData.emissive = hasEmissiveTex ? Vec4(1.0f, 1.0f, 1.0f, 1.0f)
                                                 : Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+
+        // v1 strengths were unitless: mechanical conversion at the reference exposure (PhotometricUnits.h).
+        // Serialize always writes the current version, so undo snapshots and re-saves never convert twice.
+        if (json.value("version", 1) < kMaterialVersion)
+        {
+            if (HasGraph() && GraphDrivesEmissive(m_Graph)) m_GPUData.emissive.a  = Units::kLegacyUnitScale;
+            else                                            m_GPUData.emissive.a *= Units::kLegacyUnitScale;
         }
     }
 

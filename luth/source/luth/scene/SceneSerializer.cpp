@@ -381,6 +381,30 @@ namespace Luth
 
     // ---- Save ----
 
+    // v2: photometric units (lights in lux / cd) + the "environment" block (sky, exposure).
+    static constexpr int kSceneVersion = 2;
+    static f32 s_LegacySkyIntensity = 1.0f;
+
+    void SceneSerializer::SetLegacySkyIntensity(f32 iblIntensity) { s_LegacySkyIntensity = iblIntensity; }
+
+    // Mechanical conversion of a v1 scene: every unitless emitter value v becomes v x kLegacyUnitScale and the
+    // scene exposes at kLegacyReferenceEV100, so it renders exactly as before. Root loads only: entity
+    // snapshots (undo, duplicate) carry no version and are always current. see PhotometricUnits.h
+    static void MigrateLegacyUnits(Scene& scene)
+    {
+        const f32 k = Units::kLegacyUnitScale;
+        u32 lights = 0;
+        for (auto e : scene.Registry().view<DirectionalLight>()) { scene.Registry().get<DirectionalLight>(e).Intensity *= k; ++lights; }
+        for (auto e : scene.Registry().view<PointLight>())       { scene.Registry().get<PointLight>(e).Intensity *= k; ++lights; }
+        for (auto e : scene.Registry().view<SpotLight>())        { scene.Registry().get<SpotLight>(e).Intensity *= k; ++lights; }
+
+        SceneEnvironment& env = scene.GetEnvironment();
+        env.sky.intensity     = k * s_LegacySkyIntensity;
+        env.exposure.ev100    = Units::kLegacyReferenceEV100;
+        LH_LOG(Scene, info, "SceneSerializer: converted v1 scene to photometric units ({} lights x {}, EV100 {})",
+               lights, k, env.exposure.ev100);
+    }
+
     std::string SceneSerializer::SaveToString(const Scene& scene)
     {
         // Collect entities in depth-first order (parents before children)
@@ -390,7 +414,14 @@ namespace Luth
         }
 
         json root;
-        root["version"] = 1;
+        root["version"] = kSceneVersion;
+
+        const SceneEnvironment& env = scene.GetEnvironment();
+        json ej;
+        ej["sky"] = { { "hdri", env.sky.hdri.ToString() }, { "intensity", env.sky.intensity },
+                      { "rotation", env.sky.rotationDeg }, { "sunThreshold", env.sky.sunThreshold } };
+        ej["exposure"] = { { "ev100", env.exposure.ev100 } };
+        root["environment"] = ej;
 
         json entities = json::array();
         for (Entity entity : ordered) {
@@ -843,6 +874,21 @@ namespace Luth
                     targetUUID, child.GetName());
             }
         }
+
+        SceneEnvironment& env = scene.GetEnvironment();
+        env = {};
+        if (root.contains("environment") && root["environment"].is_object())
+        {
+            const json& ej = root["environment"];
+            const json sky = ej.value("sky", json::object());
+            env.sky.hdri         = UUID::FromString(sky.value("hdri", std::string{}));
+            env.sky.intensity    = sky.value("intensity", env.sky.intensity);
+            env.sky.rotationDeg  = sky.value("rotation", env.sky.rotationDeg);
+            env.sky.sunThreshold = sky.value("sunThreshold", env.sky.sunThreshold);
+            env.exposure.ev100   = ej.value("exposure", json::object()).value("ev100", env.exposure.ev100);
+        }
+        if (root.value("version", 1) < 2)
+            MigrateLegacyUnits(scene);
 
         LH_LOG(Scene, info, "Scene loaded ({} entities)", uuidToEntity.size());
         return true;

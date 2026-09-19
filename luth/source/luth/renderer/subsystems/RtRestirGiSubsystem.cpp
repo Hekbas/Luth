@@ -529,7 +529,7 @@ namespace Luth
 
         GiPC pc{};
         pc.invViewProj     = invVP;
-        pc.frameSeed       = frameAbs;
+        pc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         pc.secondaryAlbedo = settings.secondaryAlbedo;
         pc.maxIndirect     = settings.maxIndirect;
         pc.confidenceNorm  = settings.confidenceNorm;
@@ -544,7 +544,7 @@ namespace Luth
         GiTemporalPC tpc{};
         tpc.invViewProj     = invVP;
         tpc.mCapMaxAge      = (settings.temporalMCap & 0xFFFFu) | ((settings.maxReservoirAge & 0xFFFFu) << 16);
-        tpc.frameSeed       = frameAbs;
+        tpc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         tpc.depthThreshold  = settings.temporalDepthThreshold;
         tpc.normalThreshold = settings.temporalNormalThreshold;
         tpc.gbufferScale    = giScale;
@@ -554,7 +554,7 @@ namespace Luth
         GiSpatialPC spc{};
         spc.invViewProj      = invVP;
         spc.neighboursRadius = (settings.spatialNeighbours & 0xFFFFu) | ((settings.spatialRadius & 0xFFFFu) << 16);
-        spc.frameSeed        = frameAbs;
+        spc.frameSeed        = Renderer::GetFrameData()->GetSeedFrameIndex();
         spc.depthThreshold   = settings.spatialDepthThreshold;
         spc.normalThreshold  = settings.spatialNormalThreshold;
         spc.boilingStrength  = settings.boilingStrength;

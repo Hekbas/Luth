@@ -31,7 +31,7 @@ namespace Luth
             i32  dispatchH;
             u64  geomTableBDA;      // secondary-hit material fetch (paired with the bound TLAS)
             f32  minLobeAlpha;      // rough^2 floor: bounds near-mirror 1-spp variance
-            f32  neeClamp;          // luminance cap on the reflection-hit point-light NEE term
+            f32  _pad0;             // was neeClamp: one firefly control per path (fireflyClamp)
         };
         static_assert(sizeof(ReflPC) == 112, "ReflPC must match rt_reflections.comp push_constant");
         constexpr u32 k_ReflPCSize = 128;   // fixed range: tail headroom
@@ -257,12 +257,11 @@ namespace Luth
         const ReflectionsSettings& s = m_Pipeline->GetSystem().GetReflectionsSettings();
         ReflPC pc{};
         pc.invViewProj     = Math::Inverse(m_Pipeline->GetGlobal().GetCachedViewProj());
-        pc.frameSeed       = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
+        pc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         pc.roughnessCutoff = s.roughnessFadeEnd;   // skip above the fade band; pbr.frag blends within it
         pc.maxRayDistance  = s.maxRayDistance;
         pc.fireflyClamp    = s.fireflyClamp;
         pc.minLobeAlpha    = s.minLobeAlpha;
-        pc.neeClamp        = s.neeClamp;
         pc.envReady        = m_Pipeline->GetLighting().IsIBLReady() ? 1u : 0u;
         pc.gbufferScale    = reflScale;
         pc.dispatchW       = reflW;

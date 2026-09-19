@@ -25,7 +25,9 @@ namespace Luth
         // Tone mapping. AgX (Rec.2020-wrapped, neutral-preserving) is the one operator with a path to white;
         // the per-channel ACES fit clips saturated emitters to flat primaries.
         TonemapOperator tonemapOp = TonemapOperator::AgX;
-        float exposure   = 1.0f;
+        // Display grade in stops on top of the scene's EV100. Not part of pre-exposure, so it never moves a
+        // clamp. see PhotometricUnits.h
+        float exposureCompensation = 0.0f;
         float contrast   = 1.0f;
         float saturation = 1.0f;
 
@@ -54,7 +56,7 @@ namespace Luth
     {
         float bloomThreshold;       // 0
         float bloomIntensity;       // 4
-        float exposure;             // 8
+        float exposure;             // 8   exposure / preExposure: what the composite still applies
         float contrast;             // 12
 
         float saturation;           // 16

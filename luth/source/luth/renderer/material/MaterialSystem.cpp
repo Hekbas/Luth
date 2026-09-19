@@ -134,7 +134,7 @@ namespace Luth
         // Lock spans slot iteration (~25us at MAX_MATERIALS=16384). Borderline for V1 strictly, but contention is
         // zero today: Register/Unregister also assert game stage and serialize through RenderSnapshot::Capture.
         // Future parallel-register would justify shrinking to slot-alloc-only via an atomic free list.
-        const f32 emissiveScale = HarnessRenderSettings::Get().emissive;
+        const f32 emissiveScale = HarnessRenderSettings::Get().emissive * HarnessRenderSettings::Get().scale;
         {
             SpinLockGuard lock(m_Lock);
             for (u32 i = 0; i < MAX_MATERIALS; ++i)

@@ -1,5 +1,6 @@
 #include "luthpch.h"
 #include "luth/renderer/subsystems/LightingSubsystem.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/scene/systems/RenderingSystem.h"
@@ -512,18 +513,29 @@ namespace Luth
 
         // Header at 0; points[]@48; spots[] after points; tris[] after spots; alias[] after tris. The
         // emissive sections are appended so g_Lights readers that stop at spots[] see an unchanged prefix.
+        // Pre-exposure happens here, per view, on the copy: the gathered lights are shared by every view and
+        // cached by the emissive gatherer, and every GPU reader (raster, ReSTIR, RT, PT, fog) reads this
+        // buffer. Power and radiance scale together so the alias pdf (power / total) is unchanged.
+        const ViewResources* vr = m_Pipeline->GetCurrentViewResources();
+        const f32 pre = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
+        const f32 scale = pre;
+
         auto* header = static_cast<LightSSBOHeader*>(region.mappedPtr);
         header->dirLight        = lights.dirLight;
+        header->dirLight.intensity *= scale;
         header->pointLightCount = static_cast<u32>(lights.points.size());
         header->spotLightCount  = static_cast<u32>(lights.spots.size());
         // Publish triangles only with their alias table present; a count without the table would let DI
         // draw an out-of-range light.
         header->triLightCount   = lights.alias.empty() ? 0u : static_cast<u32>(lights.tris.size());
-        header->totalLightPower = lights.alias.empty() ? 0.0f : lights.totalPower;
+        header->totalLightPower = lights.alias.empty() ? 0.0f : lights.totalPower * scale;
         auto* base = static_cast<u8*>(region.mappedPtr) + sizeof(LightSSBOHeader);
-        if (!lights.points.empty()) std::memcpy(base, lights.points.data(), pointBytes);
-        if (!lights.spots.empty())  std::memcpy(base + pointBytes, lights.spots.data(), spotBytes);
-        if (!lights.tris.empty())   std::memcpy(base + pointBytes + spotBytes, lights.tris.data(), triBytes);
+        auto* points = reinterpret_cast<PointLightData*>(base);
+        for (size_t i = 0; i < lights.points.size(); ++i) { points[i] = lights.points[i]; points[i].intensity *= scale; }
+        auto* spots = reinterpret_cast<SpotLightData*>(base + pointBytes);
+        for (size_t i = 0; i < lights.spots.size(); ++i)  { spots[i] = lights.spots[i]; spots[i].intensity *= scale; }
+        auto* tris = reinterpret_cast<TriangleLightData*>(base + pointBytes + spotBytes);
+        for (size_t i = 0; i < lights.tris.size(); ++i)   { tris[i] = lights.tris[i]; tris[i].avgLe *= scale; }
         if (!lights.alias.empty())  std::memcpy(base + pointBytes + spotBytes + triBytes, lights.alias.data(), aliasBytes);
         heap.FlushRegion(region);
         m_LastLightSSBORegion = region;

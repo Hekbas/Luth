@@ -1,4 +1,16 @@
 {
+    "version": 2,
+    "environment": {
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 19660.8,
+            "rotation": 0.0,
+            "sunThreshold": 64.0
+        },
+        "exposure": {
+            "ev100": 14.0
+        }
+    },
     "entities": [
         {
             "active": true,
@@ -11,7 +23,7 @@
                     1.0
                 ],
                 "debugVisualizeCascades": false,
-                "intensity": 1.0,
+                "intensity": 19660.8,
                 "shadowBias": [
                     0.004999999888241291,
                     0.00800000037997961,
@@ -547,6 +559,5 @@
             },
             "uuid": "da299d9a-7a01-4dc1-af04-8b3661fde651"
         }
-    ],
-    "version": 1
+    ]
 }

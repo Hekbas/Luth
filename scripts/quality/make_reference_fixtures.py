@@ -44,6 +44,13 @@ ROUGHNESS = [0.1, 0.3, 0.5, 0.7, 1.0]
 BOX_ALBEDO = [0.3, 0.5, 0.8]
 
 
+# Photometric fixtures at unit exposure: EV100 = -log2(1.2) makes exposure exactly 1, so the sky and emitters are
+# authored in nits and every expected value reads the same in absolute and exposed terms. PhotometricUnits.h
+FIXTURE_ENV = {"sky": {"hdri": "00000000-0000-0000-0000-000000000000", "intensity": 1.0, "rotation": 0.0,
+                       "sunThreshold": 0.0},
+               "exposure": {"ev100": -math.log2(1.2)}}
+
+
 def write(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', newline='\n') as f:
@@ -62,7 +69,7 @@ def material(name, n, albedo, metal, rough, emissive=0.0, textures=(), specular=
         "color": [albedo, albedo, albedo, 1.0], "cull_mode": 0,
         "emissive": [emissive, emissive, emissive, 1.0],
         "metalness": metal, "render_mode": 0, "roughness": rough,
-        "shader": SHADER, "textures": list(textures), "uniforms": None,
+        "version": 2, "shader": SHADER, "textures": list(textures), "uniforms": None,
     }
     if specular is not None:
         mat["specular"] = specular
@@ -88,7 +95,7 @@ def camera(n, pos, rot, fov):
 
 
 def scene(name, n, ents):
-    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 1, "entities": ents})
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": FIXTURE_ENV, "entities": ents})
     write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
         "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n), "version": 1})
 
@@ -217,3 +224,41 @@ ents = [camera(n_ent, [0.0, 0.0, PATCH_DIST], [0.0, 0.0, 0.0], PATCH_FOV),
 n_ent += 2
 scene('qa_patches_emissive_data', n_scene, ents); n_scene += 1
 print('scene    qa_patches_emissive_data expected', [round(c / 255.0, 4) for c in PATCH_CODES])
+
+# Every emitter class in one view, for the scale-invariance gate (reference.ps1 signal suite): sun, sky, point,
+# spot, an untextured and a textured emissive panel, a glossy metal for reflections and a glass sphere for the
+# transparent path. Scaling every emitter by s and the EV by log2(s) must leave the exposed image unchanged.
+def light(n, tag, pos, rot, comp, data):
+    return {"active": True, "parent": "", "tag": tag, "uuid": uid(9, n),
+            "transform": {"position": pos, "rotation": rot, "scale": [1.0, 1.0, 1.0]}, comp: data}
+
+
+floor_mat = material('qa_emitters_floor', n_mat, 0.5, 0.0, 0.6); n_mat += 1
+metal_mat = material('qa_emitters_metal', n_mat, 0.9, 1.0, 0.15); n_mat += 1
+panel_mat = material('qa_emitters_panel', n_mat, 0.0, 0.0, 1.0, emissive=4.0); n_mat += 1
+patch_slot = {"type": 7, "useTexture": True, "uuid": uid(7, 1), "uv": 0}
+tpanel_mat = material('qa_emitters_tpanel', n_mat, 0.0, 0.0, 1.0, emissive=3.0, textures=[patch_slot]); n_mat += 1
+glass = json.load(open(os.path.join(ASSETS, 'materials', 'qa_emitters_metal.mat')))
+glass.update({"color": [0.9, 0.95, 1.0, 0.3], "metalness": 0.0, "roughness": 0.05, "render_mode": 2})
+write(os.path.join(ASSETS, 'materials', 'qa_emitters_glass.mat'), glass)
+write(os.path.join(ASSETS, 'materials', 'qa_emitters_glass.mat.meta'), {
+    "dependencies": [], "type_settings": {"blend_mode": "Transparent", "shader": "Lit"},
+    "uuid": uid(8, n_mat), "version": 1})
+glass_mat = uid(8, n_mat); n_mat += 1
+
+ents = [camera(n_ent, [0.0, 2.2, 6.5], [-14.0, 0.0, 0.0], 55.0),
+        mesh(n_ent + 1, 'Floor', PLANE, floor_mat, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0]),
+        mesh(n_ent + 2, 'Wall', PLANE, floor_mat, [0.0, 2.0, -3.0], [0.0, 0.0, 0.0], [6.0, 2.0, 1.0]),
+        mesh(n_ent + 3, 'Metal', SPHERE, metal_mat, [-1.6, 0.8, 0.0], [0.0, 0.0, 0.0], [0.8, 0.8, 0.8]),
+        mesh(n_ent + 4, 'Glass', SPHERE, glass_mat, [1.6, 0.8, 0.5], [0.0, 0.0, 0.0], [0.8, 0.8, 0.8]),
+        mesh(n_ent + 5, 'Panel', PLANE, panel_mat, [-1.0, 2.6, -2.95], [0.0, 0.0, 0.0], [0.8, 0.4, 1.0]),
+        mesh(n_ent + 6, 'TexPanel', PLANE, tpanel_mat, [1.2, 2.6, -2.95], [0.0, 0.0, 0.0], [1.0, 0.2, 1.0]),
+        light(n_ent + 7, 'Sun', [0.0, 5.0, 0.0], [-50.0, 30.0, 0.0], 'directionalLight',
+              {"color": [1.0, 0.95, 0.85], "intensity": 3.0, "castShadows": True, "shadowing": 1}),
+        light(n_ent + 8, 'Point', [0.0, 1.2, 1.5], [0.0, 0.0, 0.0], 'pointLight',
+              {"color": [1.0, 0.6, 0.3], "intensity": 6.0, "range": 20.0}),
+        light(n_ent + 9, 'Spot', [2.5, 3.0, 1.0], [-60.0, 40.0, 0.0], 'spotLight',
+              {"color": [0.4, 0.6, 1.0], "intensity": 12.0, "range": 20.0, "innerCone": 20.0, "outerCone": 35.0})]
+n_ent += 10
+scene('qa_emitters', n_scene, ents); n_scene += 1
+print('scene    qa_emitters')

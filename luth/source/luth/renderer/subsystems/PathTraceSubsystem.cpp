@@ -7,6 +7,9 @@
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
 #include "luth/scene/systems/LightingSystem.h"
+#include "luth/core/RenderSnapshot.h"
+#include "luth/core/FrameData.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/material/MaterialSystem.h"
@@ -195,11 +198,14 @@ namespace Luth
             }
         }
 
-        // Environment exposure: env-on-miss scales by skyboxIntensity, so an edit changes the image.
-        if (const RenderView* view = m_Pipeline->GetCurrentView())
+        // Sky radiance and pre-exposure: the accumulator holds pre-exposed radiance, so an EV change restarts
+        // it (a rescale would also do; a reference restarting is simpler and exact).
         {
-            h = mixF(h, view->camera.skyboxIntensity);
-            h = mixF(h, view->camera.iblIntensity);
+            const RenderSnapshot& snap = Renderer::GetFrameData()->RenderFrame().Snapshot;
+            h = mixF(h, snap.environment.sky.intensity);
+            if (const ViewResources* vr = m_Pipeline->GetCurrentViewResources()) h = mixF(h, vr->exposure.preExposure);
+            const HarnessRenderSettings& iso = HarnessRenderSettings::Get();
+            h = mixF(h, iso.sky); h = mixF(h, iso.scale);
         }
 
         // Settings: changing the integrator (bounces / samples / RR / clamp) restarts the reference.
@@ -233,7 +239,7 @@ namespace Luth
 
         PtPC pc{};
         pc.invViewProj     = Math::Inverse(m_Pipeline->GetGlobal().GetCachedViewProj());
-        pc.frameSeed       = frameAbs;
+        pc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         pc.sampleCount     = vr->ptSampleCount;
         pc.samplesPerFrame = std::max(s.samplesPerFrame, 1u);
         pc.maxBounces      = std::max(s.maxBounces, 1u);   // >=1: at least the primary hit

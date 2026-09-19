@@ -395,7 +395,7 @@ namespace Luth
                     }
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(-1);
-                    if (ImGui::DragFloat("##EmissiveStrength", &emStr, 0.05f, 0.0f, 100.0f, "%.2f")) {
+                    if (ImGui::DragFloat("##EmissiveStrength", &emStr, 50.0f, 0.0f, 1.0e7f, "%.0f nits")) {
                         material.SetEmissiveStrength(emStr); changed = true;
                     }
                     if (changed) material.MarkDirty();

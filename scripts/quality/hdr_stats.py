@@ -2,6 +2,8 @@
 
   python hdr_stats.py <file.hdr> <roi> [<roi> ...]      roi = cx,cy,r (uv centre, radius in image heights,
                                                         the same convention as LuthShot --roi)
+  python hdr_stats.py --compare <test> <ref>           relMSE / max rel err / mean-lum ratio, same
+                                                        definitions as LuthShot's ImageMetrics (k_RelEps)
 
 Prints one JSON object: {"width", "height", "rois": [{"roi", "meanLum", "meanRgb", "pixels"}]}. Luminance is
 Rec.709. Used by reference.ps1 where one capture is scored over several regions (grey-patch stripes).
@@ -10,6 +12,8 @@ import json
 import sys
 
 import numpy as np
+
+EPS = 1.0e-2   # ImageMetrics k_RelEps (Rousselle denominator floor)
 
 
 def read_pfm(path):
@@ -72,7 +76,19 @@ def roi_stats(img, roi):
             "pixels": int(mask.sum())}
 
 
+def compare(test, ref, eps):
+    d = test - ref
+    rel_mse = float(np.mean(d * d / (ref * ref + eps)))
+    w = np.array([0.2126, 0.7152, 0.0722])
+    lt, lr = test @ w, ref @ w
+    return {"relMSE": rel_mse, "maxRelErr": float(np.max(np.abs(lt - lr) / (lr + eps))),
+            "lumRatio": float(lt.mean() / max(lr.mean(), 1e-30)), "refMeanLum": float(lr.mean())}
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == '--compare':
+        print(json.dumps(compare(read_hdr(sys.argv[2]), read_hdr(sys.argv[3]), EPS)))
+        sys.exit(0)
     img = read_hdr(sys.argv[1])
     print(json.dumps({"width": img.shape[1], "height": img.shape[0],
                       "rois": [roi_stats(img, r) for r in sys.argv[2:]]}))

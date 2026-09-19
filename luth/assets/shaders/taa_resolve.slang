@@ -12,6 +12,7 @@ struct PC
 {
     float4x4 skyReproj;      // un-jittered prevVP * inv(currVP); reprojects depth == 1 (no raster motion)
     float    temporalAlpha;
+    float    historyScale;   // preExposure / last frame's: the history is stored pre-exposed
 };
 [[vk::push_constant]] PC taa;
 
@@ -77,7 +78,7 @@ float4 main(FIn i) : SV_Target
 
     // 6. History: Catmull-Rom resample (bilinear-only resampling low-passes the EMA every frame), NaN/inf
     //    sanitize (a poisoned texel otherwise sticks in the feedback loop and spreads via the taps), clip.
-    float3 historyYCC = RGB_YCoCg(SampleHistoryCatmullRom(historyPrev, prevUv, invSize));
+    float3 historyYCC = RGB_YCoCg(SampleHistoryCatmullRom(historyPrev, prevUv, invSize) * taa.historyScale);
     if (any(isnan(historyYCC)) || any(isinf(historyYCC))) historyYCC = currentBH;
     float4 aabbCenter = float4(0.5 * (aabbMin + aabbMax), 1.0);
     float4 clipped    = clip_aabb(aabbMin, aabbMax, float4(historyYCC, 1.0), aabbCenter);

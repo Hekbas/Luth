@@ -19,6 +19,10 @@ namespace Luth
         f32 local    = 1.0f;   // point + spot intensity
         f32 emissive = 1.0f;   // material emission strength, surface and emissive-triangle lights alike
         f32 sky      = 1.0f;   // environment: the visible sky and every sky lookup that lights the scene
+        // Every emitter at once (lights, emission, sky), applied to the source values before pre-exposure.
+        // With evOffset = log2(scale) the exposed image must not change: the scale-invariance gate.
+        f32 scale    = 1.0f;
+        f32 evOffset = 0.0f;   // added to the scene's EV100
 
         // Synthetic HDR image fed to bloom + composite in place of scene colour, so the display chain is
         // scored on a known input. 0 off, 1 uniform field, 2 neutral grey ramp, 3 saturated ramp.

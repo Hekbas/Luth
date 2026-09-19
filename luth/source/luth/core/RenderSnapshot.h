@@ -12,6 +12,7 @@
 #include "luth/core/types/LuthTypes.h"
 #include "luth/core/UUID.h"
 #include "luth/renderer/lighting/LightTypes.h"  // ShadowingMode
+#include "luth/scene/SceneEnvironment.h"
 
 #include <span>
 
@@ -131,6 +132,7 @@ namespace Luth
         std::span<const SpotLightSnapshot>  spotLights;
         std::span<const FogVolumeSnapshot>  fogVolumes;
         DirectionalLightSnapshot            directionalLight;
+        SceneEnvironment                    environment;
         std::span<const char* const>        tagsByEntity;   // debug-only; empty when frame-debugger not capturing
 
         void Clear()
@@ -140,6 +142,7 @@ namespace Luth
             spotLights = {};
             fogVolumes = {};
             directionalLight = {};
+            environment = {};
             tagsByEntity = {};
         }
     };

@@ -19,6 +19,7 @@
  "metalness": 0.0,
  "render_mode": 0,
  "roughness": 1.0,
+ "version": 2,
  "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
  "textures": [
   {

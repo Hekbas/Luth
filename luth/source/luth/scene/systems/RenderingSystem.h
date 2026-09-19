@@ -108,6 +108,9 @@ namespace Luth
         // surface and evaluates the winner's light there (else BASIC degenerates to biased 1/M).
         Mat4 prevInvViewProjection;
         Vec4 prevCameraPos;
+        // x = preExposure (already folded into every emitter), y = history rescale (pre / prev pre; 1 when
+        // unchanged), z = displayed exposure, w = EV100. APPENDED. see PhotometricUnits.h
+        Vec4 exposureParams;
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the

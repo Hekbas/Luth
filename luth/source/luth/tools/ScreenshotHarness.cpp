@@ -231,6 +231,8 @@ namespace Luth
         }
 
         // Warmup lets TAA, ReSTIR and the volumetric resolve accumulate; a frame-0 capture is pure noise.
+        // Restart the random sequences with it, so A/B captures draw identical samples.
+        if (m_Rendered == 0) Renderer::GetFrameData()->ResetSeedSequence();
         if (++m_Rendered <= m_Spec.warmupFrames) return false;
 
         // --spp reads the path tracer's own accumulator instead of counting frames, so a run cannot be
@@ -536,6 +538,22 @@ namespace Luth
             for (size_t i = 0; i < comps; ++i) m_HdrLinear[i] = HalfToFloat(src[i]);
         }
         m_HdrW = w; m_HdrH = h;
+
+        // Both buffers hold pre-exposed radiance. Captures are absolute (nits) unless --hdr-exposed asks for
+        // what the display transform receives (the scale-invariance gate compares those).
+        const ViewResources* vr = rs->GetPipeline().GetCurrentViewResources();
+        const f32 pre = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
+        m_HdrPreExposure = pre;
+
+        // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
+        const auto& cs = rs->GetPipeline().GetLastClampReadout();
+        auto frac = [&](u32 p) { return cs.seen[p] > 0.0 ? 100.0 * cs.removed[p] / cs.seen[p] : 0.0; };
+        LH_CORE_INFO("ScreenshotHarness: clamped energy DI-spec {:.4f}% GI {:.4f}% reflections {:.4f}% PT {:.4f}% "
+                     "(EV100 {:.2f}, pre-exposure {:.4g})", frac(0), frac(1), frac(2), frac(3),
+                     vr ? vr->exposure.ev100 : 0.0f, pre);
+        if (!m_Spec.hdrExposed)
+            for (size_t i = 0; i < m_HdrLinear.size(); ++i)
+                if ((i & 3u) != 3u) m_HdrLinear[i] /= pre;
         return true;
     }
 
@@ -546,15 +564,12 @@ namespace Luth
         if (kind == "lights-off" || kind == "lights-on")
         {
             const bool on = (kind == "lights-on");
-            hs.sun = hs.local = hs.emissive = on ? 1.0f : 0.0f;
-            if (rs)
-            {
-                auto& v = rs->GetViewRenderSettings();
-                if (!on) { m_SavedIbl = v.iblIntensity; m_SavedSkybox = v.skyboxIntensity; }
-                v.iblIntensity    = on ? m_SavedIbl : 0.0f;
-                v.skyboxIntensity = on ? m_SavedSkybox : 0.0f;
-            }
+            hs.sun = hs.local = hs.emissive = hs.sky = on ? 1.0f : 0.0f;
         }
+        // Exposure step: the scene is unchanged, only the camera opens 3 stops. Histories must be rescaled,
+        // not re-converged, so the frame after the step already matches a steady run at the new EV.
+        else if (kind == "ev-up")   hs.evOffset += 3.0f;
+        else if (kind == "ev-down") hs.evOffset -= 3.0f;
         else if (kind == "sun-off") hs.sun = 0.0f;
         else if (kind == "sun-on")  hs.sun = 1.0f;
         else LH_CORE_ERROR("ScreenshotHarness: unknown sequence event '{}'", kind);

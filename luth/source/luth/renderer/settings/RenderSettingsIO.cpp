@@ -3,6 +3,7 @@
 
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/settings/HarnessRenderSettings.h"
+#include "luth/scene/SceneSerializer.h"
 
 #include <fstream>
 
@@ -48,7 +49,7 @@ namespace Luth
         template<typename J> void Visit(J& j, PostProcessSettings& s)
         {
             F(bloomThreshold); F(bloomIntensity); F(bloomRadius);
-            FE(tonemapOp); F(exposure); F(contrast); F(saturation);
+            FE(tonemapOp); F(exposureCompensation); F(contrast); F(saturation);
             F(vignetteAmount); F(vignetteHardness); F(grainAmount);
             F(chromaticAberration);
             F(specularAaEnabled); F(specularAaSigma);
@@ -118,7 +119,7 @@ namespace Luth
         template<typename J> void Visit(J& j, ReflectionsSettings& s)
         {
             F(enabled); F(halfResolution); F(roughnessFadeStart); F(roughnessFadeEnd);
-            F(maxRayDistance); F(minLobeAlpha); F(neeClamp); F(fireflyClamp); F(denoise);
+            F(maxRayDistance); F(minLobeAlpha); F(fireflyClamp); F(denoise);
         }
 
         template<typename J> void Visit(J& j, EmissiveLightSettings& s)
@@ -128,12 +129,12 @@ namespace Luth
 
         template<typename J> void Visit(J& j, ViewRenderSettings& s)
         {
-            F(iblIntensity); F(skyboxIntensity); F(enableVolumetricFog);
+            F(enableVolumetricFog);
         }
 
         template<typename J> void Visit(J& j, HarnessRenderSettings& s)
         {
-            F(sun); F(local); F(emissive); F(sky); F(inject);
+            F(sun); F(local); F(emissive); F(sky); F(scale); F(evOffset); F(inject);
         }
 
 #undef F
@@ -195,8 +196,27 @@ namespace Luth
             return j;
         }
 
+        // Pre-photometric render.json keys. The linear exposure multiplier becomes a compensation in stops;
+        // the sky weight moved into each scene, so it is handed to the v1 scene migration.
+        void MigrateLegacy(RenderingSystem& rs, const json& j)
+        {
+            if (j.contains(k_PostProcess) && j[k_PostProcess].contains("exposure")
+                && !j[k_PostProcess].contains("exposureCompensation"))
+                rs.GetPostProcessSettings().exposureCompensation =
+                    std::log2(std::max(j[k_PostProcess].value("exposure", 1.0f), 1e-4f));
+            if (j.contains(k_View) && j[k_View].contains("iblIntensity"))
+            {
+                const f32 ibl = j[k_View].value("iblIntensity", 1.0f);
+                if (j[k_View].value("skyboxIntensity", ibl) != ibl)
+                    LH_LOG(Renderer, warn, "RenderSettingsIO: legacy skybox and IBL intensities differ; the scene sky "
+                                           "takes the IBL value (one sky lights and shows the scene)");
+                SceneSerializer::SetLegacySkyIntensity(ibl);
+            }
+        }
+
         void FromJson(RenderingSystem& rs, const json& j)
         {
+            MigrateLegacy(rs, j);
             LoadSub(j, k_View,         rs.GetViewRenderSettings());
             LoadSub(j, k_PostProcess,  rs.GetPostProcessSettings());
             LoadSub(j, k_Gtao,         rs.GetPostProcessSettings().gtao);

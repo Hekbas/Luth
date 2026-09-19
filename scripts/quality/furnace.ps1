@@ -51,13 +51,13 @@ foreach ($name in $fixtures.Keys) {
     if (-not (Test-Path $ref)) {
         & $exe $Project --scene $scene --hdr $ref --width $Width --height $Height `
             --frames 32 --spp $Spp --set "renderMode=1" --set "pathTrace.fireflyClamp=0" `
-            --set "view.iblIntensity=$Ibl" *> (Join-Path $Out "$name.ref.log")
+            --set "harness.sky=$Ibl" *> (Join-Path $Out "$name.ref.log")
         if ($LASTEXITCODE -ne 0) { Write-Warning "$name reference bake failed"; continue }
     }
 
     & $exe $Project --scene $scene --hdr $test --compare $ref `
         --metrics (Join-Path $Out "$name.json") --width $Width --height $Height `
-        --frames $Frames --set "view.iblIntensity=$Ibl" *> (Join-Path $Out "$name.test.log")
+        --frames $Frames --set "harness.sky=$Ibl" *> (Join-Path $Out "$name.test.log")
     if ($LASTEXITCODE -ne 0) { Write-Warning "$name score failed"; continue }
 
     $m = Get-Content (Join-Path $Out "$name.json") -Raw | ConvertFrom-Json

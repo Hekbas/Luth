@@ -146,6 +146,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         float inv = 1.0 / sumw;
         pColor *= inv; pMom *= inv; pHist *= inv;
+        // History was written under last frame's pre-exposure: radiance scales by s, its square by s^2.
+        const float s = ubo.exposureParams.y;
+        pColor *= s; pMom *= float2(s, s * s);
 
         // Reservoir confidence (producer-written input alpha): low confidence shortens the effective
         // history cap so fresh / post-boil reservoirs re-converge in a few frames instead of dragging a

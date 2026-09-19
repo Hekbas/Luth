@@ -65,6 +65,7 @@ namespace Luth
         std::vector<f32> m_HdrLinear;
         std::vector<u8>  m_Ldr;   // RGBA8 display output, read once for both the PNG and its metrics
         u32 m_LdrW = 0, m_LdrH = 0;
+        f32  m_HdrPreExposure = 1.0f;   // exposure the capture was rendered at
         u32 m_HdrW = 0, m_HdrH = 0;
 
         // Models stream in on worker fibers, so the scene is empty for the first frames and its bounds
@@ -78,7 +79,7 @@ namespace Luth
         std::vector<f64> m_SeqFrameLum;
         u32  m_SeqFrame = 0, m_SeqStaticN = 0;
         bool m_SeqDone  = false;
-        f32  m_SavedIbl = 1.0f, m_SavedSkybox = 1.0f;
+
 
         HarnessSpec m_Spec;
         AABB m_LastBounds;

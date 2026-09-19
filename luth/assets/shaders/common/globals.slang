@@ -40,6 +40,7 @@ public struct GlobalUniforms
     public float4x4 invViewProjection;         // depth -> world. APPENDED; never insert mid-struct (inline-prefix shaders desync)
     public float4x4 prevInvViewProjection;     // prev depth -> world; DI temporal BASIC reprojects the previous surface
     public float4   prevCameraPos;             // xyz = last frame's camera pos; DI temporal domain view vector
+    public float4   exposureParams;            // x = preExposure (in every emitter), y = history rescale, z = exposure, w = EV100
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;

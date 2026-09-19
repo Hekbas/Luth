@@ -377,7 +377,8 @@ namespace Luth
                 if (s = OutSrc(n, 2); !s.empty()) ss << "    " << tgt << ".roughness = clamp(" << s << ".x, 0.04, 1.0);\n";
                 if (s = OutSrc(n, 3); !s.empty()) ss << "    " << tgt << ".normal    = " << s << ".xyz;\n";
                 if (s = OutSrc(n, 4); !s.empty()) ss << "    " << tgt << ".occlusion = " << s << ".x;\n";
-                if (s = OutSrc(n, 5); !s.empty()) ss << "    " << tgt << ".emissive  = " << s << ".rgb;\n";
+                // Graph emission is a colour; the material's emissive strength carries the luminance (nits).
+                if (s = OutSrc(n, 5); !s.empty()) ss << "    " << tgt << ".emissive  = " << s << ".rgb * m.emissive.a;\n";
                 if (s = OutSrc(n, extBase + 0); !s.empty()) ss << "    " << tgt << ".clearcoat          = " << s << ".x;\n";
                 if (s = OutSrc(n, extBase + 1); !s.empty()) ss << "    " << tgt << ".clearcoatRoughness = clamp(" << s << ".x, 0.04, 1.0);\n";
                 if (s = OutSrc(n, extBase + 2); !s.empty()) ss << "    " << tgt << ".anisotropy         = clamp(" << s << ".x, -1.0, 1.0);\n";
@@ -505,7 +506,8 @@ namespace Luth
             ss << "    float3 base = mi.baseColor.rgb;\n";
             ss << "    float diffuse = max(dot(N, L), 0.0);\n";
             ss << "    FOut o;\n";
-            ss << "    o.color = float4(pow(saturate(base * 0.25 + diffuse * base * 0.75 + mi.emissive), 1.0 / 2.2), 1.0);\n";
+            // Emission in nits, shown at the reference exposure EV100 14 (PhotometricUnits.h).
+            ss << "    o.color = float4(pow(saturate(base * 0.25 + diffuse * base * 0.75 + mi.emissive * (1.0 / 19660.8)), 1.0 / 2.2), 1.0);\n";
             ss << "    return o;\n";
             ss << "}\n";
             return ss.str();

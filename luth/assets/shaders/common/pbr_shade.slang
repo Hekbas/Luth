@@ -99,7 +99,7 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     if (!frontFacing) N = -N;
 
     float4 albedo    = mi.baseColor;
-    float3 emission  = mi.emissive;
+    float3 emission  = mi.emissive * ubo.exposureParams.x;   // nits -> pre-exposed; see PhotometricUnits.h
     float  metallic  = mi.metallic;
     float  roughness = mi.roughness;
 
