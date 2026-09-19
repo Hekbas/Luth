@@ -64,6 +64,7 @@ namespace Luth
         // view is the cancel key (one-to-one with VKTexture, never reused across instances).
         void PushPendingBind(u32* outIndex, VkImageView view, VkSampler sampler, u64 fenceValue);
         void DrainPendingBinds();
+        bool HasPendingBinds() { std::lock_guard<std::mutex> lock(m_Lock); return !m_PendingBinds.empty(); }
         void CancelPendingBind(VkImageView view);
 
     private:

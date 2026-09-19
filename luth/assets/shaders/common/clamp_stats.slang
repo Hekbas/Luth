@@ -23,8 +23,9 @@ void ClampStatsAdd64(uint offset, uint v)
 // atomics cost one pair per wave.
 public void ReportClamp(uint path, float seenLum, float removedLum)
 {
-    const float seen    = WaveActiveSum(max(seenLum, 0.0));
-    const float removed = WaveActiveSum(max(removedLum, 0.0));
+    // isnan guard: max() leaves a NaN undefined in SPIR-V, and uint(NaN) is undefined too.
+    const float seen    = WaveActiveSum(isnan(seenLum)    ? 0.0 : max(seenLum, 0.0));
+    const float removed = WaveActiveSum(isnan(removedLum) ? 0.0 : max(removedLum, 0.0));
     if (WaveIsFirstLane())
     {
         ClampStatsAdd64(path * 16u,      uint(min(seen    * 256.0, 4.0e9)));

@@ -27,9 +27,9 @@ namespace Luth
         m_Pipeline->Shutdown();
     }
 
-    void RenderingSystem::ReloadSkybox(const fs::path& hdrPath)
+    void RenderingSystem::ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold)
     {
-        m_Pipeline->ReloadSkybox(hdrPath);
+        m_Pipeline->ReloadSkybox(hdrPath, sunThreshold);
     }
 
     std::shared_ptr<Texture> RenderingSystem::GetNamedTexture(const std::string& name) const

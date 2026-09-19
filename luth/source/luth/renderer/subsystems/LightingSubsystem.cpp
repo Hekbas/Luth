@@ -241,14 +241,15 @@ namespace Luth
         }
     }
 
-    void LightingSubsystem::ReloadSkybox(const fs::path& hdrPath, const std::vector<VkDescriptorSetLayout>& geoLayouts)
+    void LightingSubsystem::ReloadSkybox(const fs::path& hdrPath, const std::vector<VkDescriptorSetLayout>& geoLayouts,
+                                         f32 sunThreshold)
     {
         LH_PROFILE_FUNCTION();
         VkDevice device = VulkanContext::Get().GetDevice();
         vkDeviceWaitIdle(device);
 
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
-        LoadIBL(hdrPath);
+        LoadIBL(hdrPath, sunThreshold);
 
         // Skybox pipeline depends on prefiltered mip count; rebuild.
         m_SkyboxPipeline.reset();
@@ -720,10 +721,12 @@ namespace Luth
     }
 
     // ---- Internal: IBL precompute (irradiance + prefiltered + BRDF LUT + skybox VB/SPVs) ----
-    void LightingSubsystem::LoadIBL(const fs::path& hdrPath)
+    void LightingSubsystem::LoadIBL(const fs::path& hdrPath, f32 sunThreshold)
     {
         LH_PROFILE_FUNCTION();
-        IBLResult ibl = IBL::Precompute(hdrPath);
+        IBLResult ibl = IBL::Precompute(hdrPath, sunThreshold);
+        m_SkySun         = ibl.sun;
+        ++m_SkyGeneration;
         m_IrradianceMap  = ibl.irradianceMap;
         m_PrefilteredMap = ibl.prefilteredMap;
         m_EnvironmentMap = ibl.environmentMap;

@@ -13,6 +13,7 @@
 #include "luth/core/UUID.h"
 #include "luth/renderer/lighting/LightTypes.h"  // ShadowingMode
 #include "luth/scene/SceneEnvironment.h"
+#include "luth/renderer/lighting/SkyExtraction.h"
 
 #include <span>
 
@@ -133,6 +134,7 @@ namespace Luth
         std::span<const FogVolumeSnapshot>  fogVolumes;
         DirectionalLightSnapshot            directionalLight;
         SceneEnvironment                    environment;
+        ExtractedSun                        skySun;   // the baked sky's sun; used when no DirectionalLight exists
         std::span<const char* const>        tagsByEntity;   // debug-only; empty when frame-debugger not capturing
 
         void Clear()
@@ -143,6 +145,7 @@ namespace Luth
             fogVolumes = {};
             directionalLight = {};
             environment = {};
+            skySun = {};
             tagsByEntity = {};
         }
     };

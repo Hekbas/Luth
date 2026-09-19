@@ -1074,7 +1074,7 @@ namespace Luth
     void RenderPipeline::UpdatePostProcessUBO() { m_PostProcess.UpdateUBO(); }
     void RenderPipeline::UpdateGTAOUBO()        { m_GTAO.UpdateUBO(); }
 
-    void RenderPipeline::ReloadSkybox(const fs::path& hdrPath)
+    void RenderPipeline::ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold)
     {
         std::vector<VkDescriptorSetLayout> geoLayouts = {
             m_Global.GetSetLayout(),
@@ -1084,7 +1084,7 @@ namespace Luth
             BoneMatrixBuffer::GetDescriptorSetLayout(),
             m_Geometry.GetSet5Layout()
         };
-        m_Lighting.ReloadSkybox(hdrPath, geoLayouts);
+        m_Lighting.ReloadSkybox(hdrPath, geoLayouts, sunThreshold);
 
         // Rewrite Set 0 IBL bindings on every cached view (new textures behind the old views).
         GlobalViewWriteContext ctx{};

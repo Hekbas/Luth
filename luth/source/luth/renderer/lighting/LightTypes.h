@@ -15,8 +15,7 @@ namespace Luth
     // Sun shadowing path selector. RT is the default; CSM stays as opt-in compare mode.
     // Both paths consume identical inputs (sun direction, world-space
     // position, surface normal) and produce a per-fragment shadow factor in [0,1]; the dispatch
-    // happens at the pbr.frag::ComputeShadow wrapper. Mirrors the TonemapOperator compare-mode
-    // precedent in PostProcessSettings.
+    // happens at the pbr.frag::ComputeShadow wrapper.
     enum class ShadowingMode : i32
     {
         RasterCSM = 0,

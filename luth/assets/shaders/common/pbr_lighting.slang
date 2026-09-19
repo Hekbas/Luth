@@ -213,7 +213,7 @@ public struct IblResult { public float3 ambient; public float3 envBRDF; public f
 // stores E/pi (LearnOpenGL convention), which is why the diffuse consumer multiplies by albedo with no
 // 1/pi of its own. Exposed so a consumer can form the ratio against an OCCLUDED estimate of the same
 // quantity and recover a per-pixel sky visibility. see pbr_shade.slang
-public float3 IblIrradiance(float3 N) { return u_IrradianceMap.Sample(N).rgb; }
+public float3 IblIrradiance(float3 N) { return u_IrradianceMap.Sample(SkyDir(N)).rgb; }
 
 // specOcc scales the environment SPECULAR lobes (base spec, sheen env, coat env). They are otherwise
 // applied with no occlusion at all beyond screen-space GTAO, which cannot know a point sits inside an
@@ -229,7 +229,7 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
     float3 kD  = (1.0 - F) * (1.0 - s.metallic);
     if (s.transmission > 0.0) kD *= (1.0 - s.transmission * (1.0 - s.metallic));  // glass: diffuse IBL -> transmission
 
-    float3 diffuseIBL = u_IrradianceMap.Sample(s.N).rgb * s.albedo;
+    float3 diffuseIBL = u_IrradianceMap.Sample(SkyDir(s.N)).rgb * s.albedo;
 
     const float MAX_REFLECTION_LOD = 4.0;
     // Anisotropic bent reflection (McAuley/Filament): warp N toward the stretched-highlight axis.
@@ -243,7 +243,7 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
     }
     else
         R = reflect(-V, s.N);
-    float3 prefilteredColor = u_PrefilteredMap.SampleLevel(R, s.roughness * MAX_REFLECTION_LOD).rgb;
+    float3 prefilteredColor = u_PrefilteredMap.SampleLevel(SkyDir(R), s.roughness * MAX_REFLECTION_LOD).rgb;
     float2 brdf = u_BrdfLUT.Sample(float2(NoV, s.roughness)).rg;
 
     IblResult r;
@@ -267,7 +267,7 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
     {
         float  sr = clamp(s.sheenRoughness, 0.04, 1.0);
         float  Es = E_Sheen(NoV, sr);
-        float3 sheenEnv = u_PrefilteredMap.SampleLevel(reflect(-V, s.N), sr * MAX_REFLECTION_LOD).rgb
+        float3 sheenEnv = u_PrefilteredMap.SampleLevel(SkyDir(reflect(-V, s.N)), sr * MAX_REFLECTION_LOD).rgb
                         * (s.sheenColor * Es) * specOcc;
         float  sheenScale = 1.0 - sheenW * Es;
         base = base * sheenScale + sheenEnv;
@@ -285,7 +285,7 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
         float3 Rc  = reflect(-V, s.N);
         float2 ccB = u_BrdfLUT.Sample(float2(NoV, ccR)).rg;
         // Scaled by the coat weight like the direct-light coat lobe, so clearcoat 0 -> 0.01 is continuous.
-        float3 ccSpec = u_PrefilteredMap.SampleLevel(Rc, ccR * MAX_REFLECTION_LOD).rgb * (0.04 * ccB.x + ccB.y)
+        float3 ccSpec = u_PrefilteredMap.SampleLevel(SkyDir(Rc), ccR * MAX_REFLECTION_LOD).rgb * (0.04 * ccB.x + ccB.y)
                       * (s.clearcoat * specOcc);
         base = base * (1.0 - Fc) + ccSpec;
         diffusePart   *= (1.0 - Fc);

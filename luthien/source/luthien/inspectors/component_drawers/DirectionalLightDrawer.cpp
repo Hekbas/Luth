@@ -120,8 +120,7 @@ namespace Luth::ComponentDrawers
                     }
 
                     if (dirLight.CastShadows) {
-                        // Shadow path: RT (default) vs raster CSM compare mode. Mirrors the
-                        // TonemapOperator UI pattern in RenderPanel.cpp:265-278.
+                        // Shadow path: RT (default) vs raster CSM compare mode.
                         const char* shadowingOptions[] = { "Raster CSM", "RT Shadows" };
                         int currentMode = static_cast<int>(dirLight.Shadowing);
                         if (UI::PropertyCombo("Shadowing", currentMode, shadowingOptions, IM_ARRAYSIZE(shadowingOptions)))

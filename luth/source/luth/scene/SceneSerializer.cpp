@@ -386,6 +386,7 @@ namespace Luth
     static f32 s_LegacySkyIntensity = 1.0f;
 
     void SceneSerializer::SetLegacySkyIntensity(f32 iblIntensity) { s_LegacySkyIntensity = iblIntensity; }
+    f32  SceneSerializer::GetLegacySkyIntensity() { return s_LegacySkyIntensity; }
 
     // Mechanical conversion of a v1 scene: every unitless emitter value v becomes v x kLegacyUnitScale and the
     // scene exposes at kLegacyReferenceEV100, so it renders exactly as before. Root loads only: entity
@@ -401,6 +402,7 @@ namespace Luth
         SceneEnvironment& env = scene.GetEnvironment();
         env.sky.intensity     = k * s_LegacySkyIntensity;
         env.exposure.ev100    = Units::kLegacyReferenceEV100;
+        env.sky.sunThreshold  = 0.0f;   // v1 lit with the whole HDRI; extraction is an opt-in look change
         LH_LOG(Scene, info, "SceneSerializer: converted v1 scene to photometric units ({} lights x {}, EV100 {})",
                lights, k, env.exposure.ev100);
     }

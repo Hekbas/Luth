@@ -19,7 +19,8 @@ namespace Luth
         Font,
         Scene,
         Animation,       // appended; inserting mid-enum would shift on-disk AssetHeader.Type ints
-        PhysicsMaterial  // appended; see comment above
+        PhysicsMaterial, // appended; see comment above
+        Environment      // .hdr sky; no importer, loaded raw by the IBL bake (SceneEnvironment.sky.hdri)
     };
 
     enum class AssetFlag { None = 0, Missing = 1, Invalid = 2, Loading = 4 };

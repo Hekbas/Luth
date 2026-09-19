@@ -65,6 +65,7 @@ namespace Luth
         std::vector<f32> m_HdrLinear;
         std::vector<u8>  m_Ldr;   // RGBA8 display output, read once for both the PNG and its metrics
         u32 m_LdrW = 0, m_LdrH = 0;
+        u32  m_SettleFrames = 0;        // frames since streaming and bindless binds settled
         f32  m_HdrPreExposure = 1.0f;   // exposure the capture was rendered at
         u32 m_HdrW = 0, m_HdrH = 0;
 

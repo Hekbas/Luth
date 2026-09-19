@@ -54,6 +54,7 @@ namespace Luth
         // Load or switch to a project. Wires FileSystem, AssetDatabase, asset import, and
         // editor refresh in the right order; see LoadProject's body for the full sequence.
         void LoadProject(const std::filesystem::path& luthprojPath);
+        void SyncSkyEnvironment();
 
         // Deserialize a scene into m_Scene. Must follow LoadProject so asset UUIDs resolve.
         bool LoadScene(const std::filesystem::path& scenePath);
@@ -85,6 +86,9 @@ namespace Luth
 
         bool m_Running = true;
         bool m_ProjectLoaded = false;
+        std::string m_SkyKey;   // path + sun threshold of the current sky bake
+        std::string m_SkyPendingKey;
+        u32         m_SkyPendingFrames = 0;
 
         // Per-frame flag set on main thread before dispatching the game stage.
         // Read by GameStageFn to gate AnimationSystem (paused, no-step, no-preview).

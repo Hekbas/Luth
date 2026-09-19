@@ -37,6 +37,7 @@ namespace Luth
             LH_GU(taaParams), LH_GU(prevJitter), LH_GU(rtShadowParams), LH_GU(restirParams),
             LH_GU(pathTraceParams), LH_GU(reflParams), LH_GU(invViewProjection),
             LH_GU(prevInvViewProjection), LH_GU(prevCameraPos), LH_GU(exposureParams),
+            LH_GU(skyParams), LH_GU(sunDisk), LH_GU(sunToward),
         };
         #undef LH_GU
         MaterialLayoutGuard::Validate(FileSystem::EngineAssetsPath("shaders/common/globals.slang"),
@@ -231,6 +232,25 @@ namespace Luth
         const f32 sky = snap.environment.sky.intensity * iso.sky * iso.scale * es.preExposure;
         ubo.iblIntensity    = sky;
         ubo.skyboxIntensity = sky;
+
+        const f32 yaw = Math::Radians(snap.environment.sky.rotationDeg);
+        // An authored light carries no angular size: give it the real sun's (0.2665 deg). An extracted sun keeps
+        // the size of the region it came from.
+        const f32 sunRadius = (snap.directionalLight.count == 0 && snap.skySun.found)
+                            ? Math::Clamp(snap.skySun.angularRadius, 0.002f, 0.09f) : 0.00465f;
+        ubo.skyParams = Vec4(std::cos(yaw), std::sin(yaw), std::cos(sunRadius), 0.0f);
+        ubo.sunDisk   = Vec4(0.0f);
+        ubo.sunToward = Vec4(0.0f, 1.0f, 0.0f, 0.0f);
+        if (snap.directionalLight.present)
+        {
+            const auto& dl = snap.directionalLight;
+            const f32 solidAngle = Math::TwoPi<f32> * (1.0f - std::cos(sunRadius));
+            Vec3 disk = dl.color * (dl.intensity * iso.sun * iso.scale * es.preExposure / solidAngle);
+            const f32 maxc = std::max({ disk.x, disk.y, disk.z });
+            if (maxc > 60000.0f) disk *= 60000.0f / maxc;   // display only; keeps SceneColor and TAA finite in fp16
+            ubo.sunDisk   = Vec4(disk, 1.0f);
+            ubo.sunToward = Vec4(Math::Normalize(-dl.direction), 0.0f);
+        }
         ubo.debugVisualizeCascades = shadowParams.debugVisualizeCascades ? 1.0f : 0.0f;
         ubo.cascadeBlendWidth      = shadowParams.cascadeBlendWidth;
 
@@ -341,7 +361,7 @@ namespace Luth
         const bool haveStats = vr->clampStats.buffer != VK_NULL_HANDLE && vr->clampStats.mappedPtr;
         if (haveStats)
         {
-            auto* words = reinterpret_cast<u32*>(static_cast<u8*>(vr->clampStats.mappedPtr) + slot * 64u);
+            auto* words = reinterpret_cast<u32*>(static_cast<u8*>(vr->clampStats.mappedPtr) + slot * ViewResources::kClampStatsSlotBytes);
             auto  u64At = [&](u32 w) { return f64((u64(words[w + 1]) << 32) | words[w]) / 256.0; };
             for (u32 p = 0; p < 4; ++p)
             {
@@ -350,7 +370,7 @@ namespace Luth
             }
             std::memset(words, 0, 64u);
             m_Pipeline->SetLastClampReadout(vr->clampLatest);
-            statsBi = { vr->clampStats.buffer, vr->clampStats.offset + slot * 64u, 64u };
+            statsBi = { vr->clampStats.buffer, vr->clampStats.offset + slot * ViewResources::kClampStatsSlotBytes, 64u };
         }
 
         VkWriteDescriptorSet writes[4] = {};

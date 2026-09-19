@@ -24,6 +24,11 @@ namespace Luth
         f32 scale    = 1.0f;
         f32 evOffset = 0.0f;   // added to the scene's EV100
 
+        // Bumped when the capture warmup (re)starts, i.e. once streaming has settled: part of the path tracer's
+        // reset hash, so a reference never averages in frames rendered before its textures or sky existed.
+        // Not a --set field.
+        u32 accumEpoch = 0;
+
         // Synthetic HDR image fed to bloom + composite in place of scene colour, so the display chain is
         // scored on a known input. 0 off, 1 uniform field, 2 neutral grey ramp, 3 saturated ramp.
         i32 inject = 0;

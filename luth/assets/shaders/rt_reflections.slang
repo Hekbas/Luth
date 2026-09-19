@@ -100,7 +100,7 @@ float3 ShadeHit(float3 xs, HitSurface hs, inout uint seed)
         if (ndlSun > 0.0 && Visible(xs, hs.ng, Lsun, 1.0e30))
             Lo += (diffAlb / GI_PI) * dl.color * dl.intensity * ndlSun;
     }
-    Lo += u_IrradianceMap.SampleLevel(ns, 0.0).rgb * diffAlb * ubo.iblIntensity * hs.ao;
+    Lo += u_IrradianceMap.SampleLevel(SkyDir(ns), 0.0).rgb * diffAlb * ubo.iblIntensity * hs.ao;
     return Lo;
 }
 
@@ -149,7 +149,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (rq.CommittedStatus() == COMMITTED_NOTHING)
     {
         // Miss -> SHARP environment along R (LOD 0; the VNDF already spread R), x iblIntensity.
-        Li      = (pc.envReady != 0u) ? u_EnvironmentMap.SampleLevel(R, 0.0).rgb * ubo.iblIntensity : float3(0.0);
+        Li      = (pc.envReady != 0u) ? u_EnvironmentMap.SampleLevel(SkyDir(R), 0.0).rgb * ubo.iblIntensity : float3(0.0);
         hitDist = pc.maxRayDistance;
     }
     else
@@ -165,7 +165,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             float  tw  = hs.transmission * (1.0 - hs.metalness);
             float  Fg  = F_Dielectric(abs(dot(hs.ns, R)), hs.frontFace ? (1.0 / hs.ior) : hs.ior);
-            float3 thr = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(R, hs.roughness * 4.0).rgb * ubo.iblIntensity : float3(0.0);
+            float3 thr = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(SkyDir(R), hs.roughness * 4.0).rgb * ubo.iblIntensity : float3(0.0);
             Li = lerp(Li, Li * Fg + (1.0 - Fg) * thr, tw);   // achromatic transmitted env (tint = absorption, not albedo)
         }
         hitDist = tHit;

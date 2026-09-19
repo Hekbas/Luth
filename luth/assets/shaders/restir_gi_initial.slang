@@ -116,7 +116,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         // rt_reflections already sample env here; GI was the one consumer that discarded it.
         // Scaled by iblIntensity (the lighting weight), not skyboxIntensity (the backdrop weight).
         // pbr_shade subtracts ibl.diffuseIBL when GI is on so the sky is not counted twice.
-        float3 Lsky = u_PrefilteredEnv.SampleLevel(d, 0.0).rgb * ubo.iblIntensity;
+        float3 Lsky = u_PrefilteredEnv.SampleLevel(SkyDir(d), 0.0).rgb * ubo.iblIntensity;
 
         // Same generation-time clamp the hit path applies: an env map's sun disk is a small very bright
         // solid angle, which is a firefly under cosine sampling. NOTE this now bounds overall sky

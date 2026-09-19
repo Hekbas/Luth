@@ -756,6 +756,14 @@ namespace Luth
 
     // DirectX normals (-Y green) need a flip; not reliably filename-detectable, so default to GL and let a
     // _dx suffix or the texture inspector override decide.
+    // glTF factors are linear by spec; FBX / OBJ / Collada colours are display-referred sRGB.
+    static bool IsGltfSource(const fs::path& p)
+    {
+        std::string ext = p.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return ext == ".gltf" || ext == ".glb";
+    }
+
     static TextureRole InferNormalRole(const fs::path& p)
     {
         return StemHasAny(StemLower(p), { "_dx", "_directx" }) ? TextureRole::NormalDX : TextureRole::NormalGL;
@@ -898,9 +906,7 @@ namespace Luth
             aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS) {
             // Fold a separate opacity scalar (FBX/OBJ) into base-color alpha when the source carries one.
             float a = translucentOpacity ? opacity : color.a;
-            // glTF factors are linear by spec; FBX / OBJ / Collada colours are display-referred sRGB.
-            const std::string ext = ctx.SourcePath.extension().string();
-            if (ext != ".gltf" && ext != ".glb" && ext != ".GLTF" && ext != ".GLB") {
+            if (!IsGltfSource(ctx.SourcePath)) {
                 color.r = Image::SrgbToLinear(color.r);
                 color.g = Image::SrgbToLinear(color.g);
                 color.b = Image::SrgbToLinear(color.b);
@@ -984,8 +990,10 @@ namespace Luth
             MetaFile meta(t.uuid);
             meta.Load(metaPath);
             auto& ts = meta.GetTypeSettings();
-            if (ts.contains("role")) return;                       // never clobber a prior / user-set role
+            if (ts.contains("role") && !ts.value("role_inferred", false)) return;   // never clobber a chosen role
+            if (ts.contains("role") && ts["role"].get<int>() == (int)role) return;
             ts["role"] = (int)role;
+            ts.erase("role_inferred");
             meta.Save(metaPath);
             fs::path artifact = AssetDatabase::GetArtifactPath(t.uuid);
             if (fs::exists(artifact)) fs::remove(artifact);
@@ -1187,6 +1195,11 @@ namespace Luth
             float strength = 1.0f;
             aiMat->Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
             strength *= Units::kLegacyUnitScale;
+            if (srcFactor && !IsGltfSource(ctx.SourcePath)) {   // display-referred like the diffuse colour above
+                emissive.r = Image::SrgbToLinear(emissive.r);
+                emissive.g = Image::SrgbToLinear(emissive.g);
+                emissive.b = Image::SrgbToLinear(emissive.b);
+            }
             if (srcFactor)
                 matJson["emissive"] = { emissive.r, emissive.g, emissive.b, strength };
             else if (hasEmissiveNode)
@@ -1382,12 +1395,8 @@ namespace Luth
             if (isSkinned)
                 ProcessNode(scene->mRootNode, scene, axisCorrection, modelData.Meshes, isSkinned, modelData.SkeletonData);
             else
-            {
-                std::string ext = source.extension().string();
-                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
                 BuildStaticSceneGraph(scene, axisCorrection, settings.ImportCameras, settings.ImportLights,
-                                      ext == ".gltf" || ext == ".glb", modelData);
-            }
+                                      IsGltfSource(source), modelData);
         }
 
         // Wind-deformable opt-in applies to STATIC meshes only (skinned meshes deform via skinning).

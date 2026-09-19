@@ -344,10 +344,14 @@ namespace Luth
         ubo.contrast            = s.contrast;
         ubo.saturation          = s.saturation;
         // Data debug modes (normals/IDs/[0,1] channels) must not be tonemapped or graded; a negative
-        // tonemapOp tells postprocess.slang to skip straight to the sRGB encode. PT forces the lit path.
+        // look tells postprocess.slang to skip straight to the encode. PT forces the lit path.
         const ShadeMode ppShadeMode = (m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace)
                                       ? ShadeMode::Lit : m_Pipeline->GetSystem().GetShadeMode();
-        ubo.tonemapOp           = IsDataDebugMode(ppShadeMode) ? -1 : static_cast<int>(s.tonemapOp);
+        ubo.look                = IsDataDebugMode(ppShadeMode) ? -1 : static_cast<int>(s.look);
+        // The swapchain is SDR: peak and paper white coincide until an HDR output path exists, so the parametrised
+        // AgX runs at ratio 1 whatever the stored display settings say.
+        ubo.peakRatio           = 1.0f;
+        ubo.transfer            = static_cast<i32>(s.displayTransfer);
         ubo.vignetteAmount      = s.vignetteAmount;
         ubo.vignetteHardness    = s.vignetteHardness;
         ubo.grainAmount         = s.grainAmount;

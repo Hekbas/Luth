@@ -4,6 +4,8 @@
 #include "luthien/EditorSettings.h"
 #include "luthien/Editor.h"
 #include "luth/scene/Scene.h"
+#include "luth/renderer/RenderPipeline.h"
+#include "luth/resources/AssetDatabase.h"
 #include "luth/scene/systems/SystemRegistry.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/settings/PostProcessSettings.h"
@@ -330,6 +332,37 @@ namespace Luth
                         Tip("Manual camera exposure. EV 14-15 daylight, 8-10 bright interior, 3-6 dim interior.");
                         if (UI::Property("Sky Intensity (nits)", env.sky.intensity, 50.0f, 0.0f, 1.0e6f).committed) Editor::MarkDirty();
                         Tip("Luminance of an HDRI texel of value 1. Lights and shows the sky.");
+                        if (UI::Property("Sky Rotation (deg)", env.sky.rotationDeg, 0.5f, -180.0f, 180.0f).committed) Editor::MarkDirty();
+                        if (UI::Property("Sun Threshold", env.sky.sunThreshold, 1.0f, 0.0f, 10000.0f).committed) Editor::MarkDirty();
+                        Tip("Texels near the HDRI's brightest spot and above this multiple of its median luminance\nbecome the analytic sun (unless a Directional Light is authored). 0 keeps the HDRI as is.");
+
+                        // HDRI: drop a .hdr from the Project panel; empty = the default sky.
+                        UI::PropertyLabel("Sky HDRI");
+                        const std::string hdriName = (env.sky.hdri.IsValid() && AssetDatabase::Exists(env.sky.hdri))
+                            ? AssetDatabase::GetMetadata(env.sky.hdri).Path.filename().string() : std::string("(default)");
+                        ImGui::Button(hdriName.c_str(), ImVec2(-1, 0));
+                        if (ImGui::BeginDragDropTarget()) {
+                            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_UUID")) {
+                                const UUID dropped = *static_cast<const UUID*>(payload->Data);
+                                if (AssetDatabase::Exists(dropped) && AssetDatabase::GetMetadata(dropped).Type == AssetType::Environment) {
+                                    env.sky.hdri = dropped;
+                                    Editor::MarkDirty();
+                                }
+                            }
+                            ImGui::EndDragDropTarget();
+                        }
+                        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { env.sky.hdri = UUID::Invalid(); Editor::MarkDirty(); }
+                        Tip("Drop an .hdr here. Right-click to return to the default sky.");
+                        ImGui::PopItemWidth();
+
+                        const ExtractedSun& sun = m_RS->GetPipeline().GetSkySun();
+                        UI::PropertyLabel("Extracted Sun");
+                        if (sun.found)
+                            ImGui::TextDisabled("%.0f lux, %.2f deg", (0.2126f * sun.illuminance.x + 0.7152f * sun.illuminance.y
+                                                + 0.0722f * sun.illuminance.z) * env.sky.intensity, Math::Degrees(sun.angularRadius));
+                        else
+                            ImGui::TextDisabled("none");
+                        ImGui::PopItemWidth();
                     }
                     UI::Property("Volumetric Fog", vrs.enableVolumetricFog);
                     Tip("Master toggle for the froxel fog pass.");
@@ -480,12 +513,20 @@ namespace Luth
                 endSection();
             }
 
-            if (beginSection(Tab_Post, "Tone Mapping")) {
+            if (beginSection(Tab_Post, "Display Transform")) {
                 if (UI::BeginProperties("ToneMapProps")) {
-                    const char* operators[] = { "Linear", "Reinhard", "ACES", "Uncharted 2", "AgX", "AgX Punchy" };
-                    int currentOp = static_cast<int>(pp.tonemapOp);
-                    if (UI::PropertyCombo("Operator", currentOp, operators, IM_ARRAYSIZE(operators)))
-                        pp.tonemapOp = static_cast<TonemapOperator>(currentOp);
+                    const char* looks[] = { "AgX", "AgX Punchy" };
+                    int look = static_cast<int>(pp.look);
+                    if (UI::PropertyCombo("Look", look, looks, IM_ARRAYSIZE(looks)))
+                        pp.look = static_cast<DisplayLook>(look);
+                    Tip("The one display transform is AgX (neutral-preserving, with a path to white). Punchy is a\ncontrast/saturation look on top of it.");
+                    const char* transfers[] = { "Gamma 2.2", "sRGB (piecewise)" };
+                    int transfer = static_cast<int>(pp.displayTransfer);
+                    if (UI::PropertyCombo("Transfer", transfer, transfers, IM_ARRAYSIZE(transfers)))
+                        pp.displayTransfer = static_cast<DisplayTransfer>(transfer);
+                    UI::Property("Paper White (nits)", pp.paperWhiteNits, 1.0f, 80.0f, 400.0f);
+                    UI::Property("Display Peak (nits)", pp.peakNits, 10.0f, 80.0f, 10000.0f);
+                    Tip("Stored for the HDR output path: AgX's log window grows by log2(peak / paper white) stops. The\nswapchain is SDR today, so the transform runs at peak = paper white regardless.");
                     UI::Property("Exposure Compensation", pp.exposureCompensation, 0.05f, -8.0f, 8.0f);
                     Tip("Stops on top of the scene's EV100 (Environment tab). A display grade: it does not\nmove any firefly clamp.");
                     UI::Property("Contrast", pp.contrast, 0.01f, 0.5f, 2.0f);

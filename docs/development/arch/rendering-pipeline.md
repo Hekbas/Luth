@@ -281,7 +281,7 @@ GeometryPass (PBR forward — opaque/cutout only; reads prepass depth + AO + sha
   ↓
 SelectionMaskPass (entity-ID → mask for outline)
   ↓
-SkyboxPass (depth = 1.0 trick, HDR)
+SkyboxPass (depth = 1.0 trick, HDR; SceneEnvironment sky through SkyDir yaw + analytic sun disk)
   ↓
 VolumetricCompositePass (alpha-blends fog into HDR sceneColor)
   ↓
@@ -298,8 +298,9 @@ TaaResolvePass (Karis14 YCoCg-clip — reads HDR sceneColor + slim G-buffer moti
 BloomPrefilter → BloomDown×5 → BloomUp×5 (compute pyramid; Karis-mean 13-tap downsample + tent upsample,
   6 RGBA16F mips, each upsample averages into the level above so mip0 is a normalised mix; reads TAA-resolved color)
   ↓
-PostProcessPass (exposure → vignette → tonemap [AgX default, Rec.2020-wrapped] → contrast/saturation → 2.2 encode
-  → grain → R2 triangular dither; bloom lerped in by bloomIntensity before the curve → LDR)
+PostProcessPass (exposure compensation → vignette → common/color DisplayTransform: scene grade (contrast in log2
+  about mid grey, saturation) → AgX [look None|Punchy, Rec.2020-wrapped, peak/paper-white parametrised] → encode
+  [Gamma 2.2 | piecewise sRGB] → grain → R2 triangular dither; bloom lerped in before the curve → LDR)
   ↓
 GridPass (optional, editor-only overlay — alpha-composited over the LDR output, never into the TAA history)
   ↓
@@ -343,7 +344,7 @@ SvgfDenoisePass (spatial + temporal accumulation for RT outputs)
   ↓
 GeometryPass (forward, clustered light loop, reads RT direct + GI, samples volumetric)
   ↓
-SkyboxPass (depth = 1.0 trick, HDR)
+SkyboxPass (depth = 1.0 trick, HDR; SceneEnvironment sky through SkyDir yaw + analytic sun disk)
   ↓
 TransparentPass — SHIPPED as the transparency tier (v3.1.3): runs after the volumetric composite,
 Sorted or PPLL-OIT (see the current-order listing above); shadow-ray-excluded via TLAS cull masks,
@@ -464,8 +465,19 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   (`reflections.fireflyClamp`), path tracer (`pathTrace.fireflyClamp`). Each reports seen and removed
   luminance to `common/clamp_stats.slang` (Set 0 binding 8, per-view reserved-tag slots read back a frame
   ring later); the editor and LuthShot show the clamped share.
+- **Sky and sun.** `SceneEnvironment.sky` (HDRI asset of type Environment, intensity in nits, yaw, sun
+  threshold) is resolved by `App::SyncSkyEnvironment` on the main thread before stages dispatch (harness
+  `--env` > scene HDRI > editor default > engine HDRI) and re-baked when path or threshold change. The bake
+  extracts the sun (`SkyExtraction`: brightest connected region above `threshold x median`, clamped to the
+  threshold, energy conserved) before any map is built, so irradiance, prefilter and the full-res cube never
+  contain it. The renderer's sun is the authored DirectionalLight, else the extracted one
+  (`CaptureSnapshot`): the sun exists exactly once. Every sky lookup goes through `SkyDir` (yaw, no re-bake);
+  camera rays add `SunDisk` (skybox, path-tracer primary ray only; capped below fp16 max).
+- **Display.** One transform (`common/color.slang` `DisplayTransform`) for the composite and the
+  frame-debugger preview: scene grade, AgX, encode. The look is a variation on AgX, not another curve.
 - **Gates** (`reference.ps1 -Suites signal`): grey-patch decode, scale invariance (x128 / x100 / x1/100 with
-  the matching EV shift, relMSE <= 1e-4) and an EV step that must not transient.
+  the matching EV shift, relMSE <= 1e-4), an EV step that must not transient, and the sun counted once
+  against a closed form (with a PT negative control that counts it twice).
 
 ### Cross-pass numerical contracts
 

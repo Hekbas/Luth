@@ -70,7 +70,7 @@ namespace Luth
 
     namespace IBL
     {
-        IBLResult Precompute(const std::filesystem::path& hdrPath)
+        IBLResult Precompute(const std::filesystem::path& hdrPath, f32 sunThreshold)
         {
             LH_PROFILE_FUNCTION();
 
@@ -90,7 +90,17 @@ namespace Luth
             {
                 hdr = Image::LoadHDR(hdrPath);
                 if (hdr.valid)
+                {
                     Image::FlipVerticalF32(hdr.pixels.data(), hdr.width, hdr.height, 4);
+                    // Before any map is built: the sun leaves the radiance, irradiance and prefilter alike.
+                    result.sun = SkyExtraction::Extract(hdr.pixels.data(), hdr.width, hdr.height, sunThreshold);
+                    if (result.sun.found)
+                        LH_LOG(Renderer, info, "IBL: extracted sun dir ({:.3f}, {:.3f}, {:.3f}), illuminance ({:.4g}, "
+                               "{:.4g}, {:.4g}) per unit sky intensity, radius {:.3f} deg, clamped above {:.4g}",
+                               result.sun.direction.x, result.sun.direction.y, result.sun.direction.z,
+                               result.sun.illuminance.x, result.sun.illuminance.y, result.sun.illuminance.z,
+                               Math::Degrees(result.sun.angularRadius), result.sun.threshold);
+                }
             }
             int hdrW = static_cast<int>(hdr.width);
             int hdrH = static_cast<int>(hdr.height);

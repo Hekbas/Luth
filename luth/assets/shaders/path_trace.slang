@@ -53,7 +53,8 @@ float3 SampleEnv(float3 dir, bool isBackdrop)
 {
     if (pc.envReady == 0u) return float3(0.0);
     const float weight = isBackdrop ? ubo.skyboxIntensity : ubo.iblIntensity;
-    return u_EnvironmentMap.SampleLevel(dir, 0.0).rgb * weight;
+    // The sun disk only for the camera ray: every deeper vertex meets the sun through NEE (delta light).
+    return u_EnvironmentMap.SampleLevel(SkyDir(dir), 0.0).rgb * weight + (isBackdrop ? SunDisk(dir) : float3(0.0));
 }
 
 // Shadow ray: true iff `dir` is unoccluded from x up to maxDist (Wächter-Binder geometric-normal offset).

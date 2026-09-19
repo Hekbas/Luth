@@ -5,7 +5,7 @@
             "hdri": "00000000-0000-0000-0000-000000000000",
             "intensity": 19660.8,
             "rotation": 0.0,
-            "sunThreshold": 64.0
+            "sunThreshold": 0.0
         },
         "exposure": {
             "ev100": 14.0

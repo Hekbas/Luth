@@ -97,9 +97,11 @@ namespace Luth
             if (ts.contains("role"))             settings.Role = (TextureRole)ts["role"].get<int>();
             else
             {
-                // Persist the inference so the inspector shows it and the user can override it.
+                // Persist the inference so the inspector shows it; role_inferred lets a model import or a data
+                // slot binding still replace it with the role the slot implies.
                 settings.Role = InferRoleFromName(source);
                 ts["role"] = (int)settings.Role;
+                ts["role_inferred"] = true;
                 meta.Save(metaPath);
             }
             if (ts.contains("compression"))         compMode = ts["compression"].get<std::string>();

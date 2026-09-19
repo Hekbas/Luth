@@ -49,7 +49,8 @@ namespace Luth
         template<typename J> void Visit(J& j, PostProcessSettings& s)
         {
             F(bloomThreshold); F(bloomIntensity); F(bloomRadius);
-            FE(tonemapOp); F(exposureCompensation); F(contrast); F(saturation);
+            FE(look); FE(displayTransfer); F(paperWhiteNits); F(peakNits);
+            F(exposureCompensation); F(contrast); F(saturation);
             F(vignetteAmount); F(vignetteHardness); F(grainAmount);
             F(chromaticAberration);
             F(specularAaEnabled); F(specularAaSigma);
@@ -177,6 +178,9 @@ namespace Luth
         {
             json j;
             SaveSub(j, k_View,         rs.GetViewRenderSettings());
+            // Kept until every v1 scene of the project has migrated: they read it lazily, scene by scene.
+            if (SceneSerializer::GetLegacySkyIntensity() != 1.0f)
+                j[k_View]["legacyIblIntensity"] = SceneSerializer::GetLegacySkyIntensity();
             SaveSub(j, k_PostProcess,  rs.GetPostProcessSettings());
             SaveSub(j, k_Gtao,         rs.GetPostProcessSettings().gtao);
             SaveSub(j, k_Volumetric,   rs.GetVolumetricSettings());
@@ -204,6 +208,13 @@ namespace Luth
                 && !j[k_PostProcess].contains("exposureCompensation"))
                 rs.GetPostProcessSettings().exposureCompensation =
                     std::log2(std::max(j[k_PostProcess].value("exposure", 1.0f), 1e-4f));
+            // One display transform: the old operator picker collapses onto AgX, keeping Punchy as a look.
+            if (j.contains(k_PostProcess) && j[k_PostProcess].contains("tonemapOp")
+                && !j[k_PostProcess].contains("look"))
+                rs.GetPostProcessSettings().look = (j[k_PostProcess].value("tonemapOp", 4) == 5)
+                                                 ? DisplayLook::Punchy : DisplayLook::None;
+            if (j.contains(k_View) && j[k_View].contains("legacyIblIntensity"))
+                SceneSerializer::SetLegacySkyIntensity(j[k_View].value("legacyIblIntensity", 1.0f));
             if (j.contains(k_View) && j[k_View].contains("iblIntensity"))
             {
                 const f32 ibl = j[k_View].value("iblIntensity", 1.0f);
@@ -256,6 +267,7 @@ namespace Luth
 
         bool Load(RenderingSystem& rs, const std::filesystem::path& path)
         {
+            SceneSerializer::SetLegacySkyIntensity(1.0f);   // per project: never inherit another project's weight
             if (!s_Defaults.is_null()) FromJson(rs, s_Defaults);
 
             std::error_code ec;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "luth/renderer/lighting/SkyExtraction.h"
+
 #include "luth/renderer/resources/Texture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
 
@@ -24,6 +26,8 @@ namespace Luth
         std::shared_ptr<VKVertexBuffer> skyboxVB;
         std::vector<u32>                skyboxVertSpv;
         std::vector<u32>                skyboxFragSpv;
+
+        ExtractedSun                    sun;   // removed from every map above; the renderer's sun if none is authored
     };
 
     namespace IBL
@@ -31,6 +35,7 @@ namespace Luth
         // Run IBL precomputation from an HDR equirectangular environment map.
         // Returns fallback 1x1 textures if hdrPath does not exist.
         // Caller is responsible for writing the IBL descriptors to Set 0.
-        IBLResult Precompute(const std::filesystem::path& hdrPath);
+        // sunThreshold: see SkyExtraction::Extract (ratio to the map's median luminance; <= 0 keeps the HDRI).
+        IBLResult Precompute(const std::filesystem::path& hdrPath, f32 sunThreshold = 0.0f);
     }
 }

@@ -480,8 +480,8 @@ namespace Luth
         {
             vr.clampStatsTag = m_Restir.NextReservoirTag();
             vr.clampStats = Memory::GPUTaggedPageAllocator::Get().AllocateLargeTagged(
-                vr.clampStatsTag, 64u * MAX_FRAMES_IN_FLIGHT, 16);
-            if (vr.clampStats.mappedPtr) std::memset(vr.clampStats.mappedPtr, 0, 64u * MAX_FRAMES_IN_FLIGHT);
+                vr.clampStatsTag, ViewResources::kClampStatsSlotBytes * MAX_FRAMES_IN_FLIGHT, ViewResources::kClampStatsSlotBytes);
+            if (vr.clampStats.mappedPtr) std::memset(vr.clampStats.mappedPtr, 0, ViewResources::kClampStatsSlotBytes * MAX_FRAMES_IN_FLIGHT);
         }
 
         // ReSTIR spatial-reuse output AND temporal history (post-spatial topology): temporal reads it

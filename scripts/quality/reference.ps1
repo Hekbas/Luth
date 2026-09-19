@@ -156,11 +156,11 @@ if ($Suites -contains 'fixtures') {
 # ---- Display chain: synthetic HDR at the composite ----
 if ($Suites -contains 'display') {
     $scene = Join-Path $sceneDir 'qa_sphere_white_r50.luth'
-    foreach ($op in 2, 4) {
+    foreach ($look in 0, 1) {   # AgX, AgX Punchy: the one display transform and its look
         foreach ($inj in 2, 3) {
-            $tag = "display_op${op}_inj${inj}"
+            $tag = "display_look${look}_inj${inj}"
             $code = Invoke-Shot @($Project, '--scene', $scene, '--width', '512', '--height', '288', '--frames', '4',
-                                  '--set', "harness.inject=$inj", '--set', "postProcess.tonemapOp=$op",
+                                  '--set', "harness.inject=$inj", '--set', "postProcess.look=$look",
                                   '--set', 'postProcess.bloomIntensity=0', '--ldr-metrics', "$Out\$tag.json",
                                   '--shot', "$Out\$tag.png") "$Out\$tag.log"
             $j = Read-Json "$Out\$tag.json"
@@ -238,10 +238,39 @@ if ($Suites -contains 'signal') {
         foreach ($c in $cases) {
             $tag  = "scale.$mode.$($c.S)"
             $code = Invoke-Shot ($base + @('--hdr', "$Out\$tag.pfm", '--set', "harness.scale=$($c.S)",
-                                           '--set', ('harness.evOffset={0:R}' -f $c.Ev))) "$Out\$tag.log"
+                                           '--set', "harness.evOffset=$($c.Ev)")) "$Out\$tag.log"
             $m = (& python (Join-Path $PSScriptRoot 'hdr_stats.py') --compare "$Out\$tag.pfm" $ref) | ConvertFrom-Json
             $v = if ($m) { $m.relMSE } else { $null }
             Add-Row 'signal' "scale $mode $($c.Tag)" 'relMSE vs x1' $v '<= 1e-4' (Status-For ([math]::Max($c0, $code)) ($m -and $v -le 1e-4))
+        }
+    }
+
+    # Sun in exactly one representation (make_reference_fixtures.py: qa_sun_*). A Lambert plane under an HDRI with
+    # a sun must read albedo / pi x E of the SOURCE map, whether the engine extracts the sun or a light matching
+    # it is authored. The negative control keeps the HDRI sun and adds the light: the path tracer must see it
+    # twice. Raster cannot (its GI clamp and irradiance bake lose most of an unextracted disk, the defect
+    # extraction removes), so the control is scored on the PT only.
+    $sunEnv = Join-Path $PSScriptRoot 'fixtures\qa_sun_env.hdr'
+    $sunExp = Read-Json (Join-Path $PSScriptRoot 'fixtures\qa_sun_expected.json')
+    foreach ($case in @(@{ Scene = 'qa_sun_extract'; Want = 'one' }, @{ Scene = 'qa_sun_light'; Want = 'one' },
+                        @{ Scene = 'qa_sun_double'; Want = 'two' })) {
+        foreach ($mode in 'raster', 'pt') {
+            if ($case.Want -eq 'two' -and $mode -eq 'raster') { continue }
+            $tag  = "$($case.Scene).$mode"
+            $argv = @($Project, '--scene', (Join-Path $sceneDir "$($case.Scene).luth"), '--env', $sunEnv,
+                      '--width', '320', '--height', '240', '--expect', "$($sunExp.expected)", '--roi', '0.5,0.5,0.3',
+                      '--metrics', "$Out\$tag.json")
+            $argv += if ($mode -eq 'pt') { @('--reference', '--frames', '4', '--spp', '256') } else { @('--frames', '24') }
+            $code = Invoke-Shot $argv "$Out\$tag.log"
+            $m = Read-Json "$Out\$tag.json"
+            $err = if ($m) { $m.absolute.meanRelErr } else { $null }
+            if ($case.Want -eq 'one') {
+                $gate = if ($mode -eq 'pt') { 0.02 } else { 0.03 }
+                Add-Row 'signal' $tag 'plane vs closed form (one sun)' ([math]::Round($err, 5)) ('+/-{0}' -f $gate) (Status-For $code ($m -and [math]::Abs($err) -le $gate))
+            } else {
+                $want = $sunExp.doubleCounted / $sunExp.expected - 1
+                Add-Row 'signal' $tag 'negative control: sun counted twice' ([math]::Round($err, 5)) ('~{0:N3} (fails one-sun gate)' -f $want) (Status-For $code ($m -and $err -gt 0.3))
+            }
         }
     }
 

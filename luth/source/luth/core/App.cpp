@@ -17,6 +17,7 @@
 #include "luth/scene/systems/SystemRegistry.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetDatabase.h"
+#include "luth/scene/Scene.h"
 #include "luth/scene/systems/TransformSystem.h"
 #include "luth/scene/systems/PlayerControllerSystem.h"
 #include "luth/scene/systems/PhysicsSystem.h"
@@ -340,6 +341,31 @@ namespace Luth
     // overlap on separate worker fibers. The frame boundary is the RenderSnapshot captured at end of game
     // stage; render reads it from a different FrameContext slot, so the two stages never race on the same data.
 
+    // Resolve the sky the active scene wants and re-bake when it changes: the harness --env override, else the
+    // scene's SceneEnvironment.sky.hdri, else the default (the editor's preference or the engine HDRI). The sun
+    // threshold is part of the key because extraction edits the bake itself.
+    void App::SyncSkyEnvironment()
+    {
+        auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
+        if (!rs || !m_Scene) return;
+        const SceneEnvironment& env = m_Scene->GetEnvironment();
+
+        fs::path path = m_Harness.envPath;
+        if (path.empty() && env.sky.hdri.IsValid() && AssetDatabase::Exists(env.sky.hdri))
+            path = AssetDatabase::GetMetadata(env.sky.hdri).Path;
+        if (path.empty()) path = rs->GetDefaultSkyPath();
+        if (path.empty()) path = FileSystem::ResolveAsset("textures/environment.hdr");
+
+        const std::string key = path.string() + "|" + std::to_string(env.sky.sunThreshold);
+        if (key == m_SkyKey) { m_SkyPendingFrames = 0; return; }
+        // A bake stalls the main thread (device idle + CPU extraction), so a value still being dragged waits until
+        // it has held for a few frames. The first bake of a project is immediate.
+        if (key != m_SkyPendingKey) { m_SkyPendingKey = key; m_SkyPendingFrames = 0; }
+        if (!m_SkyKey.empty() && ++m_SkyPendingFrames < 15) return;
+        m_SkyKey = key;
+        rs->ReloadSkybox(path, env.sky.sunThreshold);
+    }
+
     void App::Run()
     {
         OnInit();
@@ -409,6 +435,10 @@ namespace Luth
                 h->Render();
                 h->EndFrame();
             }
+
+            // After the editor (which may have edited the sky) and before any stage dispatches: the previous
+            // render stage has been waited on, so the bake can replace the IBL images safely.
+            if (m_ProjectLoaded) SyncSkyEnvironment();
 
             // Snapshot editor state once per frame; reused for camera setup and play-mode system gating below.
             // Headless runtime (no editor hook) leaves defaults: hasCamera=false, playState=Editing,
@@ -726,12 +756,7 @@ namespace Luth
         // RenderPipeline::Initialize ran before any project existed, so IBL is still the dummy-cubemap
         // fallback. The editor re-bakes via OnProjectChanged; without hooks nothing does, leaving a
         // headless runtime with no ambient and no skybox.
-        if (!EditorHooks::Get())
-        {
-            if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
-                rs->ReloadSkybox(m_Harness.envPath.empty()
-                                 ? FileSystem::ResolveAsset("textures/environment.hdr") : m_Harness.envPath);
-        }
+        m_SkyKey.clear();   // SyncSkyEnvironment bakes the scene's sky on the first frame
 
         // Notify systems that depend on project paths (e.g. shader hot-reload watcher)
         if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())

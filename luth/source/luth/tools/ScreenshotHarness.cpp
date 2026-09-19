@@ -11,6 +11,7 @@
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include "luth/renderer/backend/vulkan/UploadContext.h"
 #include "luth/resources/Image.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/renderer/resources/Model.h"
@@ -225,14 +226,24 @@ namespace Luth
         // Textures stream in long after the meshes they belong to, and a mesh with no albedo yet reads as
         // blown-out white. Hold the warmup at zero until nothing is in flight, so --frames stays a pure
         // TAA/ReSTIR convergence budget rather than doubling as an asset-loading guess.
-        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0) {
+        // "Loaded" still leaves the bindless slot to a later upload fence, and the material SSBO picks the index
+        // up a frame after that: hold a few frames past the last pending bind so no counted frame (and no path
+        // traced sample) sees a fallback texture.
+        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0
+            || UploadContext::Get().HasPendingBinds()) {
             m_Rendered = 0;
+            m_SettleFrames = 0;
             return false;
         }
+        if (++m_SettleFrames <= 3) return false;
 
         // Warmup lets TAA, ReSTIR and the volumetric resolve accumulate; a frame-0 capture is pure noise.
         // Restart the random sequences with it, so A/B captures draw identical samples.
-        if (m_Rendered == 0) Renderer::GetFrameData()->ResetSeedSequence();
+        if (m_Rendered == 0)
+        {
+            Renderer::GetFrameData()->ResetSeedSequence();
+            ++HarnessRenderSettings::Get().accumEpoch;
+        }
         if (++m_Rendered <= m_Spec.warmupFrames) return false;
 
         // --spp reads the path tracer's own accumulator instead of counting frames, so a run cannot be

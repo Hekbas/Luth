@@ -211,9 +211,11 @@ namespace Luth
             f32 prevPreExposure = 0.0f;
         } exposure;
 
-        // Clamped-energy stats (common/clamp_stats.slang): one 64 B slot per frame in flight, reserved tag,
+        // Clamped-energy stats (common/clamp_stats.slang): one slot per frame in flight (64 B used, strided to the
+        // largest minStorageBufferOffsetAlignment Vulkan allows), reserved tag,
         // host-mapped. A slot is read back when it comes round again, i.e. after its frame retired.
         // Paths: 0 DI specular, 1 GI, 2 reflections, 3 path tracer.
+        static constexpr u32 kClampStatsSlotBytes = 256;
         Memory::GPUSubRegion clampStats{};
         u32 clampStatsTag = 0;
         struct ClampReadout { f64 seen[4] = {}; f64 removed[4] = {}; } clampLatest;
@@ -397,6 +399,7 @@ namespace Luth
         // FNV hash of the reset inputs (camera VP + scene instances + lights + settings + manual salt)
         // at the last accumulating frame. A mismatch this frame zeroes the accumulation. 0 means frame 0 resets.
         u64                      ptResetHash = 0;
+        u32                      ptSeedBase  = 0;   // seed of the current accumulation's first sample
 
         // RT specular reflections. reflRadiance = viewport-sized RGBA16F STORAGE+SAMPLED;
         // rgb = demodulated specular radiance (Li*F*G1 / Fenv), a = hitDist. The trace writes every
@@ -450,7 +453,8 @@ namespace Luth
         void PrepareForTargets(FrameTargets& targets);
 
         // Reload the environment HDR -> irradiance + prefiltered cubemaps + BRDF LUT.
-        void ReloadSkybox(const fs::path& hdrPath);
+        void ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold = 0.0f);
+        const ExtractedSun& GetSkySun() const { return m_Lighting.GetSkySun(); }
 
         // Per-frame CPU-side GPU state prep. Called from RenderingSystem::RenderToView before the graph
         // executes. The CascadeData + DirectionalLightShadowParams are produced by LightingSystem and cached

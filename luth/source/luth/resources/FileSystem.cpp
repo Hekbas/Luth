@@ -187,6 +187,7 @@ namespace Luth
             { ".ttf",     AssetType::Font     },
             { ".luth",    AssetType::Scene    },
             { ".anim",    AssetType::Animation },
+            { ".hdr",     AssetType::Environment },
         };
 
         std::string ext = path.extension().string();

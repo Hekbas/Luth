@@ -4,14 +4,10 @@
 
 namespace Luth
 {
-    enum class TonemapOperator : int {
-        Linear     = 0,
-        Reinhard   = 1,
-        ACES       = 2,
-        Uncharted2 = 3,
-        AgX        = 4,
-        AgXPunchy  = 5
-    };
+    // The one display transform is AgX (common/color.slang); a look is a variation on it, not another curve.
+    enum class DisplayLook : int { None = 0, Punchy = 1 };
+    // Display encode. Gamma 2.2 matches most SDR monitors and inverts AgX's internal decode exactly.
+    enum class DisplayTransfer : int { Gamma22 = 0, Srgb = 1 };
 
     struct PostProcessSettings
     {
@@ -22,9 +18,13 @@ namespace Luth
         float bloomIntensity  = 0.04f;
         float bloomRadius     = 1.0f;  // scatter: upsample tent spread (wider = softer, broader halo)
 
-        // Tone mapping. AgX (Rec.2020-wrapped, neutral-preserving) is the one operator with a path to white;
-        // the per-channel ACES fit clips saturated emitters to flat primaries.
-        TonemapOperator tonemapOp = TonemapOperator::AgX;
+        // Display transform: scene grade (contrast, saturation) -> AgX (Rec.2020-wrapped, neutral-preserving,
+        // a path to white) -> encode. Written against peak / paper white so an HDR swapchain is a parameter;
+        // SDR runs both at 100 nits (ratio 1).
+        DisplayLook     look            = DisplayLook::None;
+        DisplayTransfer displayTransfer = DisplayTransfer::Gamma22;
+        float           paperWhiteNits  = 100.0f;
+        float           peakNits        = 100.0f;
         // Display grade in stops on top of the scene's EV100. Not part of pre-exposure, so it never moves a
         // clamp. see PhotometricUnits.h
         float exposureCompensation = 0.0f;
@@ -60,18 +60,20 @@ namespace Luth
         float contrast;             // 12
 
         float saturation;           // 16
-        int   tonemapOp;            // 20
+        int   look;                 // 20  < 0: data debug view, encode only
         float vignetteAmount;       // 24
         float vignetteHardness;     // 28
 
         float grainAmount;          // 32
-        float _pad0;                // 36
+        float peakRatio;            // 36  display peak / paper white (1 = SDR)
         float chromaticAberration;  // 40
         float time;                 // 44
 
         int   injectMode;           // 48  harness synthetic input; see HarnessRenderSettings
         u32   frameIndex;           // 52  dither + grain sequence
         u32   viewportSize[2];      // 56
-        // Total: 64 bytes
+        i32   transfer;             // 64  DisplayTransfer
+        float _pad1[3];             // 68
+        // Total: 80 bytes
     };
 }

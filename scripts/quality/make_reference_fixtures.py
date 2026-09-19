@@ -262,3 +262,76 @@ ents = [camera(n_ent, [0.0, 2.2, 6.5], [-14.0, 0.0, 0.0], 55.0),
 n_ent += 10
 scene('qa_emitters', n_scene, ents); n_scene += 1
 print('scene    qa_emitters')
+
+# Sun in exactly one representation. A synthetic HDRI: uniform sky 1 plus a 1.5 degree disk at 60 degrees
+# elevation. A Lambert plane (albedo 0.5, F0 0) facing up reads L = albedo / pi * E, E the cosine-weighted
+# integral of the SOURCE map over the upper hemisphere, computed here in closed form from the texels as written
+# (not from the engine's IBL). Three scenes: the engine extracts the sun (no light authored); an authored light
+# equal to what extraction removes (the light wins, the map keeps only the clamped residual); and the negative
+# control, extraction off plus the same light, which counts the sun twice and must fail.
+SUN_W, SUN_H = 1024, 512
+SUN_ELEV, SUN_AZ, SUN_RADIUS, SUN_L = math.radians(60.0), math.radians(30.0), math.radians(1.5), 2918.0
+SUN_THRESHOLD = 64.0   # x median (the sky, 1)
+
+
+def sun_env():
+    sd = (math.cos(SUN_ELEV) * math.cos(SUN_AZ), math.sin(SUN_ELEV), math.cos(SUN_ELEV) * math.sin(SUN_AZ))
+    cos_r = math.cos(SUN_RADIUS)
+    rows = []
+    e_up, e_sun_removed = 0.0, 0.0
+    for r in range(SUN_H):   # file row 0 = north (the bake flips rows; see SkyExtraction::TexelDirection)
+        theta = ((SUN_H - 1 - r) + 0.5) / SUN_H * math.pi - math.pi / 2
+        d_omega = (2 * math.pi / SUN_W) * (math.pi / SUN_H) * math.cos(theta)
+        row = bytearray()
+        for x in range(SUN_W):
+            phi = ((x + 0.5) / SUN_W - 0.5) * 2 * math.pi
+            d = (math.cos(theta) * math.cos(phi), math.sin(theta), math.cos(theta) * math.sin(phi))
+            in_sun = d[0] * sd[0] + d[1] * sd[1] + d[2] * sd[2] >= cos_r
+            row += bytes((128, 128, 128, 129)) if not in_sun else rgbe(SUN_L)
+            v = rgbe_decode(row[-4:])
+            if d[1] > 0: e_up += v * d[1] * d_omega
+            if in_sun: e_sun_removed += (v - SUN_THRESHOLD) * d_omega
+        rows.append(bytes(row))
+    path = os.path.join(FIXDIR, 'qa_sun_env.hdr')
+    with open(path, 'wb') as f:
+        f.write(f'#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {SUN_H} +X {SUN_W}\n'.encode('ascii'))
+        for row in rows: f.write(row)
+    return sd, e_up, e_sun_removed
+
+
+def rgbe(v):
+    m, e = math.frexp(v)
+    return bytes((int(m * 256),) * 3 + (e + 128,))
+
+
+def rgbe_decode(b):
+    return (b[0] + 0.5) * math.ldexp(1.0, b[3] - 136) if b[3] else 0.0
+
+
+sun_dir, e_up, e_sun = sun_env()
+plane_albedo = 0.5
+expected = plane_albedo / math.pi * e_up
+print(f'env      qa_sun_env.hdr  E_up {e_up:.5f}  E_sun(extracted) {e_sun:.5f}  expected L {expected:.5f}  '
+      f'double-count L {plane_albedo / math.pi * (e_up + e_sun * sun_dir[1]):.5f}')
+write(os.path.join(FIXDIR, 'qa_sun_expected.json'), {"expected": expected, "eUp": e_up, "eSunExtracted": e_sun,
+      "doubleCounted": plane_albedo / math.pi * (e_up + e_sun * sun_dir[1])})
+
+sun_plane = material('qa_sun_plane', n_mat, plane_albedo, 0.0, 1.0, specular=0.0); n_mat += 1
+light_rot = [-math.degrees(SUN_ELEV), 0.0, 0.0]   # placeholder; the light direction is set from sun_dir below
+for name, threshold, with_light in (('qa_sun_extract', SUN_THRESHOLD, False), ('qa_sun_light', SUN_THRESHOLD, True),
+                                     ('qa_sun_double', 0.0, True)):
+    ents = [camera(n_ent, [0.0, 4.0, 0.0], [-90.0, 0.0, 0.0], 40.0),
+            mesh(n_ent + 1, 'Plane', PLANE, sun_plane, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [8.0, 8.0, 1.0])]
+    if with_light:
+        # Entity forward (-Z after rotation) must point along -sun_dir: yaw then pitch, in degrees.
+        yaw = math.degrees(math.atan2(sun_dir[0], sun_dir[2]))
+        pitch = -math.degrees(math.asin(sun_dir[1]))
+        ents.append(light(n_ent + 2, 'Sun', [0.0, 5.0, 0.0], [pitch, yaw, 0.0], 'directionalLight',
+                          {"color": [1.0, 1.0, 1.0], "intensity": e_sun, "castShadows": True, "shadowing": 1}))
+    n_ent += 3
+    env = dict(FIXTURE_ENV); env['sky'] = dict(env['sky']); env['sky']['sunThreshold'] = threshold
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": env, "entities": ents})
+    write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
+        "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n_scene), "version": 1})
+    n_scene += 1
+    print('scene   ', name)

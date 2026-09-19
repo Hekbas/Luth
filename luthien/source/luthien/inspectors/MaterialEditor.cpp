@@ -43,8 +43,12 @@ namespace Luth
 
         const fs::path metaPath = AssetDatabase::GetMetadata(tex).Path.string() + ".meta";
         MetaFile meta(tex);
-        if (!meta.Load(metaPath) || meta.GetTypeSettings().contains("role")) return;
-        meta.GetTypeSettings()["role"] = (int)role;
+        auto& ts = meta.GetTypeSettings();
+        if (!meta.Load(metaPath)) return;
+        if (ts.contains("role") && !ts.value("role_inferred", false)) return;   // a role someone chose stays
+        if (ts.contains("role") && ts["role"].get<int>() == (int)role) return;
+        ts["role"] = (int)role;
+        ts.erase("role_inferred");
         meta.Save(metaPath);
 
         const fs::path artifactPath = AssetDatabase::GetArtifactPath(tex);
