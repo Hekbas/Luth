@@ -1,6 +1,7 @@
 #include "lepch.h"
 #include "luthien/widgets/Properties.h"
 #include "luthien/EditorColors.h"
+#include "luth/resources/Image.h"
 
 #include <imgui.h>
 #include <imgui/imgui_internal.h>
@@ -274,6 +275,39 @@ namespace Luth::UI
         ImGui::PopItemWidth();
         return st;
     }
+
+    bool ColorEditLinear(const char* id, float* rgba, int components, ImGuiColorEditFlags flags)
+    {
+        float shown[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        for (int c = 0; c < components; ++c)
+            shown[c] = (c < 3) ? Image::LinearToSrgb(std::max(rgba[c], 0.0f)) : rgba[c];
+        const bool changed = (components == 4) ? ImGui::ColorEdit4(id, shown, flags) : ImGui::ColorEdit3(id, shown, flags);
+        if (changed)   // untouched values are not round-tripped, so they never drift
+            for (int c = 0; c < components; ++c)
+                rgba[c] = (c < 3) ? Image::SrgbToLinear(std::max(shown[c], 0.0f)) : shown[c];
+        return changed;
+    }
+
+    template<typename V>
+    static EditState PropertyColorLinearT(const char* label, V& value)
+    {
+        PropertyLabel(label);
+        std::string id = "##" + std::string(label);
+        V pre = value;
+
+        bool changed = ColorEditLinear(id.c_str(), &value.x, (int)V::length());
+        ImGuiID itemId = ImGui::GetItemID();
+
+        EditState st{ changed, false, itemId };
+        if (ImGui::IsItemActivated())            SaveItemPreEdit<V>(itemId, pre);
+        if (ImGui::IsItemDeactivatedAfterEdit()) st.committed = true;
+
+        ImGui::PopItemWidth();
+        return st;
+    }
+
+    EditState PropertyColorLinear(const char* label, Vec3& value) { return PropertyColorLinearT(label, value); }
+    EditState PropertyColorLinear(const char* label, Vec4& value) { return PropertyColorLinearT(label, value); }
 
     EditState PropertyCombo(const char* label, int& currentIndex, const char* const items[], int count)
     {

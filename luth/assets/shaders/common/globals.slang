@@ -40,6 +40,10 @@ public struct GlobalUniforms
     public float4x4 invViewProjection;         // depth -> world. APPENDED; never insert mid-struct (inline-prefix shaders desync)
     public float4x4 prevInvViewProjection;     // prev depth -> world; DI temporal BASIC reprojects the previous surface
     public float4   prevCameraPos;             // xyz = last frame's camera pos; DI temporal domain view vector
+    public float4   exposureParams;            // x = preExposure (in every emitter), y = history rescale, z = exposure, w = EV100
+    public float4   skyParams;                 // x = cos(yaw), y = sin(yaw), z = cos(sun angular radius)
+    public float4   sunDisk;                   // xyz = pre-exposed sun disk radiance (camera rays only), w = 1 if a sun exists
+    public float4   sunToward;                 // xyz = unit direction toward the sun
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;
@@ -53,4 +57,18 @@ public struct GlobalUniforms
 public float2 DejitterReconUV(float2 uv, float2 jitterPx)
 {
     return (ubo.viewportSize.x > 0.0) ? (uv - jitterPx / ubo.viewportSize) : uv;
+}
+
+// Every sky lookup takes a world direction through the scene sky's yaw (SceneEnvironment.sky.rotationDeg), so a
+// rotation needs no re-bake. The extracted sun is placed at the inverse rotation (RenderSnapshot.cpp).
+public float3 SkyDir(float3 w)
+{
+    const float c = ubo.skyParams.x, s = ubo.skyParams.y;
+    return float3(c * w.x + s * w.z, w.y, -s * w.x + c * w.z);
+}
+
+// The visible sun disk, for camera rays only: lighting takes the sun as the analytic directional light.
+public float3 SunDisk(float3 w)
+{
+    return (ubo.sunDisk.w > 0.0 && dot(w, ubo.sunToward.xyz) >= ubo.skyParams.z) ? ubo.sunDisk.xyz : float3(0.0);
 }

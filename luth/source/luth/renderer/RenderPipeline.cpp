@@ -822,8 +822,6 @@ namespace Luth
             cf.capturedPrefiltered    = m_Lighting.GetPrefilteredMap();
             cf.capturedBRDF           = m_Lighting.GetBRDFLut();
             cf.capturedGTAOFinal      = m_CurrentViewResources ? m_CurrentViewResources->gtaoFinal : nullptr;
-            cf.capturedIblIntensity   = view.camera.iblIntensity;
-            cf.capturedSkyboxIntensity = view.camera.skyboxIntensity;
             // Resolve descendants once at capture; replay reads this without touching m_CurrentView (stack-allocated, dangles in Frozen).
             {
                 std::unordered_set<entt::entity> resolved;
@@ -1076,7 +1074,7 @@ namespace Luth
     void RenderPipeline::UpdatePostProcessUBO() { m_PostProcess.UpdateUBO(); }
     void RenderPipeline::UpdateGTAOUBO()        { m_GTAO.UpdateUBO(); }
 
-    void RenderPipeline::ReloadSkybox(const fs::path& hdrPath)
+    void RenderPipeline::ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold)
     {
         std::vector<VkDescriptorSetLayout> geoLayouts = {
             m_Global.GetSetLayout(),
@@ -1086,7 +1084,7 @@ namespace Luth
             BoneMatrixBuffer::GetDescriptorSetLayout(),
             m_Geometry.GetSet5Layout()
         };
-        m_Lighting.ReloadSkybox(hdrPath, geoLayouts);
+        m_Lighting.ReloadSkybox(hdrPath, geoLayouts, sunThreshold);
 
         // Rewrite Set 0 IBL bindings on every cached view (new textures behind the old views).
         GlobalViewWriteContext ctx{};

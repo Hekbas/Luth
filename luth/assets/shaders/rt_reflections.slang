@@ -3,6 +3,7 @@
 // sharp environment on miss. Outputs lobe-mean incoming radiance (rgb) + world hitDist (a) for the
 // specular denoiser; pbr.frag composites it. Opaque-only. see arch/rendering-pipeline.md
 import globals;
+import clamp_stats;
 import restir_common;       // light structs + PCG/luminance/oct + PointLightRadiance
 import restir_gi_common;    // BranchlessONB + GI_PI
 import brdf;                // SampleGGXVNDF (Heitz 2018)
@@ -34,7 +35,7 @@ struct PC
     int          dispatchH;
     GtGeomEntry* geomTable;
     float        minLobeAlpha;   // GGX rough^2 floor: near-mirror 1-spp point-samples bright hits -> fireflies
-    float        neeClamp;       // luminance cap on the point-light NEE term (the x-count un-pdf spike)
+    float        _pad0;          // was neeClamp: reflections keep one firefly control (fireflyClamp)
 };
 [[vk::push_constant]] PC pc;
 
@@ -86,12 +87,9 @@ float3 ShadeHit(float3 xs, HitSurface hs, inout uint seed)
         float ndl = max(dot(ns, s.L), 0.0);
         if (ndl > 0.0 && Visible(xs, hs.ng, s.L, ShadowTMax(lightIndex, s.dist, ubo.rtShadowParams.y, ubo.rtShadowParams.z)))
         {
-            // invSourcePdf undoes the alias/uniform pick pdf; that single-light lottery is the NEE spike
-            // source, so clamp this term (not sun/emission/IBL) before it enters the 1-spp reflection.
-            float3 nee  = (diffAlb / GI_PI) * s.Li * ndl * invSourcePdf;
-            float  nlum = Luminance(nee);
-            if (nlum > pc.neeClamp) nee *= pc.neeClamp / nlum;
-            Lo += nee;
+            // invSourcePdf undoes the alias/uniform pick pdf; any spike it makes is caught by the path's one
+            // firefly control on the final Li below.
+            Lo += (diffAlb / GI_PI) * s.Li * ndl * invSourcePdf;
         }
     }
     DirectionalLightData dl = LoadDirLight();
@@ -102,7 +100,7 @@ float3 ShadeHit(float3 xs, HitSurface hs, inout uint seed)
         if (ndlSun > 0.0 && Visible(xs, hs.ng, Lsun, 1.0e30))
             Lo += (diffAlb / GI_PI) * dl.color * dl.intensity * ndlSun;
     }
-    Lo += u_IrradianceMap.SampleLevel(ns, 0.0).rgb * diffAlb * ubo.iblIntensity * hs.ao;
+    Lo += u_IrradianceMap.SampleLevel(SkyDir(ns), 0.0).rgb * diffAlb * ubo.iblIntensity * hs.ao;
     return Lo;
 }
 
@@ -151,7 +149,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (rq.CommittedStatus() == COMMITTED_NOTHING)
     {
         // Miss -> SHARP environment along R (LOD 0; the VNDF already spread R), x iblIntensity.
-        Li      = (pc.envReady != 0u) ? u_EnvironmentMap.SampleLevel(R, 0.0).rgb * ubo.iblIntensity : float3(0.0);
+        Li      = (pc.envReady != 0u) ? u_EnvironmentMap.SampleLevel(SkyDir(R), 0.0).rgb * ubo.iblIntensity : float3(0.0);
         hitDist = pc.maxRayDistance;
     }
     else
@@ -167,15 +165,14 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             float  tw  = hs.transmission * (1.0 - hs.metalness);
             float  Fg  = F_Dielectric(abs(dot(hs.ns, R)), hs.frontFace ? (1.0 / hs.ior) : hs.ior);
-            float3 thr = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(R, hs.roughness * 4.0).rgb * ubo.iblIntensity : float3(0.0);
+            float3 thr = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(SkyDir(R), hs.roughness * 4.0).rgb * ubo.iblIntensity : float3(0.0);
             Li = lerp(Li, Li * Fg + (1.0 - Fg) * thr, tw);   // achromatic transmitted env (tint = absorption, not albedo)
         }
         hitDist = tHit;
     }
 
-    // Firefly clamp the 1-spp radiance before the temporal denoiser.
-    float lum = Luminance(Li);
-    if (lum > pc.fireflyClamp) Li *= pc.fireflyClamp / lum;
+    // The path's one firefly control: the 1-spp radiance before the temporal denoiser.
+    Li = ClampAndReport(CLAMP_REFL, Li, Luminance(Li), pc.fireflyClamp);
 
     u_Refl[uint2(pixel)] = float4(Li, hitDist);
 }

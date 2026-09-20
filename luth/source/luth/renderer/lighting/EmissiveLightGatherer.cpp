@@ -1,6 +1,7 @@
 #include "luthpch.h"
 #include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/renderer/lighting/EmissiveLightGatherer.h"
+#include "luth/renderer/PhotometricUnits.h"
 #include "luth/renderer/lighting/EmissiveLight.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/renderer/material/Material.h"
@@ -74,11 +75,14 @@ namespace Luth
                 const Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
                 if (img.valid && img.width > 0 && img.height > 0)
                 {
+                    // Emissive maps are Color role: average the decoded radiance, not the sRGB code values.
+                    f32 lut[256];
+                    for (int v = 0; v < 256; ++v) lut[v] = Image::SrgbToLinear(v / 255.0f);
                     f64 sum[3] = {};
                     const size_t n = size_t(img.width) * img.height;
                     for (size_t i = 0; i < n; ++i)
-                        for (int c = 0; c < 3; ++c) sum[c] += img.pixels[i * 4 + c];
-                    avg = Vec3(f32(sum[0] / (255.0 * n)), f32(sum[1] / (255.0 * n)), f32(sum[2] / (255.0 * n)));
+                        for (int c = 0; c < 3; ++c) sum[c] += lut[img.pixels[i * 4 + c]];
+                    avg = Vec3(f32(sum[0] / n), f32(sum[1] / n), f32(sum[2] / n));
                 }
                 TextureAverages& av = Averages();
                 bool first = false;
@@ -168,7 +172,8 @@ namespace Luth
             Vec3 texAvg(1.0f);
             if (const MapInfo* em = EmissiveMap(mat))
                 if (!EmissiveTextureAverage(em->Uuid, texAvg)) texAvg = Vec3(1.0f);
-            return mat.GetEmissiveColor() * mat.GetEmissiveStrength() * texAvg * HarnessRenderSettings::Get().emissive;
+            return mat.GetEmissiveColor() * mat.GetEmissiveStrength() * texAvg * HarnessRenderSettings::Get().emissive
+                 * HarnessRenderSettings::Get().scale;
         };
 
         // Hash everything the list depends on: each emissive instance's transform, radiance and whether its
@@ -192,6 +197,10 @@ namespace Luth
         for (const auto& p : lights.points) { mixF(p.color.x); mixF(p.color.y); mixF(p.color.z); mixF(p.intensity); }
         mix(lights.points.size());
         mixF(settings.minPowerLum);
+        // The power floor is judged in exposed units, so the same triangles survive at any EV and emitter scale.
+        const f32 floorExposure = Units::ExposureFromEV100(snapshot.environment.exposure.ev100
+                                                           + HarnessRenderSettings::Get().evOffset);
+        mixF(floorExposure);
         if (h == m_LastHash) return;   // static scene: keep cached tris/alias/emitters
         m_LastHash = h;
 
@@ -227,7 +236,7 @@ namespace Luth
                 const Vec3 e2 = Vec3(W * Vec4(V[i2].Position, 1.0f)) - p0;
                 const f32  area = 0.5f * Math::Length(Math::Cross(e1, e2));
                 if (area <= 1e-8f) continue;                          // degenerate triangle
-                if (Math::TwoPi<f32> * area * leLum < settings.minPowerLum) continue;
+                if (Math::TwoPi<f32> * area * leLum * floorExposure < settings.minPowerLum) continue;
                 lights.tris.push_back({ p0, area, e1, 0.0f, e2, 0.0f, avgLe, 0.0f });
             }
             if (lights.tris.size() > trisBefore) lights.emitterEntities.push_back(m.entity);

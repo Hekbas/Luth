@@ -3,6 +3,7 @@
 // termination, emission + environment-on-miss, progressively accumulated to an fp32 running mean.
 // see arch/rendering-pipeline.md
 import globals;
+import clamp_stats;
 import restir_common;       // light structs + PCG/luminance + PointLightRadiance
 import restir_gi_common;    // BranchlessONB + SampleCosHemisphere + GI_PI
 import brdf;                // Cook-Torrance + GGX-VNDF sampling + lobe pdfs
@@ -52,7 +53,8 @@ float3 SampleEnv(float3 dir, bool isBackdrop)
 {
     if (pc.envReady == 0u) return float3(0.0);
     const float weight = isBackdrop ? ubo.skyboxIntensity : ubo.iblIntensity;
-    return u_EnvironmentMap.SampleLevel(dir, 0.0).rgb * weight;
+    // The sun disk only for the camera ray: every deeper vertex meets the sun through NEE (delta light).
+    return u_EnvironmentMap.SampleLevel(SkyDir(dir), 0.0).rgb * weight + (isBackdrop ? SunDisk(dir) : float3(0.0));
 }
 
 // Shadow ray: true iff `dir` is unoccluded from x up to maxDist (Wächter-Binder geometric-normal offset).
@@ -409,11 +411,8 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
             float3 envContrib = throughput * SampleEnv(rd, bounce == 0u);
             // fireflyClamp <= 0 is the UNBIASED reference mode: no clamping at all. Guarded explicitly
             // because `lum > 0` would otherwise scale every sample to zero.
-            if (bounce > 0u && !specularPath && pc.fireflyClamp > 0.0)   // a glass-only path keeps the refracted env sharp
-            {
-                float lum = Luminance(envContrib);
-                if (lum > pc.fireflyClamp) envContrib *= pc.fireflyClamp / lum;
-            }
+            if (bounce > 0u && !specularPath)   // a glass-only path keeps the refracted env sharp
+                envContrib = ClampAndReport(CLAMP_PT, envContrib, Luminance(envContrib), pc.fireflyClamp);
             radiance += envContrib;
             break;
         }
@@ -448,11 +447,8 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         LobeProbs lp = ComputeLobeProbs(V, s, surf);
         float3 contrib = throughput * (emitted + DirectLighting(x, V, s, surf, lp, seed));
         // Firefly clamp INDIRECT contributions only (primary direct/emission stays unbiased).
-        if (bounce > 0u && pc.fireflyClamp > 0.0)   // <= 0 = unbiased reference; see the env clamp above
-        {
-            float lum = Luminance(contrib);
-            if (lum > pc.fireflyClamp) contrib *= pc.fireflyClamp / lum;
-        }
+        if (bounce > 0u)   // fireflyClamp <= 0 = unbiased reference: ClampAndReport only counts
+            contrib = ClampAndReport(CLAMP_PT, contrib, Luminance(contrib), pc.fireflyClamp);
         radiance += contrib;
         specularPath = specularPath && (surf.transmission > 0.0);   // a non-glass hit ends the sharp-env exemption
 

@@ -200,6 +200,26 @@ namespace Luth
         // by WriteClusterVizView at AllocateViewResources time.
         VkDescriptorSet clusterVizDescSet = VK_NULL_HANDLE;
 
+        // Camera exposure for this view, resolved once per frame before any pass records (GlobalSubsystem).
+        // preExposure scales every emitter on its way to the GPU, so stored radiance is already exposed;
+        // prevPreExposure rescales histories written under last frame's value. preExposure 0 = fresh view.
+        struct ExposureState
+        {
+            f32 ev100           = 0.0f;
+            f32 exposure        = 1.0f;   // displayed: preExposure x 2^compensation
+            f32 preExposure     = 0.0f;
+            f32 prevPreExposure = 0.0f;
+        } exposure;
+
+        // Clamped-energy stats (common/clamp_stats.slang): one slot per frame in flight (64 B used, strided to the
+        // largest minStorageBufferOffsetAlignment Vulkan allows), reserved tag,
+        // host-mapped. A slot is read back when it comes round again, i.e. after its frame retired.
+        // Paths: 0 DI specular, 1 GI, 2 reflections, 3 path tracer.
+        static constexpr u32 kClampStatsSlotBytes = 256;
+        Memory::GPUSubRegion clampStats{};
+        u32 clampStatsTag = 0;
+        struct ClampReadout { f64 seen[4] = {}; f64 removed[4] = {}; } clampLatest;
+
         // Per-view previous-frame view-projection; feeds ubo.prevViewProjection for motion vectors.
         // GlobalSubsystem::m_CachedViewProj is shared across views, so multi-view rendering (Scene +
         // Game panel) cross-contaminates the prev-VP. Per-view storage keeps each view's prev-VP
@@ -379,6 +399,7 @@ namespace Luth
         // FNV hash of the reset inputs (camera VP + scene instances + lights + settings + manual salt)
         // at the last accumulating frame. A mismatch this frame zeroes the accumulation. 0 means frame 0 resets.
         u64                      ptResetHash = 0;
+        u32                      ptSeedBase  = 0;   // seed of the current accumulation's first sample
 
         // RT specular reflections. reflRadiance = viewport-sized RGBA16F STORAGE+SAMPLED;
         // rgb = demodulated specular radiance (Li*F*G1 / Fenv), a = hitDist. The trace writes every
@@ -432,7 +453,8 @@ namespace Luth
         void PrepareForTargets(FrameTargets& targets);
 
         // Reload the environment HDR -> irradiance + prefiltered cubemaps + BRDF LUT.
-        void ReloadSkybox(const fs::path& hdrPath);
+        void ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold = 0.0f);
+        const ExtractedSun& GetSkySun() const { return m_Lighting.GetSkySun(); }
 
         // Per-frame CPU-side GPU state prep. Called from RenderingSystem::RenderToView before the graph
         // executes. The CascadeData + DirectionalLightShadowParams are produced by LightingSystem and cached
@@ -478,6 +500,10 @@ namespace Luth
         ViewResources*       GetCurrentViewResources()       { return m_CurrentViewResources; }
         const ViewResources* GetCurrentViewResources() const { return m_CurrentViewResources; }
 
+        // Clamped-energy stats of the most recently read back view (editor readout, harness metrics).
+        const ViewResources::ClampReadout& GetLastClampReadout() const { return m_LastClampReadout; }
+        void SetLastClampReadout(const ViewResources::ClampReadout& c) { m_LastClampReadout = c; }
+
         // Subsystem accessors: preferred path for cross-subsystem reads.
         GlobalSubsystem&         GetGlobal()         { return m_Global; }
         const GlobalSubsystem&   GetGlobal()   const { return m_Global; }
@@ -508,6 +534,7 @@ namespace Luth
         // Active RenderView + ViewResources for the current Execute call.
         // Passes read these instead of taking the view as a parameter.
         const RenderView*  m_CurrentView          = nullptr;
+        ViewResources::ClampReadout m_LastClampReadout{};
         ViewResources*     m_CurrentViewResources = nullptr;
 
         // Per-view resource cache. Entries are owned here; panels call ReleaseViewResources on destruction.

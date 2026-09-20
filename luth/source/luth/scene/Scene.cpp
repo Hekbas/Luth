@@ -31,6 +31,7 @@ namespace Luth
     {
         ReleaseAllAssets();
         ClearPreservingAssets();
+        m_Environment = {};
     }
 
     void Scene::ClearPreservingAssets()

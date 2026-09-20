@@ -26,8 +26,9 @@ namespace Luth
     {
         Mat4 skyReproj;
         f32  temporalAlpha;
+        f32  historyScale;   // preExposure / last frame's (the history is stored pre-exposed)
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 68,
+    static_assert(sizeof(TaaResolvePushConstants) == 72,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -338,21 +339,26 @@ namespace Luth
         PostProcessUBO ubo{};
         ubo.bloomThreshold      = s.bloomThreshold;
         ubo.bloomIntensity      = s.bloomIntensity;
-        ubo.exposure            = s.exposure;
+        // Scene colour arrives pre-exposed; only the compensation (and a future auto-exposure delta) remain.
+        ubo.exposure            = (vr->exposure.preExposure > 0.0f) ? vr->exposure.exposure / vr->exposure.preExposure : 1.0f;
         ubo.contrast            = s.contrast;
         ubo.saturation          = s.saturation;
         // Data debug modes (normals/IDs/[0,1] channels) must not be tonemapped or graded; a negative
-        // tonemapOp tells postprocess.slang to skip straight to the sRGB encode. PT forces the lit path.
+        // look tells postprocess.slang to skip straight to the encode. PT forces the lit path.
         const ShadeMode ppShadeMode = (m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace)
                                       ? ShadeMode::Lit : m_Pipeline->GetSystem().GetShadeMode();
-        ubo.tonemapOp           = IsDataDebugMode(ppShadeMode) ? -1 : static_cast<int>(s.tonemapOp);
+        ubo.look                = IsDataDebugMode(ppShadeMode) ? -1 : static_cast<int>(s.look);
+        // The swapchain is SDR: peak and paper white coincide until an HDR output path exists, so the parametrised
+        // AgX runs at ratio 1 whatever the stored display settings say.
+        ubo.peakRatio           = 1.0f;
+        ubo.transfer            = static_cast<i32>(s.displayTransfer);
         ubo.vignetteAmount      = s.vignetteAmount;
         ubo.vignetteHardness    = s.vignetteHardness;
         ubo.grainAmount         = s.grainAmount;
         ubo.chromaticAberration = s.chromaticAberration;
         ubo.time                = Time::GetTime();
         ubo.injectMode          = HarnessRenderSettings::Get().inject;
-        ubo.frameIndex          = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
+        ubo.frameIndex          = Renderer::GetFrameData()->GetSeedFrameIndex();
         ubo.viewportSize[0]     = vr->width;
         ubo.viewportSize[1]     = vr->height;
 
@@ -980,6 +986,8 @@ namespace Luth
                 TaaResolvePushConstants pc{};
                 pc.skyReproj     = m_Pipeline->GetGlobal().GetCachedSkyReproj();
                 pc.temporalAlpha = sys.GetPostProcessSettings().taaTemporalAlpha;
+                pc.historyScale  = (vr->exposure.prevPreExposure > 0.0f)
+                                 ? vr->exposure.preExposure / vr->exposure.prevPreExposure : 1.0f;
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

@@ -154,6 +154,7 @@
 | v3.13.3 | `frame-floor` | Measured GPU-bound perf slice: half-res ReSTIR DI + GI by default (empty scene 1080p 5.95 -> 4.09 ms, reflections stay full-res since specular upscales worst), swapchain sized frames-in-flight + 1 (~5%), render-graph snapshot detail captured only on request; headless `--bench` frame-time harness with `--half` / `--present` A/B flags + `empty.luth` fixture, GPU wall span + lifetime PSO count. Part of #164 | 2026-09-09 |
 | v3.14.0 | `render-quality-harness` | Scores the renderer against its own path tracer instead of eyeballing it: linear-HDR relMSE/p99/SSIM + error maps, deterministic captures, render-settings persistence with `--set`, emissive NEE + MIS making the PT a valid oracle, and gated white-furnace fixtures. Found three lighting defects, none of them the denoiser: GI dropped sky-on-miss, env specular/sheen/coat applied unoccluded (a 0.05 additive floor owning every shadowed pixel), and one-bounce transport depth (sized, not fixed: +21% semi-open, up to 17x enclosed). Sponza relMSE 0.514 -> 0.165. Closes #180 | 2026-09-10 |
 | v3.15.0 | `fidelity-baseline` | First fidelity effort: closed-form furnace fixtures, unbiased `--reference` PT, display/temporal metrics and a validation gate, then a defect sweep (split-sum F0*A+B, neutral AgX, TLAS binding, ReSTIR hygiene, posed-bounds culling, editor safety). Baseline: metal furnace loses 1-64% on both paths (BSDF, not integrator). Closes #181 | 2026-12-09 |
+| v3.16.0 | `signal-correctness` | Fidelity Phase 1: colour textures decode from sRGB by role (`*_SRGB`, linear-light mips), photometric lights with per-view EV100 and pre-exposure at the emitters (histories rescaled, one firefly clamp per path with clamped-energy stats), one AgX display transform, scene-owned sky with the sun extracted once; v1 content converts at EV 14. Gates: grey patches 0.27%, x100 scale relMSE 6e-10, sun once -0.3% (PT). Closes #182 | 2026-12-09 |
 
 ---
 
@@ -168,7 +169,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | Order | Effort | Issue | Size | Notes |
 |---|---|---|---|---|
 | 1 | `fidelity-baseline` ✅ | [#181](https://github.com/Hekbas/Luth/issues/181) | XL | v3.15.0: harness that sees shared errors (unbiased PT, closed-form fixtures, display/temporal metrics, validation gate) + cheap defect sweep |
-| 2 | `signal-correctness` | NEW | L | sRGB decode by texture role, units + exposure with pre-exposure, exposure-relative clamps, one display transform, sky environment + sun |
+| 2 | `signal-correctness` ✅ | [#182](https://github.com/Hekbas/Luth/issues/182) | L | v3.16.0: sRGB decode by role, photometric units + pre-exposed EV100, one clamp per path, one AgX display transform, scene sky with one sun |
 | 3 | `single-path-contracts` | NEW | XL | One light record/module + visibility entry point, finished-surface function, energy-conserving BSDF on every path |
 | 4 | `persistence-slice` | NEW | M | Scene-global resource class, per-view reset event, history validity |
 | 5 | `world-space-lighting` | NEW | XL | Radiance cache with feedback, environment importance sampling, rough-specular from the cache |
@@ -280,7 +281,7 @@ Agreed forward order (2026-06-14) — dependency-clean, **params as the keystone
 - **`surface-detail` (v3.11.0) ✅:** `parallax-occlusion` first (adds the `TangentViewDir` fetch getter, foundation), then `decals` (UV-space; blood/grime, Bhaal-thematic).
 - **`shading-models` (v3.12.0) ✅:** `clear-coat`+`anisotropy`, then `dielectric-transmission` (RT refraction, closes the transparent-as-opaque gap), `sheen-cloth`, `subsurface-skin`; each extends `MaterialInputs` + `brdf.slang`, raster==RT.
 - **`material-authoring-redesign` (v3.13.0) ✅:** consolidation over the locked surface (not a rewrite) — terminology (dielectric F0 via IOR + `specular`, `thickness` split into glass + `subsurfaceThickness`, `scatterRadius`→`subsurfaceRadius`, glossary) → HDRP-style inspector IA (Base group, packed Mask Map, feature-gated lobes) → graph-declared (Blackboard) inputs (`MaterialGraph::properties` + `PropertyRef`, declared textures via `gMatTexParams` lifting the fixed-8-map ceiling, raster==RT==PT). Closes #177.
-- **`virtual-texturing`:** unscheduled; v3.14.0 shipped `render-quality-harness` instead, and whether VT stays on the plan is owner decision 6 in `reviews/fidelity/REPORT.md`.
+- **`virtual-texturing`:** dropped (fidelity REPORT decision 6, 2026-12-09): levels stay resident under a texture budget, so streaming-scale texturing is not needed.
 - **`hair` deferred out of arc** to the character vertical (asset-gated on hair geometry/cards).
 - **Fable5** drives the BRDF/BTDF derivation + raster==RT seam on each shading-model effort; normal model for surface-detail plumbing (Fable5 verify pass on POM's raymarch).
 
@@ -299,7 +300,7 @@ Agreed forward order (2026-06-14) — dependency-clean, **params as the keystone
 | M4 shading | `sheen-cloth` ✅ | M | Estevez17: Charlie NDF + paper soft-V + analytic energy comp; `MaterialInputs`/`GPUMaterialData` 128->144 B, sheen lobe under the coat on the shared `SurfaceBRDF`, raster==RT (analytic + IBL env + PathTrace, no new PT RNG draw); graph pins + glTF import; DI/reflections keep the primary surface sheen-free (Option A). Shipped on `feat/shading-models`. |
 | M4 shading | `subsurface-skin` ✅ | L | Jimenez15/Burley skin/wax/marble: a local diffusion-profile diffuse (Burley wrap + Frostbite thickness translucency) on the shared `SurfaceBRDF`, `MaterialInputs`/`GPUMaterialData` 144->160 B; PT random-walk oracle (Chiang albedo->sigma, collision walk reusing the glass medium), raster==RT, RNG-stream bit-identical at subsurfaceColor 0; subsurface + thickness texture maps + graph pins. Closes the shading-models sub-arc (v3.12.0). Shipped on `feat/shading-models`. |
 | M4 shading | `hair` | L | Marschner03 / Karis16 — needs hair geometry/cards (= the deferred `character-shading`). |
-| M5 texturing | `virtual-texturing` | XL | Streaming-scale texturing; unscheduled (fidelity REPORT decision 6). The sRGB-authoring revisit moved to `signal-correctness`. |
+| M5 texturing | ~~`virtual-texturing`~~ | XL | Dropped (fidelity REPORT decision 6): a resident level under a VRAM budget needs no streaming texturing. The sRGB revisit moved to `signal-correctness`. |
 
 ### Gameplay enablement
 

@@ -134,6 +134,7 @@ namespace Luth
                         ts["filter_min"] = m_MinFilter;
                         ts["filter_mag"] = m_MagFilter;
                         ts["role"] = m_Role;
+                        ts.erase("role_inferred");
                         ts["compression"] = kCompKeys[m_Compression];
                         ts["compression_quality"] = m_CompressionQuality;
                         meta.Save(metaPath);

@@ -27,6 +27,8 @@ float4 main(FIn i) : SV_Target
     const float3 L = normalize(float3(0.5, 1.0, 0.7));
     float diffuse = max(dot(normalize(i.vNormal), L), 0.0);
     float3 ambient = base * 0.25;
-    float3 emission = pc.emissive.rgb * pc.emissive.a;
-    return float4(ambient + diffuse * base * 0.75 + emission, 1.0);
+    // Emissive strength is in nits; show it at the reference exposure, EV100 14 (PhotometricUnits.h).
+    float3 emission = pc.emissive.rgb * pc.emissive.a * (1.0 / 19660.8);
+    // The RGBA8 UNORM thumbnail goes straight to ImGui, so encode here (textures arrive decoded to linear).
+    return float4(pow(saturate(ambient + diffuse * base * 0.75 + emission), 1.0 / 2.2), 1.0);
 }

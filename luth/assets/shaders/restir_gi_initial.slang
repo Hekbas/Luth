@@ -3,6 +3,7 @@
 // radiance L_o toward x_v (single-light NEE), store a GI reservoir (M=1). Reconnection Jacobian is applied
 // later (temporal/spatial reuse), never here. AsyncCompute. see arch/rendering-pipeline.md
 import globals;
+import clamp_stats;
 import restir_common;
 import restir_gi_common;
 import material;
@@ -115,13 +116,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         // rt_reflections already sample env here; GI was the one consumer that discarded it.
         // Scaled by iblIntensity (the lighting weight), not skyboxIntensity (the backdrop weight).
         // pbr_shade subtracts ibl.diffuseIBL when GI is on so the sky is not counted twice.
-        float3 Lsky = u_PrefilteredEnv.SampleLevel(d, 0.0).rgb * ubo.iblIntensity;
+        float3 Lsky = u_PrefilteredEnv.SampleLevel(SkyDir(d), 0.0).rgb * ubo.iblIntensity;
 
         // Same generation-time clamp the hit path applies: an env map's sun disk is a small very bright
         // solid angle, which is a firefly under cosine sampling. NOTE this now bounds overall sky
         // brightness too, so maxIndirect (default 10) may need raising for a bright environment.
-        float lumSky = Luminance(Lsky);
-        if (lumSky > pc.maxIndirect) Lsky *= pc.maxIndirect / lumSky;
+        Lsky = ClampAndReport(CLAMP_GI, Lsky, Luminance(Lsky), pc.maxIndirect);
 
         float3 xs    = worldPos + d * GI_SKY_DIST;
         float  pHat  = GiTargetFunction(xs, Lsky, worldPos, Nv);
@@ -199,9 +199,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // Firefly clamp on the secondary radiance before it enters spatiotemporal reuse.
-    float lum = Luminance(Lo);
-    if (lum > pc.maxIndirect) Lo *= pc.maxIndirect / lum;
+    // The path's one firefly control, on the secondary radiance before it enters spatiotemporal reuse (the
+    // sky-on-miss branch above applies the same control to its sample).
+    Lo = ClampAndReport(CLAMP_GI, Lo, Luminance(Lo), pc.maxIndirect);
 
     // Single-candidate reservoir; GIReservoirUpdate seeds the sample even at w=0 (a valid x_s; see
     // restir_gi_common). W -> 1/pdf when lit (target cancels in finalize), 0 when unlit.

@@ -1,6 +1,7 @@
 // Infinite world-space grid (fractal LOD). Reconstructs the world ray per fragment, intersects Y=0, draws
 // three crossfading grid decades. Reuses fullscreen vert. GridGlobals mirrors GlobalUniforms (Set 0 b0).
 import globals;
+import color;
 
 [[vk::binding(1, 0)]] Sampler2D u_SceneDepth;
 
@@ -137,6 +138,6 @@ float4 main(FIn i) : SV_Target
     if (color.a <= 0.001) discard;
     // Drawn over the display-encoded output (after the composite), so encode the authored linear colour
     // with the composite's 2.2 curve; blending in encoded space is the usual overlay convention.
-    color.rgb = pow(saturate(color.rgb), float3(1.0 / 2.2));
+    color.rgb = DisplayEncode(color.rgb, TRANSFER_GAMMA22);   // composited over the encoded LDR image
     return color;
 }

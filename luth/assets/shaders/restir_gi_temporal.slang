@@ -88,6 +88,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         int2 pPix = clamp(int2(prevUV * float2(size)), int2(0), size - int2(1));
         GIReservoir pr = prevRes[uint(pPix.y) * uint(size.x) + uint(pPix.x)];
+        pr.sampleRadiance *= ubo.exposureParams.y;   // stored pre-exposed; W is scale-free and stays
 
         float3 pN = OctDecode(float2(f16tof32(pr.visNormalPacked & 0xFFFFu), f16tof32(pr.visNormalPacked >> 16u)));
         bool valid = pr.M > 0u

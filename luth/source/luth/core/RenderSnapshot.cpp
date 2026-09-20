@@ -25,9 +25,12 @@ namespace Luth
         LH_PROFILE_FUNCTION();
 
         out.Clear();
+        out.environment = scene.GetEnvironment();
 
         auto& registry = scene.Registry();
         auto* renderingSystem = SystemRegistry::GetSystem<RenderingSystem>();
+        // Written by App::SyncSkyEnvironment on the main thread before stages dispatch; stable here.
+        if (renderingSystem) out.skySun = renderingSystem->GetPipeline().GetSkySun();
 
         // ---- Mesh draws ----
         // One row per (WorldTransform + MeshRenderer) entity with a valid model + mesh index. boneOffset is
@@ -115,6 +118,27 @@ namespace Luth
         }
 
         // ---- Directional light (first-wins) ----
+        // The sun exists exactly once: an authored DirectionalLight, or else the sun extracted from the sky
+        // (which the sky maps no longer contain either way). see SkyExtraction.h
+        auto fillSun = [&](const Vec3& direction, const Vec3& color, f32 intensity, const Component::DirectionalLight& dl) {
+            out.directionalLight.present                 = true;
+            out.directionalLight.direction              = direction;
+            out.directionalLight.color                  = color;
+            out.directionalLight.intensity              = intensity;
+            out.directionalLight.castShadows            = dl.CastShadows;
+            out.directionalLight.shadowBias             = Vec4(dl.ShadowBias[0], dl.ShadowBias[1],
+                                                               dl.ShadowBias[2], dl.ShadowBias[3]);
+            out.directionalLight.shadowNormalBias       = Vec4(dl.ShadowNormalBias[0], dl.ShadowNormalBias[1],
+                                                               dl.ShadowNormalBias[2], dl.ShadowNormalBias[3]);
+            out.directionalLight.splitLambda            = Math::Clamp(dl.SplitLambda, 0.0f, 1.0f);
+            out.directionalLight.shadowDistance         = dl.ShadowDistance;
+            out.directionalLight.stabilizeCascades      = dl.StabilizeCascades;
+            out.directionalLight.cascadeBlendWidth      = Math::Clamp(dl.CascadeBlendWidth, 0.0f, 1.0f);
+            out.directionalLight.debugVisualizeCascades = dl.DebugVisualizeCascades;
+            out.directionalLight.shadowing              = dl.Shadowing;
+            out.directionalLight.rtOriginEpsilon        = dl.RtOriginEpsilon;
+            out.directionalLight.rtNormalEpsilon        = dl.RtNormalEpsilon;
+        };
         {
             auto view = registry.view<Component::WorldTransform, Component::DirectionalLight>();
             for (auto [entity, wt, dl] : view.each())
@@ -122,23 +146,20 @@ namespace Luth
                 if (!wt.ActiveInHierarchy) continue;
                 ++out.directionalLight.count;
                 if (out.directionalLight.present) continue;   // count them all, still render the first
-                out.directionalLight.present                 = true;
-                out.directionalLight.direction              = Math::Normalize(-Vec3(wt.Matrix[2]));
-                out.directionalLight.color                  = dl.Color;
-                out.directionalLight.intensity              = dl.Intensity;
-                out.directionalLight.castShadows            = dl.CastShadows;
-                out.directionalLight.shadowBias             = Vec4(dl.ShadowBias[0], dl.ShadowBias[1],
-                                                                   dl.ShadowBias[2], dl.ShadowBias[3]);
-                out.directionalLight.shadowNormalBias       = Vec4(dl.ShadowNormalBias[0], dl.ShadowNormalBias[1],
-                                                                   dl.ShadowNormalBias[2], dl.ShadowNormalBias[3]);
-                out.directionalLight.splitLambda            = Math::Clamp(dl.SplitLambda, 0.0f, 1.0f);
-                out.directionalLight.shadowDistance         = dl.ShadowDistance;
-                out.directionalLight.stabilizeCascades      = dl.StabilizeCascades;
-                out.directionalLight.cascadeBlendWidth      = Math::Clamp(dl.CascadeBlendWidth, 0.0f, 1.0f);
-                out.directionalLight.debugVisualizeCascades = dl.DebugVisualizeCascades;
-                out.directionalLight.shadowing              = dl.Shadowing;
-                out.directionalLight.rtOriginEpsilon        = dl.RtOriginEpsilon;
-                out.directionalLight.rtNormalEpsilon        = dl.RtNormalEpsilon;
+                fillSun(Math::Normalize(-Vec3(wt.Matrix[2])), dl.Color, dl.Intensity, dl);
+            }
+            if (!out.directionalLight.present && out.skySun.found)
+            {
+                // Sky frame -> world: lookups rotate world directions by +yaw (globals.slang SkyDir), so the
+                // sun sits at the inverse rotation. Illuminance is per unit sky intensity.
+                const f32 yaw = Math::Radians(out.environment.sky.rotationDeg);
+                const f32 c = std::cos(yaw), sn = std::sin(yaw);
+                const Vec3 d = out.skySun.direction;
+                const Vec3 toSun(c * d.x - sn * d.z, d.y, sn * d.x + c * d.z);
+                const Vec3 e = out.skySun.illuminance * out.environment.sky.intensity;
+                const f32  lum = 0.2126f * e.x + 0.7152f * e.y + 0.0722f * e.z;
+                if (lum > 0.0f)
+                    fillSun(-Math::Normalize(toSun), e / lum, lum, Component::DirectionalLight{});
             }
         }
 

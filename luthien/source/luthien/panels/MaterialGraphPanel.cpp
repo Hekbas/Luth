@@ -3,6 +3,7 @@
 #include "luthien/EditorSelection.h"
 #include "luthien/widgets/Charts.h"
 #include "luthien/widgets/Icons.h"
+#include "luthien/widgets/Properties.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/material/MaterialGraphCodegen.h"
 #include "luth/resources/AssetManager.h"
@@ -235,7 +236,7 @@ namespace Luth
                 }
                 else if (p.type == MatPropType::Color)
                 {
-                    ImGui::ColorEdit4("##pv", &p.value.x, ImGuiColorEditFlags_AlphaBar);
+                    UI::ColorEditLinear("##pv", &p.value.x, 4, ImGuiColorEditFlags_AlphaBar);
                     e.value |= ImGui::IsItemDeactivatedAfterEdit();
                 }
                 else if (p.type == MatPropType::Texture)
@@ -321,7 +322,7 @@ namespace Luth
                     e.value = ImGui::IsItemDeactivatedAfterEdit();
                     break;
                 case MatNodeType::ConstColor:
-                    ImGui::ColorEdit4("Color", &n.value.x, ImGuiColorEditFlags_AlphaBar);
+                    UI::ColorEditLinear("Color", &n.value.x, 4, ImGuiColorEditFlags_AlphaBar);
                     e.value = ImGui::IsItemDeactivatedAfterEdit();
                     break;
                 case MatNodeType::Remap:

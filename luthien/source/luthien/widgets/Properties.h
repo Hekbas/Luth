@@ -69,8 +69,15 @@ namespace Luth::UI
     EditState Property(const char* label, Vec3& value, float speed = 0.1f, float resetValue = 0.0f);
     EditState Property(const char* label, Vec4& value, float speed = 0.1f, float resetValue = 0.0f);
 
+    // Display colours (editor chrome, grid): the value is what the swatch shows.
     EditState PropertyColor(const char* label, Vec3& value);
     EditState PropertyColor(const char* label, Vec4& value);
+    // Scene-linear colours (albedo, light, emissive, tints): stored linear, shown and picked in sRGB, so the
+    // swatch matches the rendered colour. Alpha stays linear.
+    EditState PropertyColorLinear(const char* label, Vec3& value);
+    EditState PropertyColorLinear(const char* label, Vec4& value);
+    // Raw ImGui ColorEdit3/4 with the same linear-storage conversion, for call sites with their own layout.
+    bool ColorEditLinear(const char* id, float* rgba, int components, ImGuiColorEditFlags flags = 0);
 
     EditState PropertyCombo(const char* label, int& currentIndex, const char* const items[], int count);
 }

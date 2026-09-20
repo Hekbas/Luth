@@ -11,6 +11,9 @@
 #include "luth/memory/GPUTaggedPageAllocator.h"
 #include "luth/renderer/material/MaterialLayoutGuard.h"
 #include "luth/resources/FileSystem.h"
+#include "luth/renderer/PhotometricUnits.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
+#include "luth/core/RenderSnapshot.h"
 
 namespace Luth
 {
@@ -33,15 +36,16 @@ namespace Luth
             LH_GU(volNoiseParams), LH_GU(volNoiseWind), LH_GU(volScatterParams), LH_GU(specAaParams),
             LH_GU(taaParams), LH_GU(prevJitter), LH_GU(rtShadowParams), LH_GU(restirParams),
             LH_GU(pathTraceParams), LH_GU(reflParams), LH_GU(invViewProjection),
-            LH_GU(prevInvViewProjection), LH_GU(prevCameraPos),
+            LH_GU(prevInvViewProjection), LH_GU(prevCameraPos), LH_GU(exposureParams),
+            LH_GU(skyParams), LH_GU(sunDisk), LH_GU(sunToward),
         };
         #undef LH_GU
         MaterialLayoutGuard::Validate(FileSystem::EngineAssetsPath("shaders/common/globals.slang"),
                                       "GlobalUniforms", kGuFields, sizeof(GlobalUniforms));
 
         // Set 0 layout: 0 = GlobalUBO, 1-3 = IBL samplers, 4 = GTAO sampler, 5 = GTAO UBO, 6 = TLAS,
-        // 7 = full-resolution environment cube.
-        VkDescriptorSetLayoutBinding bindings[8] = {};
+        // 7 = full-resolution environment cube, 8 = clamped-energy stats (common/clamp_stats.slang).
+        VkDescriptorSetLayoutBinding bindings[9] = {};
 
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -83,9 +87,14 @@ namespace Luth
         bindings[7].descriptorCount = 1;
         bindings[7].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
+        bindings[8].binding         = 8;
+        bindings[8].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[8].descriptorCount = 1;
+        bindings[8].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
         // invariant: cycled per-frame slots still need UAB; write-vs-still-pending
         // races slip past the slot rotation in practice (validation layer 03047).
-        VkDescriptorBindingFlags bindingFlags[8] = {};
+        VkDescriptorBindingFlags bindingFlags[9] = {};
         for (u32 i = 0; i < 6; ++i)
             bindingFlags[i] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
         bindingFlags[6] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
@@ -93,14 +102,16 @@ namespace Luth
         // Partially bound like the TLAS: written with the other IBL bindings once IBL is ready.
         bindingFlags[7] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
                         | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+        bindingFlags[8] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
+                        | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
         VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        bindingFlagsCI.bindingCount  = 8;
+        bindingFlagsCI.bindingCount  = 9;
         bindingFlagsCI.pBindingFlags = bindingFlags;
 
         VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         layoutInfo.pNext        = &bindingFlagsCI;
         layoutInfo.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        layoutInfo.bindingCount = 8;
+        layoutInfo.bindingCount = 9;
         layoutInfo.pBindings    = bindings;
         vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &m_GlobalSetLayout);
     }
@@ -141,6 +152,20 @@ namespace Luth
         ViewResources* vr = m_Pipeline->GetCurrentViewResources();
         const PostProcessSettings& pps = m_Pipeline->GetSystem().GetPostProcessSettings();
 
+        // Exposure first: every emitter this view uploads (sky below, light SSBO in BuildGraph) is
+        // pre-exposed with it. Compensation is a display grade, not part of pre-exposure, so clamps keep
+        // their meaning at the scene's EV. see PhotometricUnits.h
+        const RenderSnapshot& snap = Renderer::GetFrameData()->RenderFrame().Snapshot;
+        const HarnessRenderSettings& iso = HarnessRenderSettings::Get();
+        ViewResources::ExposureState es{};
+        es.ev100       = snap.environment.exposure.ev100 + iso.evOffset;
+        es.preExposure = Units::ExposureFromEV100(es.ev100);
+        es.exposure    = es.preExposure * std::exp2(pps.exposureCompensation);
+        // A fresh view (allocation, resize) has preExposure 0: no history to rescale.
+        es.prevPreExposure = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : es.preExposure;
+        if (vr) vr->exposure = es;
+        ubo.exposureParams = Vec4(es.preExposure, es.preExposure / es.prevPreExposure, es.exposure, es.ev100);
+
         // TAA jitter: Halton(2,3) sub-pixel offset on the projection matrix BEFORE viewProjection
         // compute. All rendered passes (DepthPrepass, SlimGBuffer, Geometry, Shadow, Skybox) use the
         // jittered projection; motion vectors naturally absorb the jitter delta (standard Karis recipe).
@@ -152,8 +177,7 @@ namespace Luth
         Vec2 thisFrameJitter{ 0.0f, 0.0f };
         if (vr && pps.taaEnabled && !ptMode && vr->width > 0 && vr->height > 0)
         {
-            const u64 frameAbs = Renderer::GetFrameData()->GetRenderFrameIndex();
-            thisFrameJitter    = TAA::SampleHalton(frameAbs);
+            thisFrameJitter    = TAA::SampleHalton(Renderer::GetFrameData()->GetSeedFrameIndex());
             ubo.projection     = TAA::ApplyJitter(ubo.projection, thisFrameJitter, vr->width, vr->height);
         }
         ubo.viewProjection    = ubo.projection * ubo.view;
@@ -204,8 +228,29 @@ namespace Luth
         ubo.shadowBias       = shadowParams.castShadows ? shadowParams.shadowBias : Vec4(-1.0f);
         ubo.shadowNormalBias = shadowParams.shadowNormalBias;
         ubo.cascadeTexelSize = cascades.texelSize;
-        ubo.iblIntensity    = camera.iblIntensity;
-        ubo.skyboxIntensity = camera.skyboxIntensity;
+        // One sky radiance: what the camera sees is what lights the scene.
+        const f32 sky = snap.environment.sky.intensity * iso.sky * iso.scale * es.preExposure;
+        ubo.iblIntensity    = sky;
+        ubo.skyboxIntensity = sky;
+
+        const f32 yaw = Math::Radians(snap.environment.sky.rotationDeg);
+        // An authored light carries no angular size: give it the real sun's (0.2665 deg). An extracted sun keeps
+        // the size of the region it came from.
+        const f32 sunRadius = (snap.directionalLight.count == 0 && snap.skySun.found)
+                            ? Math::Clamp(snap.skySun.angularRadius, 0.002f, 0.09f) : 0.00465f;
+        ubo.skyParams = Vec4(std::cos(yaw), std::sin(yaw), std::cos(sunRadius), 0.0f);
+        ubo.sunDisk   = Vec4(0.0f);
+        ubo.sunToward = Vec4(0.0f, 1.0f, 0.0f, 0.0f);
+        if (snap.directionalLight.present)
+        {
+            const auto& dl = snap.directionalLight;
+            const f32 solidAngle = Math::TwoPi<f32> * (1.0f - std::cos(sunRadius));
+            Vec3 disk = dl.color * (dl.intensity * iso.sun * iso.scale * es.preExposure / solidAngle);
+            const f32 maxc = std::max({ disk.x, disk.y, disk.z });
+            if (maxc > 60000.0f) disk *= 60000.0f / maxc;   // display only; keeps SceneColor and TAA finite in fp16
+            ubo.sunDisk   = Vec4(disk, 1.0f);
+            ubo.sunToward = Vec4(Math::Normalize(-dl.direction), 0.0f);
+        }
         ubo.debugVisualizeCascades = shadowParams.debugVisualizeCascades ? 1.0f : 0.0f;
         ubo.cascadeBlendWidth      = shadowParams.cascadeBlendWidth;
 
@@ -310,7 +355,25 @@ namespace Luth
         asWrite.accelerationStructureCount = 1;
         asWrite.pAccelerationStructures    = &tlas;
 
-        VkWriteDescriptorSet writes[3] = {};
+        // Clamp stats: this slot last ran MAX_FRAMES_IN_FLIGHT frames ago and has retired; read it, zero
+        // it, and bind it for this frame.
+        VkDescriptorBufferInfo statsBi{};
+        const bool haveStats = vr->clampStats.buffer != VK_NULL_HANDLE && vr->clampStats.mappedPtr;
+        if (haveStats)
+        {
+            auto* words = reinterpret_cast<u32*>(static_cast<u8*>(vr->clampStats.mappedPtr) + slot * ViewResources::kClampStatsSlotBytes);
+            auto  u64At = [&](u32 w) { return f64((u64(words[w + 1]) << 32) | words[w]) / 256.0; };
+            for (u32 p = 0; p < 4; ++p)
+            {
+                vr->clampLatest.seen[p]    = u64At(p * 4u);
+                vr->clampLatest.removed[p] = u64At(p * 4u + 2u);
+            }
+            std::memset(words, 0, 64u);
+            m_Pipeline->SetLastClampReadout(vr->clampLatest);
+            statsBi = { vr->clampStats.buffer, vr->clampStats.offset + slot * ViewResources::kClampStatsSlotBytes, 64u };
+        }
+
+        VkWriteDescriptorSet writes[4] = {};
         writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         writes[0].dstSet          = vr->globalDescriptorSet[slot];
         writes[0].dstBinding      = 0;
@@ -340,6 +403,17 @@ namespace Luth
             writes[n].dstBinding      = 6;
             writes[n].descriptorType  = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
             writes[n].descriptorCount = 1;
+            ++n;
+        }
+
+        if (haveStats)
+        {
+            writes[n] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            writes[n].dstSet          = vr->globalDescriptorSet[slot];
+            writes[n].dstBinding      = 8;
+            writes[n].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[n].descriptorCount = 1;
+            writes[n].pBufferInfo     = &statsBi;
             ++n;
         }
 

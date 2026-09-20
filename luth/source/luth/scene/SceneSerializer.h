@@ -28,5 +28,10 @@ namespace Luth
         // never drops a component the scene format knows about.
         static nlohmann::json SerializeEntitySubtree(Entity root);
         static void DeserializeEntitySubtree(Scene& scene, const nlohmann::json& snapshot);
+
+        // Version 1 scenes predate photometric units and kept the sky weight in the project's render.json.
+        // RenderSettingsIO hands that legacy weight over so a v1 load can fold it into the scene's sky.
+        static void SetLegacySkyIntensity(f32 iblIntensity);
+        static f32  GetLegacySkyIntensity();
     };
 }

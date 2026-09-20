@@ -131,8 +131,6 @@ namespace Luth::RG
 
         // Editor IBL intensities at capture time. Compared each Frozen tick alongside captureViewProj to trigger
         // recapture when the user edits Sun/Sky settings while inspecting.
-        float capturedIblIntensity    = 1.0f;
-        float capturedSkyboxIntensity = 1.0f;
 
         // Resolved selection set at capture (root + descendants), populated by
         // EditorOverlaysSubsystem::CollectSelectedHandles. ReplaySelectionMask reads this directly;

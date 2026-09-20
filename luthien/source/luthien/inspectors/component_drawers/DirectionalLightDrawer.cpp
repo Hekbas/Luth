@@ -98,14 +98,14 @@ namespace Luth::ComponentDrawers
                     entt::entity ent = (entt::entity)entity;
 
                     {
-                        auto state = UI::PropertyColor("Color", dirLight.Color);
+                        auto state = UI::PropertyColorLinear("Color", dirLight.Color);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<DirectionalLight, Vec3>>(
                                 "Change Light Color", scene, ent, &DirectionalLight::Color,
                                 UI::ConsumeItemPreEdit<Vec3>(state.itemId), dirLight.Color));
                     }
                     {
-                        auto state = UI::Property("Intensity", dirLight.Intensity, 0.1f, 0.0f, 1000.0f);
+                        auto state = UI::Property("Illuminance (lux)", dirLight.Intensity, 50.0f, 0.0f, 2.0e5f);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<DirectionalLight, float>>(
                                 "Change Light Intensity", scene, ent, &DirectionalLight::Intensity,
@@ -120,8 +120,7 @@ namespace Luth::ComponentDrawers
                     }
 
                     if (dirLight.CastShadows) {
-                        // Shadow path: RT (default) vs raster CSM compare mode. Mirrors the
-                        // TonemapOperator UI pattern in RenderPanel.cpp:265-278.
+                        // Shadow path: RT (default) vs raster CSM compare mode.
                         const char* shadowingOptions[] = { "Raster CSM", "RT Shadows" };
                         int currentMode = static_cast<int>(dirLight.Shadowing);
                         if (UI::PropertyCombo("Shadowing", currentMode, shadowingOptions, IM_ARRAYSIZE(shadowingOptions)))

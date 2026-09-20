@@ -176,7 +176,7 @@ namespace Luth::ComponentDrawers
                     }
 
                     {
-                        auto state = UI::PropertyColor("Color", v.color);
+                        auto state = UI::PropertyColorLinear("Color", v.color);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<FogVolume, Vec3>>(
                                 "Change FogVolume Color", scene, ent, &FogVolume::color,

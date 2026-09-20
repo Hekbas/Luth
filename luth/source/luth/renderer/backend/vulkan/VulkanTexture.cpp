@@ -30,6 +30,9 @@ namespace Luth
             case TextureFormat::BC4_Unorm:       return VK_FORMAT_BC4_UNORM_BLOCK;
             case TextureFormat::BC5_Unorm:       return VK_FORMAT_BC5_UNORM_BLOCK;
             case TextureFormat::BC7_Unorm:       return VK_FORMAT_BC7_UNORM_BLOCK;
+            case TextureFormat::RGBA8_Srgb:      return VK_FORMAT_R8G8B8A8_SRGB;
+            case TextureFormat::BC1_Srgb:        return VK_FORMAT_BC1_RGB_SRGB_BLOCK;
+            case TextureFormat::BC7_Srgb:        return VK_FORMAT_BC7_SRGB_BLOCK;
             default:                             return VK_FORMAT_R8G8B8A8_UNORM;
         }
     }
@@ -120,9 +123,11 @@ namespace Luth
         // Sentinel-safe: early-returns on INVALID_BINDLESS_SLOT and the reserved null slot.
         VulkanContext::Get().GetBindlessSet().UnbindTexture(m_BindlessIndex);
 
-        VulkanContext::Get().PushDeletion([img = m_Image, view = m_ImageView, samp = m_Sampler, alloc = m_Allocation]() {
+        VulkanContext::Get().PushDeletion([img = m_Image, view = m_ImageView, disp = m_DisplayView, samp = m_Sampler,
+                                           alloc = m_Allocation]() {
             VkDevice device = VulkanContext::Get().GetDevice();
             if (samp) vkDestroySampler(device, samp, nullptr);
+            if (disp) vkDestroyImageView(device, disp, nullptr);
             vkDestroyImageView(device, view, nullptr);
             VulkanAllocator::FreeImage(img, alloc);
         });
@@ -189,6 +194,17 @@ namespace Luth
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.flags = m_CreateFlags;
+        // UNORM display alias, see GetDisplayView. Listing the only two view formats keeps the driver free to
+        // use its compressed layouts, which a bare MUTABLE_FORMAT can disable.
+        const VkFormat viewFormats[2] = { vkFmt, ToVkFormat(ToUnormFormat(m_Format)) };
+        VkImageFormatListCreateInfo formatList{ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+        if (IsSrgbFormat(m_Format))
+        {
+            imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            formatList.viewFormatCount = 2;
+            formatList.pViewFormats    = viewFormats;
+            imageInfo.pNext            = &formatList;
+        }
 
         if (isDepth)
         {
@@ -341,6 +357,13 @@ namespace Luth
 
         vkCreateImageView(VulkanContext::Get().GetDevice(), &viewInfo, nullptr, &m_ImageView);
 
+        if (IsSrgbFormat(m_Format))
+        {
+            VkImageViewCreateInfo dispInfo = viewInfo;
+            dispInfo.format = ToVkFormat(ToUnormFormat(m_Format));
+            vkCreateImageView(VulkanContext::Get().GetDevice(), &dispInfo, nullptr, &m_DisplayView);
+        }
+
         // Depth textures don't get a generic sampler registered in bindless.
         // Their sampling (e.g. shadow PCF) is set up externally with a dedicated VkSampler.
         // m_BindlessIndex stays at INVALID_BINDLESS_SLOT (default).
@@ -480,6 +503,9 @@ namespace Luth
             case TextureFormat::BC4_Unorm: return "BC4";
             case TextureFormat::BC5_Unorm: return "BC5";
             case TextureFormat::BC7_Unorm: return "BC7";
+            case TextureFormat::RGBA8_Srgb: return "RGBA8 sRGB";
+            case TextureFormat::BC1_Srgb:   return "BC1 sRGB";
+            case TextureFormat::BC7_Srgb:   return "BC7 sRGB";
             default: return "Unknown";
         }
     }

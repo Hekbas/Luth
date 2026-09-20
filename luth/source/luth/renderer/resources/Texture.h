@@ -22,13 +22,23 @@ namespace Luth
         R16_Uint,                     // Slim G-buffer material ID (16-bit, fits 16384-entry material SSBO)
 
         // Block-compressed imported material textures. Appended so existing serialized enum values stay
-        // stable. UNORM only (appearance-preserving); a future sRGB pass maps color roles to _SRGB in
-        // ToVkFormat with no re-encode.
+        // stable.
         BC1_Unorm,  // RGB (opaque albedo), 8 B/block
         BC4_Unorm,  // single-channel R mask, 8 B/block
         BC5_Unorm,  // RG normals (Z reconstructed in-shader), 16 B/block
-        BC7_Unorm   // RGBA high quality (default color/ORM), 16 B/block
+        BC7_Unorm,  // RGBA high quality (default color/ORM), 16 B/block
+
+        // sRGB-decoded twins of the colour-capable formats: same bytes and blocks, the sampler returns
+        // linear. TextureRole::Color imports to these; data roles stay UNORM.
+        RGBA8_Srgb,
+        BC1_Srgb,
+        BC7_Srgb
     };
+
+    bool IsSrgbFormat(TextureFormat fmt);
+    // UNORM <-> sRGB twin; formats without a twin are returned unchanged.
+    TextureFormat ToSrgbFormat(TextureFormat fmt);
+    TextureFormat ToUnormFormat(TextureFormat fmt);
 
     // Block/layout facts for the compressed-upload + artifact paths. Uncompressed formats report
     // blockDim = 1 and blockBytes = bytes-per-texel so one level-size formula serves both.
@@ -54,10 +64,10 @@ namespace Luth
 
     // How a source texture's channels map onto the canonical material decode (material.slang fixed
     // swizzles: metalRough .g/.b, occlusion .r, normal *2-1). Drives an import-time pixel transform so
-    // the artifact always carries canonical bytes. A future sRGB pass can branch sRGB-vs-UNORM off this
-    // (Color is sRGB, data roles are UNORM). Default Color leaves pixels untouched.
+    // the artifact always carries canonical bytes, and the transfer function: Color is sRGB-encoded and
+    // imports to an *_Srgb format, every other role is linear data and stays UNORM.
     enum class TextureRole : u8 {
-        Color = 0,         // albedo / emissive / color, no transform
+        Color = 0,         // albedo / emissive / decal colour: sRGB, decoded to linear by the sampler
         NormalGL,          // tangent-space normal +Y (OpenGL), no transform
         NormalDX,          // tangent-space normal -Y (DirectX): green flipped to +Y at import
         LinearData,        // single-channel linear (AO / roughness / metallic), no transform

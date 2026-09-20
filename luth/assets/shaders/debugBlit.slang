@@ -1,12 +1,13 @@
-// HDR -> LDR blit (Reinhard + gamma) for debug display.
+// Frame-debugger preview: the viewport's display transform (common/color) at exposure 1, so an intermediate
+// radiance target reads the way the composite would show it.
+import color;
+
 [[vk::binding(0, 0)]] Sampler2D u_InputTexture;
 struct FIn { [[vk::location(0)]] float2 uv; };
 
 [shader("fragment")]
 float4 main(FIn i) : SV_Target
 {
-    float3 hdr = u_InputTexture.Sample(i.uv).rgb;
-    float3 ldr = hdr / (hdr + float3(1.0));
-    ldr = pow(ldr, float3(1.0 / 2.2));
-    return float4(ldr, 1.0);
+    const float3 hdr = u_InputTexture.Sample(i.uv).rgb;
+    return float4(DisplayTransform(hdr, LOOK_NONE, 1.0, 1.0, 1.0, TRANSFER_GAMMA22), 1.0);
 }

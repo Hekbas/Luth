@@ -12,6 +12,7 @@
 #include "luth/renderer/shader/ShaderLibrary.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetManager.h"
+#include "luth/resources/MetaFile.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/resources/AssetSerializer.h"
 #include "luth/resources/importers/MaterialImporter.h"
@@ -26,6 +27,37 @@
 
 namespace Luth
 {
+    // A texture with no stamped role imports as Color (sRGB). Dropped onto a data slot it would then decode
+    // as if gamma-encoded, so stamp the slot's data role first (never overriding a role already chosen).
+    static void StampDataRoleForSlot(const UUID& tex, MapType slot)
+    {
+        TextureRole role;
+        switch (slot)
+        {
+            case MapType::Diffuse: case MapType::Emissive: case MapType::Decal: case MapType::Subsurface:
+                return;   // colour slots (the subsurface map tints subsurfaceColor)
+            case MapType::Normal: role = TextureRole::NormalGL;   break;
+            default:              role = TextureRole::LinearData; break;
+        }
+        if (!AssetDatabase::Exists(tex) || AssetDatabase::GetMetadata(tex).Type != AssetType::Texture) return;
+
+        const fs::path metaPath = AssetDatabase::GetMetadata(tex).Path.string() + ".meta";
+        MetaFile meta(tex);
+        auto& ts = meta.GetTypeSettings();
+        if (!meta.Load(metaPath)) return;
+        if (ts.contains("role") && !ts.value("role_inferred", false)) return;   // a role someone chose stays
+        if (ts.contains("role") && ts["role"].get<int>() == (int)role) return;
+        ts["role"] = (int)role;
+        ts.erase("role_inferred");
+        meta.Save(metaPath);
+
+        const fs::path artifactPath = AssetDatabase::GetArtifactPath(tex);
+        if (fs::exists(artifactPath)) fs::remove(artifactPath);
+        AssetManager::Import(tex);
+        AssetManager::Evict(tex);
+        LH_LOG(Editor, info, "MaterialEditor: stamped data role on '{}' for its slot", metaPath.stem().string());
+    }
+
     void MaterialEditor::Draw(Material& material)
     {
         // Skip all widget calls when the parent window is clipped/collapsed. Without this,
@@ -223,6 +255,7 @@ namespace Luth
             if (ImGui::BeginDragDropTarget()) {
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_UUID")) {
                     const UUID* droppedUUID = static_cast<const UUID*>(payload->Data);
+                    StampDataRoleForSlot(*droppedUUID, type);
                     material.SetTexture({ *droppedUUID, type, uvIndex });
                     material.EnableUseTexture(type, true);
                     material.EnableUseMap(type, true);
@@ -323,7 +356,7 @@ namespace Luth
             if (BeginMapTable("BaseMaps")) {
                 DrawSurfaceInput(MapType::Diffuse, "Albedo", "", [&]() {
                     Vec4 color = material.GetColor();
-                    if (ImGui::ColorEdit4("##AlbedoColor", &color.x, ImGuiColorEditFlags_NoInputs)) {
+                    if (UI::ColorEditLinear("##AlbedoColor", &color.x, 4, ImGuiColorEditFlags_NoInputs)) {
                         material.SetColor(color);
                         material.MarkDirty();
                     }
@@ -361,12 +394,12 @@ namespace Luth
                     Vec3 emColor = material.GetEmissiveColor();
                     f32  emStr   = material.GetEmissiveStrength();
                     bool changed = false;
-                    if (ImGui::ColorEdit3("##EmissiveColor", &emColor.x, ImGuiColorEditFlags_NoInputs)) {
+                    if (UI::ColorEditLinear("##EmissiveColor", &emColor.x, 3, ImGuiColorEditFlags_NoInputs)) {
                         material.SetEmissiveColor(emColor); changed = true;
                     }
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(-1);
-                    if (ImGui::DragFloat("##EmissiveStrength", &emStr, 0.05f, 0.0f, 100.0f, "%.2f")) {
+                    if (ImGui::DragFloat("##EmissiveStrength", &emStr, 50.0f, 0.0f, 1.0e7f, "%.0f nits")) {
                         material.SetEmissiveStrength(emStr); changed = true;
                     }
                     if (changed) material.MarkDirty();
@@ -443,7 +476,7 @@ namespace Luth
                     float th = material.GetThickness();
                     if (UI::Property("Glass Thickness", th, 0.01f, 0.0f, 100.0f)) { material.SetThickness(th); material.MarkDirty(); }
                     Vec4 ac(material.GetAttenuationColor(), 1.0f);
-                    if (UI::PropertyColor("Attenuation Color", ac)) { material.SetAttenuationColor(Vec3(ac)); material.MarkDirty(); }
+                    if (UI::PropertyColorLinear("Attenuation Color", ac)) { material.SetAttenuationColor(Vec3(ac)); material.MarkDirty(); }
                     float ad = material.GetAttenuationDistance();
                     if (UI::Property("Attenuation Dist", ad, 0.05f, 0.0f, 1000.0f)) { material.SetAttenuationDistance(ad); material.MarkDirty(); }
                     UI::EndProperties();
@@ -461,7 +494,7 @@ namespace Luth
             [&]() {
                 if (UI::BeginProperties("SheenProps")) {
                     Vec4 sc(material.GetSheenColor(), 1.0f);
-                    if (UI::PropertyColor("Color", sc)) { material.SetSheenColor(Vec3(sc)); material.MarkDirty(); }
+                    if (UI::PropertyColorLinear("Color", sc)) { material.SetSheenColor(Vec3(sc)); material.MarkDirty(); }
                     float shr = material.GetSheenRoughness();
                     if (UI::Property("Roughness", shr, 0.01f, 0.0f, 1.0f)) { material.SetSheenRoughness(shr); material.MarkDirty(); }
                     UI::EndProperties();
@@ -482,7 +515,7 @@ namespace Luth
                     DrawSurfaceInput(MapType::Subsurface, "Scatter Mask", "", [&]() {
                         // Swatch = diffusion albedo (texture-modulated when a scatter mask is bound).
                         Vec3 c = material.GetSubsurfaceColor();
-                        if (ImGui::ColorEdit3("##SubsurfaceColor", &c.x, ImGuiColorEditFlags_NoInputs)) {
+                        if (UI::ColorEditLinear("##SubsurfaceColor", &c.x, 3, ImGuiColorEditFlags_NoInputs)) {
                             material.SetSubsurfaceColor(c); material.MarkDirty();
                         }
                     });
@@ -532,7 +565,7 @@ namespace Luth
                                 valueEdit = true;
                             break;
                         case MatPropType::Color:
-                            if (UI::PropertyColor(label, p.value)) valueEdit = true;
+                            if (UI::PropertyColorLinear(label, p.value)) valueEdit = true;
                             break;
                         case MatPropType::Texture:
                             if (UI::PropertyAsset(label, p.texture, AssetType::Texture).committed) valueEdit = true;
@@ -606,12 +639,12 @@ namespace Luth
                                 }
                                 case ShaderDataType::Float3: {
                                     Vec3 val = material.Get<Vec3>(name);
-                                    if (UI::PropertyColor(name.c_str(), val)) { material.Set(name, val); material.MarkDirty(); }
+                                    if (UI::PropertyColorLinear(name.c_str(), val)) { material.Set(name, val); material.MarkDirty(); }
                                     break;
                                 }
                                 case ShaderDataType::Float4: {
                                     Vec4 val = material.Get<Vec4>(name);
-                                    if (UI::PropertyColor(name.c_str(), val)) { material.Set(name, val); material.MarkDirty(); }
+                                    if (UI::PropertyColorLinear(name.c_str(), val)) { material.Set(name, val); material.MarkDirty(); }
                                     break;
                                 }
                                 default: break;

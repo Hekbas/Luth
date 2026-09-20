@@ -151,4 +151,25 @@ namespace Luth::Image
             static_cast<int>(channels));
         return rc != 0;
     }
+
+    bool ResizeSrgb(const u8* src, u32 srcW, u32 srcH, u8* dst, u32 dstW, u32 dstH)
+    {
+        LH_PROFILE_FUNCTION();
+        if (!src || !dst || srcW == 0 || srcH == 0 || dstW == 0 || dstH == 0)
+            return false;
+        const int rc = stbir_resize_uint8_srgb(
+            src, static_cast<int>(srcW), static_cast<int>(srcH), 0,
+            dst, static_cast<int>(dstW), static_cast<int>(dstH), 0, 4, 3, 0);
+        return rc != 0;
+    }
+
+    f32 SrgbToLinear(f32 v)
+    {
+        return (v <= 0.04045f) ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+
+    f32 LinearToSrgb(f32 v)
+    {
+        return (v <= 0.0031308f) ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+    }
 }

@@ -27,9 +27,9 @@ namespace Luth
         m_Pipeline->Shutdown();
     }
 
-    void RenderingSystem::ReloadSkybox(const fs::path& hdrPath)
+    void RenderingSystem::ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold)
     {
-        m_Pipeline->ReloadSkybox(hdrPath);
+        m_Pipeline->ReloadSkybox(hdrPath, sunThreshold);
     }
 
     std::shared_ptr<Texture> RenderingSystem::GetNamedTexture(const std::string& name) const
@@ -134,25 +134,10 @@ namespace Luth
                 currentProj[1][1] *= -1.0f;
                 Mat4 currentViewProj = currentProj * m_CameraParams.view;
 
-                // Pack viewProj + IBL intensities into one struct for a single memcmp. Catches user
-                // inspector tweaks to Sun/Sky settings mid-Freeze. Cascade splits / shadow bias would
-                // need the lighting system to recompute during Frozen; out of scope.
-                struct CompareKey
-                {
-                    Mat4  viewProj;
-                    float iblIntensity;
-                    float skyboxIntensity;
-                    float _pad[2] = { 0.0f, 0.0f };
-                };
-                CompareKey live{};
-                live.viewProj        = currentViewProj;
-                live.iblIntensity    = m_CameraParams.iblIntensity;
-                live.skyboxIntensity = m_CameraParams.skyboxIntensity;
-                CompareKey captured{};
-                captured.viewProj        = m_FrameDebugger.capturedFrame.captureViewProj;
-                captured.iblIntensity    = m_FrameDebugger.capturedFrame.capturedIblIntensity;
-                captured.skyboxIntensity = m_FrameDebugger.capturedFrame.capturedSkyboxIntensity;
-                cameraMoved = std::memcmp(&live, &captured, sizeof(CompareKey)) != 0;
+                // Camera motion only: sky and exposure now live on the scene, and cascade splits / shadow
+                // bias would need the lighting system to recompute during Frozen; out of scope.
+                cameraMoved = std::memcmp(&currentViewProj, &m_FrameDebugger.capturedFrame.captureViewProj,
+                                          sizeof(Mat4)) != 0;
 
                 // Throttle to ~10 Hz at 60 fps. Per-recapture GPU work (~10 vkCmdCopyImage + barriers,
                 // mostly cascade depth) saturates mid-tier GPUs at frame rate; 6x less keeps the editor

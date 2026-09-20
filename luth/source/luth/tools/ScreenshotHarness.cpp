@@ -11,6 +11,7 @@
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include "luth/renderer/backend/vulkan/UploadContext.h"
 #include "luth/resources/Image.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/renderer/resources/Model.h"
@@ -225,12 +226,24 @@ namespace Luth
         // Textures stream in long after the meshes they belong to, and a mesh with no albedo yet reads as
         // blown-out white. Hold the warmup at zero until nothing is in flight, so --frames stays a pure
         // TAA/ReSTIR convergence budget rather than doubling as an asset-loading guess.
-        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0) {
+        // "Loaded" still leaves the bindless slot to a later upload fence, and the material SSBO picks the index
+        // up a frame after that: hold a few frames past the last pending bind so no counted frame (and no path
+        // traced sample) sees a fallback texture.
+        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0
+            || UploadContext::Get().HasPendingBinds()) {
             m_Rendered = 0;
+            m_SettleFrames = 0;
             return false;
         }
+        if (++m_SettleFrames <= 3) return false;
 
         // Warmup lets TAA, ReSTIR and the volumetric resolve accumulate; a frame-0 capture is pure noise.
+        // Restart the random sequences with it, so A/B captures draw identical samples.
+        if (m_Rendered == 0)
+        {
+            Renderer::GetFrameData()->ResetSeedSequence();
+            ++HarnessRenderSettings::Get().accumEpoch;
+        }
         if (++m_Rendered <= m_Spec.warmupFrames) return false;
 
         // --spp reads the path tracer's own accumulator instead of counting frames, so a run cannot be
@@ -474,7 +487,25 @@ namespace Luth
         const auto parent = m_Spec.hdrPath.parent_path();
         if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
 
-        const bool ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH, 4);
+        // .pfm keeps full float precision; RGBE (.hdr) quantises to an 8-bit mantissa (up to 0.4% error),
+        // too coarse for a 1% closed-form gate.
+        bool ok = false;
+        if (m_Spec.hdrPath.extension() == ".pfm")
+        {
+            std::ofstream f(m_Spec.hdrPath, std::ios::binary);
+            f << "PF\n" << m_HdrW << " " << m_HdrH << "\n-1.0\n";
+            std::vector<f32> row(static_cast<size_t>(m_HdrW) * 3);
+            for (u32 y = m_HdrH; y-- > 0;)   // PFM rows run bottom to top
+            {
+                for (u32 x = 0; x < m_HdrW; ++x)
+                    for (u32 c = 0; c < 3; ++c)
+                        row[x * 3 + c] = m_HdrLinear[(static_cast<size_t>(y) * m_HdrW + x) * 4 + c];
+                f.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size() * sizeof(f32)));
+            }
+            ok = f.good();
+        }
+        else
+            ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH, 4);
         if (ok) LH_CORE_INFO("ScreenshotHarness: wrote {}x{} linear HDR to '{}'", m_HdrW, m_HdrH, m_Spec.hdrPath.string());
         else    LH_CORE_ERROR("ScreenshotHarness: failed to write '{}'", m_Spec.hdrPath.string());
         return ok;
@@ -518,6 +549,22 @@ namespace Luth
             for (size_t i = 0; i < comps; ++i) m_HdrLinear[i] = HalfToFloat(src[i]);
         }
         m_HdrW = w; m_HdrH = h;
+
+        // Both buffers hold pre-exposed radiance. Captures are absolute (nits) unless --hdr-exposed asks for
+        // what the display transform receives (the scale-invariance gate compares those).
+        const ViewResources* vr = rs->GetPipeline().GetCurrentViewResources();
+        const f32 pre = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
+        m_HdrPreExposure = pre;
+
+        // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
+        const auto& cs = rs->GetPipeline().GetLastClampReadout();
+        auto frac = [&](u32 p) { return cs.seen[p] > 0.0 ? 100.0 * cs.removed[p] / cs.seen[p] : 0.0; };
+        LH_CORE_INFO("ScreenshotHarness: clamped energy DI-spec {:.4f}% GI {:.4f}% reflections {:.4f}% PT {:.4f}% "
+                     "(EV100 {:.2f}, pre-exposure {:.4g})", frac(0), frac(1), frac(2), frac(3),
+                     vr ? vr->exposure.ev100 : 0.0f, pre);
+        if (!m_Spec.hdrExposed)
+            for (size_t i = 0; i < m_HdrLinear.size(); ++i)
+                if ((i & 3u) != 3u) m_HdrLinear[i] /= pre;
         return true;
     }
 
@@ -528,15 +575,12 @@ namespace Luth
         if (kind == "lights-off" || kind == "lights-on")
         {
             const bool on = (kind == "lights-on");
-            hs.sun = hs.local = hs.emissive = on ? 1.0f : 0.0f;
-            if (rs)
-            {
-                auto& v = rs->GetViewRenderSettings();
-                if (!on) { m_SavedIbl = v.iblIntensity; m_SavedSkybox = v.skyboxIntensity; }
-                v.iblIntensity    = on ? m_SavedIbl : 0.0f;
-                v.skyboxIntensity = on ? m_SavedSkybox : 0.0f;
-            }
+            hs.sun = hs.local = hs.emissive = hs.sky = on ? 1.0f : 0.0f;
         }
+        // Exposure step: the scene is unchanged, only the camera opens 3 stops. Histories must be rescaled,
+        // not re-converged, so the frame after the step already matches a steady run at the new EV.
+        else if (kind == "ev-up")   hs.evOffset += 3.0f;
+        else if (kind == "ev-down") hs.evOffset -= 3.0f;
         else if (kind == "sun-off") hs.sun = 0.0f;
         else if (kind == "sun-on")  hs.sun = 1.0f;
         else LH_CORE_ERROR("ScreenshotHarness: unknown sequence event '{}'", kind);

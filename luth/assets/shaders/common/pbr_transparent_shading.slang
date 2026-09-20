@@ -80,7 +80,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     if (shadeMode == 1u)  return float4(mi.baseColor.rgb, 1.0);    // Unlit
     if (shadeMode == 2u)  return float4(0.45, 0.85, 1.0, 1.0);     // Wireframe (flat)
     if (shadeMode == 3u)  return float4(nrm * 0.5 + 0.5, 1.0);     // Normals
-    if (shadeMode == 13u) return float4(mi.emissive, 1.0);         // Emission
+    const float3 emission = mi.emissive * ubo.exposureParams.x;   // nits -> pre-exposed
+    if (shadeMode == 13u) return float4(emission, 1.0);            // Emission
     if (shadeMode == 14u) return float4(mi.metallic.xxx, 1.0);     // Metallic
     if (shadeMode == 15u) return float4(mi.occlusion.xxx, 1.0);    // Occlusion
 
@@ -102,7 +103,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     Lo += EvalClusteredLights(fragCoord, worldPos, V, surf, false);
 
     IblResult ibl = EvalIblAmbient(surf, V, mi.occlusion, ubo.iblIntensity, 1.0);
-    float3 color = ibl.ambient + Lo + mi.emissive;
+    float3 color = ibl.ambient + Lo + emission;
 
     // Per-fragment froxel fog at the fragment's depth (the fullscreen composite already fogged opaque).
     if ((pc.flags & TRANSPARENT_FLAG_FOG) != 0u)

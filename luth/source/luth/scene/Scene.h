@@ -2,6 +2,7 @@
 
 #include "luth/core/UUID.h"
 #include "luth/resources/Asset.h"
+#include "luth/scene/SceneEnvironment.h"
 #include <string>
 #include <unordered_map>
 #include <memory>
@@ -54,6 +55,9 @@ namespace Luth
 
         const std::vector<Entity>& GetRootEntities() const { return m_RootEntities; }
 
+        SceneEnvironment& GetEnvironment() { return m_Environment; }
+        const SceneEnvironment& GetEnvironment() const { return m_Environment; }
+
         u32 GetHierarchyVersion() const { return m_HierarchyVersion; }
         void IncrementHierarchyVersion() { m_HierarchyVersion++; }
 
@@ -76,6 +80,7 @@ namespace Luth
         entt::registry m_Registry;
         std::vector<Entity> m_RootEntities;
         u32 m_HierarchyVersion = 0;
+        SceneEnvironment m_Environment;
         std::unordered_map<UUID, std::shared_ptr<Asset>, UUIDHash> m_HeldAssets;
         
         friend class Entity;

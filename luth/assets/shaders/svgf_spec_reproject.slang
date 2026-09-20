@@ -152,6 +152,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         float inv = 1.0 / sumw;
         pColor *= inv; pMom *= inv; pHist *= inv;
+        // History was written under last frame's pre-exposure: radiance scales by s, its square by s^2.
+        const float s = ubo.exposureParams.y;
+        pColor *= s; pMom *= float2(s, s * s);
         histLen  = min(pc.historyCap, pHist + 1.0);
         float a  = max(pc.alphaColor,   1.0 / histLen);
         float am = max(pc.alphaMoments, 1.0 / histLen);

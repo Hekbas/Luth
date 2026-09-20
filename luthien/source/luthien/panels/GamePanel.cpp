@@ -83,8 +83,6 @@ namespace Luth
         // Engine-owned, so the Game view, the Scene view and a headless capture agree.
         if (auto* rs = SystemRegistry::GetSystem<RenderingSystem>()) {
             const auto& vrs = rs->GetViewRenderSettings();
-            out.iblIntensity        = vrs.iblIntensity;
-            out.skyboxIntensity     = vrs.skyboxIntensity;
             out.enableVolumetricFog = vrs.enableVolumetricFog;
         }
         outAspect           = cam.AspectRatio;

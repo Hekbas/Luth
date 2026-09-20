@@ -241,8 +241,8 @@ namespace Luth
             fs::path skyboxAbsPath = fs::path(s_Settings.skyboxPath).is_absolute()
                 ? fs::path(s_Settings.skyboxPath)
                 : FileSystem::ResolveAsset(s_Settings.skyboxPath);
-            if (fs::exists(skyboxAbsPath))
-                SystemRegistry::GetSystem<RenderingSystem>()->ReloadSkybox(skyboxAbsPath);
+            if (fs::exists(skyboxAbsPath))   // the default sky; a scene naming its own HDRI wins (App::SyncSkyEnvironment)
+                SystemRegistry::GetSystem<RenderingSystem>()->SetDefaultSkyPath(skyboxAbsPath);
         }
     }
 
@@ -1492,7 +1492,7 @@ namespace Luth
                 ? fs::path(s_Settings.skyboxPath)
                 : FileSystem::ResolveAsset(s_Settings.skyboxPath);
             if (fs::exists(skyboxAbsPath))
-                rs->ReloadSkybox(skyboxAbsPath);
+                rs->SetDefaultSkyPath(skyboxAbsPath);
         }
 
         // Re-hydrate thumbnail cache from the new project's <project>/.luth/thumbnails/. AssetDatabase

@@ -4,6 +4,7 @@
 #include "luth/core/FrameData.h"
 #include "luth/renderer/CameraParams.h"
 #include "luth/renderer/lighting/LightTypes.h"
+#include "luth/renderer/lighting/SkyExtraction.h"
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/renderer/backend/vulkan/VulkanPipeline.h"
 #include "luth/renderer/backend/vulkan/VulkanComputePipeline.h"
@@ -33,7 +34,11 @@ namespace Luth
 
         // Re-bake IBL from a new HDR. Rebuilds the skybox pipeline (prefiltered mip count may change)
         // and rewrites every cached view's Set 0.
-        void ReloadSkybox(const fs::path& hdrPath, const std::vector<VkDescriptorSetLayout>& geoLayouts);
+        void ReloadSkybox(const fs::path& hdrPath, const std::vector<VkDescriptorSetLayout>& geoLayouts,
+                          f32 sunThreshold = 0.0f);
+        // The sun the current sky bake extracted (found == false when none or extraction is off).
+        const ExtractedSun& GetSkySun() const { return m_SkySun; }
+        u32 GetSkyGeneration() const { return m_SkyGeneration; }   // bumped per bake; resets the PT accumulator
 
         // Hot-reload hook. Returns true if name matched and was handled.
         bool OnShaderReloaded(const std::string& name, const std::vector<u32>& spv,
@@ -115,7 +120,9 @@ namespace Luth
 
     private:
         void CreateShadowResources(VkDevice device);
-        void LoadIBL(const fs::path& hdrPath);
+        void LoadIBL(const fs::path& hdrPath, f32 sunThreshold = 0.0f);
+        ExtractedSun m_SkySun;
+        u32 m_SkyGeneration = 0;
         void BuildShadowPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts);
         void BuildSkyboxPipeline(const std::vector<VkDescriptorSetLayout>& geoLayouts);
 

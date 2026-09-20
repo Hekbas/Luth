@@ -3,6 +3,8 @@
 #include "luth/core/types/LuthMath.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/MetaFile.h"
+#include "luth/resources/Image.h"
+#include "luth/renderer/PhotometricUnits.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/resources/AssetSerializer.h"
 #include "luth/resources/importers/TextureResolver.h"
@@ -654,7 +656,7 @@ namespace Luth
     // Axis correction + scale factor fold onto the root node's transform (mirrors how the skinned path
     // applies axis correction to the root bone, so descendants inherit it through the hierarchy).
     static void BuildStaticSceneGraph(const aiScene* scene, const Mat4& rootCorrection,
-        bool importCameras, bool importLights, ModelAssetData& modelData)
+        bool importCameras, bool importLights, bool isGltf, ModelAssetData& modelData)
     {
         // Every scene mesh processed once, un-baked. Node MeshIndices reference these by global index.
         modelData.Meshes.reserve(scene->mNumMeshes);
@@ -696,7 +698,11 @@ namespace Luth
             // Assimp folds intensity into the color magnitude; split it back out for a sane editor range.
             Vec3 color(light->mColorDiffuse.r, light->mColorDiffuse.g, light->mColorDiffuse.b);
             float maxc = std::max({ color.x, color.y, color.z });
+            ml.Intensity = 1.0f;
             if (maxc > 1.0f) { ml.Intensity = maxc; color /= maxc; }
+            // KHR_lights_punctual is photometric already (lux, candela). Other formats carry unitless
+            // intensities, converted like v1 scenes. see PhotometricUnits.h
+            if (!isGltf) ml.Intensity *= Units::kLegacyUnitScale;
             ml.Color = color;
             if (ml.Type != 0 && light->mAttenuationQuadratic > 1e-4f)   // point + spot
                 ml.Range = std::clamp(std::sqrt(1.0f / (0.01f * light->mAttenuationQuadratic)), 1.0f, 10000.0f);
@@ -750,6 +756,14 @@ namespace Luth
 
     // DirectX normals (-Y green) need a flip; not reliably filename-detectable, so default to GL and let a
     // _dx suffix or the texture inspector override decide.
+    // glTF factors are linear by spec; FBX / OBJ / Collada colours are display-referred sRGB.
+    static bool IsGltfSource(const fs::path& p)
+    {
+        std::string ext = p.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return ext == ".gltf" || ext == ".glb";
+    }
+
     static TextureRole InferNormalRole(const fs::path& p)
     {
         return StemHasAny(StemLower(p), { "_dx", "_directx" }) ? TextureRole::NormalDX : TextureRole::NormalGL;
@@ -856,6 +870,7 @@ namespace Luth
         // Create new Material
         nlohmann::json matJson;
         UUID pbrUUID = AssetDatabase::GetUUID(FileSystem::EngineAssetsPath("shaders/pbr_vert.slang"));
+        matJson["version"] = 2;   // Material kMaterialVersion: linear factors, emissive strength in nits
         matJson["shader"] = pbrUUID.IsValid() ? pbrUUID.ToString() : "";
         // Render mode (Opaque=0/Cutout=1/Transparent=2; Fade=3 is editor-only): glTF alphaMode wins,
         // else opacity<1 -> Transparent. The opacity>0.001 floor dodges the FBX "0 means default" quirk.
@@ -891,6 +906,11 @@ namespace Luth
             aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS) {
             // Fold a separate opacity scalar (FBX/OBJ) into base-color alpha when the source carries one.
             float a = translucentOpacity ? opacity : color.a;
+            if (!IsGltfSource(ctx.SourcePath)) {
+                color.r = Image::SrgbToLinear(color.r);
+                color.g = Image::SrgbToLinear(color.g);
+                color.b = Image::SrgbToLinear(color.b);
+            }
             matJson["color"] = { color.r, color.g, color.b, a };
         }
 
@@ -970,8 +990,10 @@ namespace Luth
             MetaFile meta(t.uuid);
             meta.Load(metaPath);
             auto& ts = meta.GetTypeSettings();
-            if (ts.contains("role")) return;                       // never clobber a prior / user-set role
+            if (ts.contains("role") && !ts.value("role_inferred", false)) return;   // never clobber a chosen role
+            if (ts.contains("role") && ts["role"].get<int>() == (int)role) return;
             ts["role"] = (int)role;
+            ts.erase("role_inferred");
             meta.Save(metaPath);
             fs::path artifact = AssetDatabase::GetArtifactPath(t.uuid);
             if (fs::exists(artifact)) fs::remove(artifact);
@@ -1168,10 +1190,20 @@ namespace Luth
             bool hasEmissiveNode = false;
             for (const auto& t : matJson["textures"])
                 if (t["type"].get<int>() == (int)MapType::Emissive) { hasEmissiveNode = true; break; }
+            // Source emission is unitless (glTF's emissive_strength included): 1 maps to display white at the
+            // reference exposure, the same convention the v1 -> v2 conversion uses. see PhotometricUnits.h
+            float strength = 1.0f;
+            aiMat->Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
+            strength *= Units::kLegacyUnitScale;
+            if (srcFactor && !IsGltfSource(ctx.SourcePath)) {   // display-referred like the diffuse colour above
+                emissive.r = Image::SrgbToLinear(emissive.r);
+                emissive.g = Image::SrgbToLinear(emissive.g);
+                emissive.b = Image::SrgbToLinear(emissive.b);
+            }
             if (srcFactor)
-                matJson["emissive"] = { emissive.r, emissive.g, emissive.b, 1.0f };
+                matJson["emissive"] = { emissive.r, emissive.g, emissive.b, strength };
             else if (hasEmissiveNode)
-                matJson["emissive"] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                matJson["emissive"] = { 1.0f, 1.0f, 1.0f, strength };
         }
 
         if (!fs::exists(ctx.MaterialDir)) fs::create_directories(ctx.MaterialDir);
@@ -1363,7 +1395,8 @@ namespace Luth
             if (isSkinned)
                 ProcessNode(scene->mRootNode, scene, axisCorrection, modelData.Meshes, isSkinned, modelData.SkeletonData);
             else
-                BuildStaticSceneGraph(scene, axisCorrection, settings.ImportCameras, settings.ImportLights, modelData);
+                BuildStaticSceneGraph(scene, axisCorrection, settings.ImportCameras, settings.ImportLights,
+                                      IsGltfSource(source), modelData);
         }
 
         // Wind-deformable opt-in applies to STATIC meshes only (skinned meshes deform via skinning).

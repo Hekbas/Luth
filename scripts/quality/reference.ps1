@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -109,7 +109,7 @@ if ($Suites -contains 'fixtures') {
     foreach ($a in 30, 50, 80) {
         $name  = "qa_box_a$a"
         $sceneArgs = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
-                       '--set', 'view.iblIntensity=0', '--set', 'view.skyboxIntensity=0')
+                       '--set', 'harness.sky=0')
         $depthMean = @{}
         $cAlb = 0
         foreach ($d in 1, 2, 3) {
@@ -141,7 +141,7 @@ if ($Suites -contains 'fixtures') {
     # Lights-off decay and light-on step in the brightest box: how long history keeps energy that is gone.
     $name = 'qa_box_a80'
     $code = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
-                          '--set', 'view.iblIntensity=0', '--set', 'view.skyboxIntensity=0', '--frames', '48',
+                          '--set', 'harness.sky=0', '--frames', '48',
                           '--sequence', "$Out\$name.seq.json", '--seq-frames', '120',
                           '--seq-event', '30:lights-off', '--seq-event', '75:lights-on') "$Out\$name.seq.log"
     $seq = Read-Json "$Out\$name.seq.json"
@@ -156,11 +156,11 @@ if ($Suites -contains 'fixtures') {
 # ---- Display chain: synthetic HDR at the composite ----
 if ($Suites -contains 'display') {
     $scene = Join-Path $sceneDir 'qa_sphere_white_r50.luth'
-    foreach ($op in 2, 4) {
+    foreach ($look in 0, 1) {   # AgX, AgX Punchy: the one display transform and its look
         foreach ($inj in 2, 3) {
-            $tag = "display_op${op}_inj${inj}"
+            $tag = "display_look${look}_inj${inj}"
             $code = Invoke-Shot @($Project, '--scene', $scene, '--width', '512', '--height', '288', '--frames', '4',
-                                  '--set', "harness.inject=$inj", '--set', "postProcess.tonemapOp=$op",
+                                  '--set', "harness.inject=$inj", '--set', "postProcess.look=$look",
                                   '--set', 'postProcess.bloomIntensity=0', '--ldr-metrics', "$Out\$tag.json",
                                   '--shot', "$Out\$tag.png") "$Out\$tag.log"
             $j = Read-Json "$Out\$tag.json"
@@ -193,6 +193,101 @@ if ($Suites -contains 'display') {
     }
 }
 
+# ---- Signal correctness (fidelity Phase 1 exit criteria) ----
+function Get-RoiStats([string] $pfm, [string[]] $rois) {
+    $json = & python (Join-Path $PSScriptRoot 'hdr_stats.py') $pfm @rois
+    return $json | ConvertFrom-Json
+}
+
+if ($Suites -contains 'signal') {
+    # Grey patches: sRGB-coded stripes read back through the emissive slot (black albedo, F0 0, sky off)
+    # must equal EOTF(code) on both texture paths and both renderers. The data-role copy is the negative
+    # control: it must stay undecoded (code / 255), or the decode is not following the texture role.
+    $codes = 32, 64, 128, 192, 240
+    $rois  = 0..4 | ForEach-Object { '{0:F4},0.5,0.25' -f (0.0652 + ($_ + 0.5) / 5 * 0.8696) }
+    $srgb  = $codes | ForEach-Object { $c = $_ / 255.0; if ($c -le 0.04045) { $c / 12.92 } else { [math]::Pow(($c + 0.055) / 1.055, 2.4) } }
+    $raw   = $codes | ForEach-Object { $_ / 255.0 }
+    foreach ($case in @(@{ Tex = 'bc7'; Exp = $srgb; Gate = 0.01 }, @{ Tex = 'rgba8'; Exp = $srgb; Gate = 0.01 },
+                        @{ Tex = 'data'; Exp = $raw; Gate = 0.01 })) {
+        foreach ($mode in 'raster', 'pt') {
+            $tag   = "patches_$($case.Tex).$mode"
+            $argv  = @($Project, '--scene', (Join-Path $sceneDir "qa_patches_emissive_$($case.Tex).luth"),
+                       '--width', '1200', '--height', '240', '--hdr', "$Out\$tag.pfm", '--set', 'harness.sky=0')
+            $argv += if ($mode -eq 'pt') { @('--reference', '--frames', '4', '--spp', '16') } else { @('--frames', '8') }
+            $code  = Invoke-Shot $argv "$Out\$tag.log"
+            $st    = Get-RoiStats "$Out\$tag.pfm" $rois
+            if (-not $st) { Add-Row 'signal' $tag 'grey patches' $null '' (Status-For $code $false); continue }
+            $worst = 0.0
+            for ($k = 0; $k -lt 5; $k++) { $worst = [math]::Max($worst, [math]::Abs($st.rois[$k].meanLum / $case.Exp[$k] - 1)) }
+            Add-Row 'signal' $tag 'grey patches max |rel err|' ([math]::Round($worst, 5)) ('<= {0}' -f $case.Gate) (Status-For $code ($worst -le $case.Gate))
+        }
+    }
+
+    # Scale invariance: every emitter x s with the EV raised by log2(s) must leave the exposed image (what the
+    # display transform receives) unchanged, on a fixture holding every emitter class. Seeds restart at warmup,
+    # so the x1 rerun is the determinism control. x128 / EV+7 is the strict gate; x100 and x1/100 are the
+    # REPORT's criterion. An absolute clamp, threshold or un-pre-exposed emitter fails it.
+    $scene = Join-Path $sceneDir 'qa_emitters.luth'
+    foreach ($mode in 'raster', 'pt') {
+        $base = @($Project, '--scene', $scene, '--width', '480', '--height', '270', '--hdr-exposed')
+        $base += if ($mode -eq 'pt') { @('--reference', '--frames', '4', '--spp', '32') } else { @('--frames', '24') }
+        $ref  = "$Out\scale.$mode.base.pfm"
+        $c0   = Invoke-Shot ($base + @('--hdr', $ref)) "$Out\scale.$mode.base.log"
+        $cases = @(@{ Tag = 'x1 (control)'; S = 1; Ev = 0 }, @{ Tag = 'x128 EV+7'; S = 128; Ev = 7 },
+                   @{ Tag = 'x100'; S = 100; Ev = [math]::Log(100, 2) }, @{ Tag = 'x1/100'; S = 0.01; Ev = -[math]::Log(100, 2) })
+        foreach ($c in $cases) {
+            $tag  = "scale.$mode.$($c.S)"
+            $code = Invoke-Shot ($base + @('--hdr', "$Out\$tag.pfm", '--set', "harness.scale=$($c.S)",
+                                           '--set', "harness.evOffset=$($c.Ev)")) "$Out\$tag.log"
+            $m = (& python (Join-Path $PSScriptRoot 'hdr_stats.py') --compare "$Out\$tag.pfm" $ref) | ConvertFrom-Json
+            $v = if ($m) { $m.relMSE } else { $null }
+            Add-Row 'signal' "scale $mode $($c.Tag)" 'relMSE vs x1' $v '<= 1e-4' (Status-For ([math]::Max($c0, $code)) ($m -and $v -le 1e-4))
+        }
+    }
+
+    # Sun in exactly one representation (make_reference_fixtures.py: qa_sun_*). A Lambert plane under an HDRI with
+    # a sun must read albedo / pi x E of the SOURCE map, whether the engine extracts the sun or a light matching
+    # it is authored. The negative control keeps the HDRI sun and adds the light: the path tracer must see it
+    # twice. Raster cannot (its GI clamp and irradiance bake lose most of an unextracted disk, the defect
+    # extraction removes), so the control is scored on the PT only.
+    $sunEnv = Join-Path $PSScriptRoot 'fixtures\qa_sun_env.hdr'
+    $sunExp = Read-Json (Join-Path $PSScriptRoot 'fixtures\qa_sun_expected.json')
+    foreach ($case in @(@{ Scene = 'qa_sun_extract'; Want = 'one' }, @{ Scene = 'qa_sun_light'; Want = 'one' },
+                        @{ Scene = 'qa_sun_double'; Want = 'two' })) {
+        foreach ($mode in 'raster', 'pt') {
+            if ($case.Want -eq 'two' -and $mode -eq 'raster') { continue }
+            $tag  = "$($case.Scene).$mode"
+            $argv = @($Project, '--scene', (Join-Path $sceneDir "$($case.Scene).luth"), '--env', $sunEnv,
+                      '--width', '320', '--height', '240', '--expect', "$($sunExp.expected)", '--roi', '0.5,0.5,0.3',
+                      '--metrics', "$Out\$tag.json")
+            $argv += if ($mode -eq 'pt') { @('--reference', '--frames', '4', '--spp', '256') } else { @('--frames', '24') }
+            $code = Invoke-Shot $argv "$Out\$tag.log"
+            $m = Read-Json "$Out\$tag.json"
+            $err = if ($m) { $m.absolute.meanRelErr } else { $null }
+            if ($case.Want -eq 'one') {
+                $gate = if ($mode -eq 'pt') { 0.02 } else { 0.03 }
+                Add-Row 'signal' $tag 'plane vs closed form (one sun)' ([math]::Round($err, 5)) ('+/-{0}' -f $gate) (Status-For $code ($m -and [math]::Abs($err) -le $gate))
+            } else {
+                $want = $sunExp.doubleCounted / $sunExp.expected - 1
+                Add-Row 'signal' $tag 'negative control: sun counted twice' ([math]::Round($err, 5)) ('~{0:N3} (fails one-sun gate)' -f $want) (Status-For $code ($m -and $err -gt 0.3))
+            }
+        }
+    }
+
+    # Exposure step: EV +3 mid-sequence with the scene unchanged. Histories are stored pre-exposed, so they must
+    # be rescaled; the frames after the step then match a run that was at EV +3 all along.
+    $seqArgs = @($Project, '--scene', $scene, '--width', '480', '--height', '270', '--hdr-exposed', '--frames', '24',
+                 '--seq-frames', '40')
+    $c1 = Invoke-Shot ($seqArgs + @('--sequence', "$Out\evstep.json", '--seq-event', '20:ev-up')) "$Out\evstep.log"
+    $c2 = Invoke-Shot ($seqArgs + @('--sequence', "$Out\evsteady.json", '--set', 'harness.evOffset=3')) "$Out\evsteady.log"
+    $a = Read-Json "$Out\evstep.json"; $b = Read-Json "$Out\evsteady.json"
+    if ($a -and $b) {
+        $worst = 0.0
+        for ($f = 23; $f -le 30; $f++) { $worst = [math]::Max($worst, [math]::Abs($a.frames[$f] / $b.frames[$f] - 1)) }
+        Add-Row 'signal' 'exposure step EV+3' 'max |step / steady - 1|, frames 3-10 after' ([math]::Round($worst, 5)) '<= 0.01' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.01))
+    }
+}
+
 # ---- Reference scenes ----
 $scenes = @(
     @{ Name = 'Sponza';     Kind = 'semi-open'; Scene = 'Sponza.luth' },
@@ -200,13 +295,18 @@ $scenes = @(
     @{ Name = 'Bistro';     Kind = 'outdoor';   Scene = 'Bistro.luth' }
 )
 $testScenes = Join-Path (Split-Path -Parent $TestProject) 'assets\scenes'
+# Scene captures are scored in exposed units (what the display transform receives): relMSE's denominator floor
+# (ImageMetrics k_RelEps) is absolute, so it only means "near black" at display scale, not in nits. The realtime
+# runs force renderMode=0: a project may persist the path tracer as its render mode.
+$sceneCommon = @('--hdr-exposed')
+$rasterOnly  = @('--set', 'renderMode=0')
 
 if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $tag = "$($s.Name).temporal"
-        $code = Invoke-Shot @($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth",
+        $code = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth",
                               '--height', "$SceneHeight", '--frames', '48', '--sequence', "$Out\$tag.json",
-                              '--seq-frames', '60') "$Out\$tag.log"
+                              '--seq-frames', '60') + $sceneCommon + $rasterOnly) "$Out\$tag.log"
         $j = Read-Json "$Out\$tag.json"
         $v = if ($j) { [math]::Round($j.temporalCoV.mean, 4) } else { $null }
         Add-Row 'temporal' $tag 'static per-pixel CoV (mean)' $v 'record' (Status-For $code ($j -ne $null)) ("p95 {0:N4}" -f $j.temporalCoV.p95)
@@ -216,11 +316,11 @@ if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
 if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $scene = Join-Path $testScenes $s.Scene
-        $base  = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight")
+        $base  = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sceneCommon
         $ref   = "$Out\$($s.Name).pt.hdr"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref,
                                      '--shot', "$Out\$($s.Name).pt.png")) "$Out\$($s.Name).pt.log"
-        $c2 = Invoke-Shot ($base + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
+        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$($s.Name).json", '--error-map', "$Out\$($s.Name).err.png",
                                      '--shot', "$Out\$($s.Name).raster.png", '--timing', "$Out\$($s.Name).timing.json")) "$Out\$($s.Name).raster.log"
         $m = Read-Json "$Out\$($s.Name).json"
@@ -239,18 +339,18 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     $s = $scenes[0]
     $scene = Join-Path $testScenes $s.Scene
     $isolations = @(
-        @{ Tag = 'sun';      Set = @('harness.local=0', 'harness.emissive=0', 'view.iblIntensity=0', 'view.skyboxIntensity=0') },
+        @{ Tag = 'sun';      Set = @('harness.local=0', 'harness.emissive=0', 'harness.sky=0') },
         @{ Tag = 'sky';      Set = @('harness.sun=0', 'harness.local=0', 'harness.emissive=0') },
-        @{ Tag = 'local';    Set = @('harness.sun=0', 'harness.emissive=0', 'view.iblIntensity=0', 'view.skyboxIntensity=0') },
-        @{ Tag = 'emissive'; Set = @('harness.sun=0', 'harness.local=0', 'view.iblIntensity=0', 'view.skyboxIntensity=0') }
+        @{ Tag = 'local';    Set = @('harness.sun=0', 'harness.emissive=0', 'harness.sky=0') },
+        @{ Tag = 'emissive'; Set = @('harness.sun=0', 'harness.local=0', 'harness.sky=0') }
     )
     foreach ($iso in $isolations) {
         $sets = @(); foreach ($kv in $iso.Set) { $sets += @('--set', $kv) }
         $tag  = "$($s.Name).only-$($iso.Tag)"
-        $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets
+        $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets + $sceneCommon
         $ref  = "$Out\$tag.pt.hdr"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref)) "$Out\$tag.pt.log"
-        $c2 = Invoke-Shot ($base + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
+        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$tag.json")) "$Out\$tag.raster.log"
         $m = Read-Json "$Out\$tag.json"
         if ($m -and $m.refMeanLum -lt 1e-3 -and $m.testMeanLum -lt 1e-3) {

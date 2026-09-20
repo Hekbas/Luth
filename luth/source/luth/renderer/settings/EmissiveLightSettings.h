@@ -11,6 +11,6 @@ namespace Luth
     struct EmissiveLightSettings
     {
         bool enabled     = true;
-        f32  minPowerLum = 1e-4f;   // drop triangles whose luminous power (2pi*area*Lum(avgLe)) is below this
+        f32  minPowerLum = 1e-4f;   // drop triangles whose EXPOSED luminous power (2pi*area*Lum(avgLe)*exposure) is below this
     };
 }

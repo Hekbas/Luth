@@ -25,7 +25,7 @@ namespace Luth
     static constexpr u32 k_ViewPoolMaxSets              = 205;  // + DiSpecular SVGF x7 + GI upscale + DI upscale x2 + refl upscale + bloom pyramid sets
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
     static constexpr u32 k_ViewPoolStorageImageCount    = 248;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips
-    static constexpr u32 k_ViewPoolStorageBufferCount   = 126;  // + Transparency b2 OIT nodes x3
+    static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
     static constexpr u32 k_ViewPoolCombinedSamplerCount = 320;  // + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
@@ -475,6 +475,15 @@ namespace Luth
         vr.restirReservoir = Memory::GPUTaggedPageAllocator::Get().AllocateLargeTaggedDeviceLocal(
             vr.restirReservoirTag, static_cast<u64>(diW) * static_cast<u64>(diH) * 32u, 16);
 
+        // Clamped-energy stats: tiny, but view-lifetime like the reservoirs, so the same reserved-tag path.
+        if (vr.clampStatsTag == 0)
+        {
+            vr.clampStatsTag = m_Restir.NextReservoirTag();
+            vr.clampStats = Memory::GPUTaggedPageAllocator::Get().AllocateLargeTagged(
+                vr.clampStatsTag, ViewResources::kClampStatsSlotBytes * MAX_FRAMES_IN_FLIGHT, ViewResources::kClampStatsSlotBytes);
+            if (vr.clampStats.mappedPtr) std::memset(vr.clampStats.mappedPtr, 0, ViewResources::kClampStatsSlotBytes * MAX_FRAMES_IN_FLIGHT);
+        }
+
         // ReSTIR spatial-reuse output AND temporal history (post-spatial topology): temporal reads it
         // as prev (b4), spatial overwrites it (b6), shade consumes it, then it persists as next
         // frame's history. One reserved tag, freed on resize/destroy.
@@ -801,6 +810,13 @@ namespace Luth
             Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.oitNodesTag);
             vr.oitNodesTag = 0;
             vr.oitNodes = {};
+        }
+
+        if (vr.clampStatsTag != 0)
+        {
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.clampStatsTag);
+            vr.clampStatsTag = 0;
+            vr.clampStats = {};
         }
 
         // Release the reservoir reserved-range tags. The buffers are destroyed (deferred N+2), not

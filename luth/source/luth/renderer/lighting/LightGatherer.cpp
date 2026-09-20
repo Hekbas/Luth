@@ -18,7 +18,7 @@ namespace Luth
             const auto& dl = snapshot.directionalLight;
             outLights.dirLight.direction = dl.direction;
             outLights.dirLight.color     = dl.color;
-            outLights.dirLight.intensity = dl.intensity * iso.sun;
+            outLights.dirLight.intensity = dl.intensity * iso.sun * iso.scale;
             outLights.dirLight._pad      = 0.0f;
 
             outShadow.castShadows           = dl.castShadows;
@@ -53,7 +53,7 @@ namespace Luth
             outLights.points[i].position  = pl.position;
             outLights.points[i].range     = pl.range;
             outLights.points[i].color     = pl.color;
-            outLights.points[i].intensity = pl.intensity * iso.local;
+            outLights.points[i].intensity = pl.intensity * iso.local * iso.scale;
         }
 
         const u32 spotCount = static_cast<u32>(snapshot.spotLights.size());
@@ -70,7 +70,7 @@ namespace Luth
             s.range     = sl.range;
             s.direction = sl.direction;
             s.color     = sl.color;
-            s.intensity = sl.intensity * iso.local;
+            s.intensity = sl.intensity * iso.local * iso.scale;
             s.cosOuter  = Math::Cos(Math::Radians(outerDeg));
             s.cosInner  = Math::Max(Math::Cos(Math::Radians(innerDeg)), s.cosOuter + 1e-3f);
             s._pad[0] = s._pad[1] = s._pad[2] = 0.0f;

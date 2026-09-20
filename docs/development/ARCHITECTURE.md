@@ -77,7 +77,7 @@ Engine → editor calls route through the nullptr-safe `Luth::EditorHooks` inter
  │    ├── DrawListBuilder ........ ECS walk → opaque/cutout/transparent buckets
  │    ├── TaaJitter / QueueRecorders / CameraParams .. per-view Halton jitter, per-queue cmd recorders, camera POD
  │    ├── Backend ................ VulkanContext (RT extensions + PFN cache), VulkanBackend, Timeline Semaphores
- │    ├── lighting/ .............. LightGatherer, CascadeBuilder, FogVolumeGatherer, IBLPrecompute, LightTypes
+ │    ├── lighting/ .............. LightGatherer, CascadeBuilder, FogVolumeGatherer, IBLPrecompute, SkyExtraction, LightTypes
  │    ├── resources/ ............. Texture, Mesh, Model, Buffer, Skeleton, AnimationClip, BoneMatrixBuffer (Set 4), GlobalUniforms, per-view ViewResources (RT/denoise/volumetric atlases)
  │    ├── material/ .............. Material, MaterialSystem (GPUMaterialData SSBO, Set 2)
  │    ├── shader/ ................ Shader, ShaderCompiler, ShaderLibrary, ShaderWatcher (hot-reload service owned by RenderPipeline)
@@ -161,15 +161,16 @@ graph.AddPass<GeometryPassData>("GeometryPass",
 | GPU culling | Compute frustum cull per shadow cascade + main scene, `GPUObjectData` SSBO (Set 5), `vkCmdDrawIndexedIndirect` |
 | Animation | Fiber-parallel keyframe sampling, GPU skinning via `BoneMatrixBuffer` SSBO (Set 4), SQT blending, crossfade, layered override, root motion |
 | AA | TAA (Karis14 YCoCg-clip recipe) + specular AA (Tokuyoshi 2019) |
-| Post-processing | HDR (RGBA16F), bloom, tonemapping (ACES variants + AgX / AgX Punchy), vignette, grain, CA |
+| Post-processing | HDR (RGBA16F, pre-exposed), bloom, one display transform (`common/color.slang`: scene grade, AgX look None/Punchy, Gamma 2.2 or sRGB encode, peak/paper-white parametrised), vignette, grain, CA |
 | Bindless | BDA enabled; Set 1 — 16384-texture array + 32-slot sampler array (UPDATE_AFTER_BIND, partially-bound); integer material/texture indices |
 | Shader system | Slang shader assets (`.slang`, staged via reflection, one artifact + UUID); `ShaderLibrary::LoadEngine` routes engine shaders through the asset pipeline; hot-reload via `FileWatcher`; SPIRV-Cross reflection |
 | Frame Debugger | GPU timers, pass tree, pipeline state, per-draw replay, texture preview |
 | Mipmaps | `vkCmdBlitImage` chain, per-texture `.meta` settings |
-| Texture compression | Import-time BCn via bc7enc/rgbcx; role-based Auto (BC7 color, BC5 normals), transfer-queue level uploads |
+| Texture compression | Import-time BCn via bc7enc/rgbcx; role-based Auto (BC7 color, BC5 normals), transfer-queue level uploads; Color role imports to `*_SRGB` (mips filtered in linear light), data roles stay UNORM |
 | Scene serialization | JSON `.luth` format, native file dialogs |
 | Pipeline cache | VkPipelineCache disk persistence + PipelineManager (lazy, keyed by shader+mode) |
-| Skybox / IBL | HDR equirect→cubemap, irradiance convolution, pre-filtered env (5 mips), BRDF LUT, split-sum ambient |
+| Skybox / IBL | Scene-owned `SceneEnvironment` sky (HDRI Environment asset, nits, yaw via `SkyDir`), sun extracted from the HDRI at bake (one sun: authored light or extracted), equirect to cubemap, irradiance, pre-filtered env, BRDF LUT, split-sum ambient |
+| Units / exposure | Photometric emitters (lux, cd, nits; `PhotometricUnits.h`), per-view EV100 exposure with pre-exposure at the emitters, history rescale, one firefly clamp per path with clamped-energy stats |
 
 > For descriptor set layout, pass order, and memory budget, see [`arch/rendering-pipeline.md`](arch/rendering-pipeline.md).
 

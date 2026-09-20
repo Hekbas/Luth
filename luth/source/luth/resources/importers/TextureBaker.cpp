@@ -122,16 +122,22 @@ namespace Luth::TextureBaker
         std::vector<u8> mrOut(static_cast<size_t>(w) * h * 4u);
         const float eps = 1e-4f;
 
+        // KHR_materials_pbrSpecularGlossiness: diffuse and specular RGB are sRGB-encoded, factors and alpha
+        // (opacity, gloss) linear. Solve in linear light; the baked baseColor is re-encoded (Color role).
+        f32 lut[256];
+        for (int v = 0; v < 256; ++v) lut[v] = Image::SrgbToLinear(v / 255.0f);
+        auto toSrgbByte = [](float v) { return ToByte(Image::LinearToSrgb(std::clamp(v, 0.0f, 1.0f))); };
+
         for (size_t px = 0; px + 3 < sg.pixels.size(); px += 4) {
-            const float sr = (sg.pixels[px + 0] / 255.0f) * in.specularFactor[0];
-            const float sgc = (sg.pixels[px + 1] / 255.0f) * in.specularFactor[1];
-            const float sb = (sg.pixels[px + 2] / 255.0f) * in.specularFactor[2];
+            const float sr = lut[sg.pixels[px + 0]] * in.specularFactor[0];
+            const float sgc = lut[sg.pixels[px + 1]] * in.specularFactor[1];
+            const float sb = lut[sg.pixels[px + 2]] * in.specularFactor[2];
             const float gloss = (sg.pixels[px + 3] / 255.0f) * in.glossinessFactor;
 
             float dr = in.diffuseFactor[0], dg = in.diffuseFactor[1], db = in.diffuseFactor[2], da = in.diffuseFactor[3];
             if (hasDiffTex) {
-                dr *= diff[px + 0] / 255.0f; dg *= diff[px + 1] / 255.0f;
-                db *= diff[px + 2] / 255.0f; da *= diff[px + 3] / 255.0f;
+                dr *= lut[diff[px + 0]]; dg *= lut[diff[px + 1]];
+                db *= lut[diff[px + 2]]; da *= diff[px + 3] / 255.0f;
             }
 
             const float oneMinusSpec = 1.0f - std::max(sr, std::max(sgc, sb));
@@ -141,9 +147,9 @@ namespace Luth::TextureBaker
             auto fromSpec    = [&](float s) { return (s - 0.04f * (1.0f - metallic)) / std::max(metallic, eps); };
             const float t = metallic * metallic;
 
-            baseOut[px + 0] = ToByte(fromDiffuse(dr) * (1.0f - t) + fromSpec(sr) * t);
-            baseOut[px + 1] = ToByte(fromDiffuse(dg) * (1.0f - t) + fromSpec(sgc) * t);
-            baseOut[px + 2] = ToByte(fromDiffuse(db) * (1.0f - t) + fromSpec(sb) * t);
+            baseOut[px + 0] = toSrgbByte(fromDiffuse(dr) * (1.0f - t) + fromSpec(sr) * t);
+            baseOut[px + 1] = toSrgbByte(fromDiffuse(dg) * (1.0f - t) + fromSpec(sgc) * t);
+            baseOut[px + 2] = toSrgbByte(fromDiffuse(db) * (1.0f - t) + fromSpec(sb) * t);
             baseOut[px + 3] = ToByte(da);
 
             mrOut[px + 0] = 255u;

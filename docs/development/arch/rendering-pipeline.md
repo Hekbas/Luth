@@ -4,10 +4,10 @@
 
 | Set | Content | Updated |
 |-----|---------|---------|
-| 0 | GlobalUniforms + shadow cascade array + IBL irradiance + IBL prefiltered env + BRDF LUT + GTAO settings UBO + TLAS handle (7 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
+| 0 | GlobalUniforms + IBL irradiance + IBL prefiltered env + BRDF LUT + GTAO sampler + GTAO settings UBO + TLAS handle + full-res environment cube + clamped-energy stats SSBO (9 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 1 | b0: Bindless textures (16384 combined image-samplers) + b1: Canonical sampler array (32 slots, 4 reserved at the front: LinearRepeatAnisoMip / LinearClampAnisoMip / NearestRepeatNoMip / NearestClampNoMip) | b0 on upload-fence retire (UPDATE_AFTER_BIND, partially-bound; deferred via `UploadContext` pump per `texture-async-uploads` v2.8.14). b1 fixed-allocated for canonical samplers at startup; `BindSampler`/`UnbindSampler` LIFO over the remaining slots (UPDATE_AFTER_BIND, partially-bound). |
 | 2 | b0: Material SSBO (16384 entries) + b1: `gMatParams` graph-constant SSBO (16384 × `MAT_GRAPH_STRIDE` = 16 float4) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
-| 3 | LightSSBO (header + flexible PointLightData[], std430) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + shadow map sampler (4 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views — see `forward-plus` v3.0.2) |
+| 3 | LightSSBO (header + flexible PointLightData[], std430; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + shadow map sampler (4 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views — see `forward-plus` v3.0.2) |
 | 4 | `BoneMatrixBuffer` SSBO (per-entity skinning blocks) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 5 | `GPUObjectData` SSBO — per-draw transforms/IDs for indirect dispatch | Per render stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO | b0 parity-rewritten per frame (UAB, volComposite rule); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound — the sorted pipeline never statically uses them) |
@@ -281,7 +281,7 @@ GeometryPass (PBR forward — opaque/cutout only; reads prepass depth + AO + sha
   ↓
 SelectionMaskPass (entity-ID → mask for outline)
   ↓
-SkyboxPass (depth = 1.0 trick, HDR)
+SkyboxPass (depth = 1.0 trick, HDR; SceneEnvironment sky through SkyDir yaw + analytic sun disk)
   ↓
 VolumetricCompositePass (alpha-blends fog into HDR sceneColor)
   ↓
@@ -298,8 +298,9 @@ TaaResolvePass (Karis14 YCoCg-clip — reads HDR sceneColor + slim G-buffer moti
 BloomPrefilter → BloomDown×5 → BloomUp×5 (compute pyramid; Karis-mean 13-tap downsample + tent upsample,
   6 RGBA16F mips, each upsample averages into the level above so mip0 is a normalised mix; reads TAA-resolved color)
   ↓
-PostProcessPass (exposure → vignette → tonemap [AgX default, Rec.2020-wrapped] → contrast/saturation → 2.2 encode
-  → grain → R2 triangular dither; bloom lerped in by bloomIntensity before the curve → LDR)
+PostProcessPass (exposure compensation → vignette → common/color DisplayTransform: scene grade (contrast in log2
+  about mid grey, saturation) → AgX [look None|Punchy, Rec.2020-wrapped, peak/paper-white parametrised] → encode
+  [Gamma 2.2 | piecewise sRGB] → grain → R2 triangular dither; bloom lerped in before the curve → LDR)
   ↓
 GridPass (optional, editor-only overlay — alpha-composited over the LDR output, never into the TAA history)
   ↓
@@ -343,7 +344,7 @@ SvgfDenoisePass (spatial + temporal accumulation for RT outputs)
   ↓
 GeometryPass (forward, clustered light loop, reads RT direct + GI, samples volumetric)
   ↓
-SkyboxPass (depth = 1.0 trick, HDR)
+SkyboxPass (depth = 1.0 trick, HDR; SceneEnvironment sky through SkyDir yaw + analytic sun disk)
   ↓
 TransparentPass — SHIPPED as the transparency tier (v3.1.3): runs after the volumetric composite,
 Sorted or PPLL-OIT (see the current-order listing above); shadow-ray-excluded via TLAS cull masks,
@@ -435,6 +436,48 @@ Four RG patterns surfaced during recent renderer work — worth knowing before a
 > state (`FragmentStorageRead`) — an `Undefined` import carries srcStage TOP and lets the clear race
 > the previous frame's resolve reads (WAR); the heads image is bootstrap-transitioned to GENERAL at
 > creation so the frame-0 claim holds.
+
+### Units and exposure
+
+Contract: `luth/renderer/PhotometricUnits.h`. Every emitter is photometric: directional light illuminance in
+lux, point/spot luminous intensity in candela, material emission `factor x strength` in nits (graph emission is
+a colour times the material strength), sky `HDRI texel x SceneEnvironment.sky.intensity` in nits. Colour
+factors and pickers are linear (the pickers display sRGB). Colour-role textures decode from sRGB in the
+sampler (`*_SRGB` formats); data roles stay UNORM.
+
+- **Exposure.** `SceneEnvironment.exposure.ev100` (scene-owned, saved in the `.luth`) plus the project's
+  `postProcess.exposureCompensation` in stops. `exposure = 1 / (1.2 * 2^EV100)` (Frostbite, ISO 100).
+  Resolved per view into `ViewResources::exposure` by `GlobalSubsystem::UpdateUBO` before any pass records;
+  published as `ubo.exposureParams` (x preExposure, y history rescale, z exposure, w EV100).
+- **Pre-exposure at the emitters.** `preExposure = exposure(EV100)` (compensation excluded) scales every
+  emitter on its way to the GPU: the per-view light SSBO copy (`LightingSubsystem::UploadLightSSBO`, incl.
+  triangle `avgLe` and `totalLightPower`), the sky weight (`ubo.iblIntensity == ubo.skyboxIntensity`), and
+  material emission at its three shading choke points (`pbr_shade`, `pbr_transparent_shading`,
+  `material_bindings_rt`). Transport is linear in emission, so every radiance buffer and history holds
+  exposed values, fp16 has headroom at any EV, and every clamp is exposure-relative. The composite applies
+  only `exposure / preExposure` (the compensation).
+- **History rescale.** Readers of a history multiply by `preExposure / prevPreExposure`: TAA (push
+  constant), fog resolve (rgb only), SVGF reproject x4 (colour x s, moments x (s, s^2)), ReSTIR GI temporal
+  (`sampleRadiance`). ReSTIR DI re-evaluates its target with current lights and needs none; the path tracer's
+  accumulator restarts (hash includes preExposure).
+- **Firefly controls.** One per path, in exposed units: DI specular (`restirDi.diSpecClamp`), GI
+  (`restirGi.maxIndirect`, at generation for hit and sky samples alike), reflections
+  (`reflections.fireflyClamp`), path tracer (`pathTrace.fireflyClamp`). Each reports seen and removed
+  luminance to `common/clamp_stats.slang` (Set 0 binding 8, per-view reserved-tag slots read back a frame
+  ring later); the editor and LuthShot show the clamped share.
+- **Sky and sun.** `SceneEnvironment.sky` (HDRI asset of type Environment, intensity in nits, yaw, sun
+  threshold) is resolved by `App::SyncSkyEnvironment` on the main thread before stages dispatch (harness
+  `--env` > scene HDRI > editor default > engine HDRI) and re-baked when path or threshold change. The bake
+  extracts the sun (`SkyExtraction`: brightest connected region above `threshold x median`, clamped to the
+  threshold, energy conserved) before any map is built, so irradiance, prefilter and the full-res cube never
+  contain it. The renderer's sun is the authored DirectionalLight, else the extracted one
+  (`CaptureSnapshot`): the sun exists exactly once. Every sky lookup goes through `SkyDir` (yaw, no re-bake);
+  camera rays add `SunDisk` (skybox, path-tracer primary ray only; capped below fp16 max).
+- **Display.** One transform (`common/color.slang` `DisplayTransform`) for the composite and the
+  frame-debugger preview: scene grade, AgX, encode. The look is a variation on AgX, not another curve.
+- **Gates** (`reference.ps1 -Suites signal`): grey-patch decode, scale invariance (x128 / x100 / x1/100 with
+  the matching EV shift, relMSE <= 1e-4), an EV step that must not transient, and the sun counted once
+  against a closed form (with a PT negative control that counts it twice).
 
 ### Cross-pass numerical contracts
 

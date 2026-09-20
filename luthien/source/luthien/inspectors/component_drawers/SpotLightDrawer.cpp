@@ -49,14 +49,14 @@ namespace Luth::ComponentDrawers
                     entt::entity ent = (entt::entity)entity;
 
                     {
-                        auto state = UI::PropertyColor("Color", spotLight.Color);
+                        auto state = UI::PropertyColorLinear("Color", spotLight.Color);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<SpotLight, Vec3>>(
                                 "Change Light Color", scene, ent, &SpotLight::Color,
                                 UI::ConsumeItemPreEdit<Vec3>(state.itemId), spotLight.Color));
                     }
                     {
-                        auto state = UI::Property("Intensity", spotLight.Intensity, 0.1f, 0.0f, 1000.0f);
+                        auto state = UI::Property("Intensity (cd)", spotLight.Intensity, 50.0f, 0.0f, 1.0e7f);
                         if (state.committed)
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<SpotLight, float>>(
                                 "Change Light Intensity", scene, ent, &SpotLight::Intensity,

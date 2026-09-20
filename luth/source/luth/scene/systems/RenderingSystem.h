@@ -108,11 +108,20 @@ namespace Luth
         // surface and evaluates the winner's light there (else BASIC degenerates to biased 1/M).
         Mat4 prevInvViewProjection;
         Vec4 prevCameraPos;
+        // x = preExposure (already folded into every emitter), y = history rescale (pre / prev pre; 1 when
+        // unchanged), z = displayed exposure, w = EV100. APPENDED. see PhotometricUnits.h
+        Vec4 exposureParams;
+        // Sky: x = cos(yaw), y = sin(yaw) of SceneEnvironment.sky.rotationDeg (globals.slang SkyDir), z = cos
+        // of the sun's angular radius. sunDisk: xyz = pre-exposed disk radiance for camera rays (display only,
+        // capped below fp16 max), w = 1 when a sun exists. sunToward: xyz = unit direction toward the sun.
+        Vec4 skyParams;
+        Vec4 sunDisk;
+        Vec4 sunToward;
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the
-    // brute-force ground-truth reference. An A/B compare toggle like ShadowingMode /
-    // TonemapOperator; distinct from ShadeMode (post-tonemap debug-viz blits, not a path replacement).
+    // brute-force ground-truth reference. An A/B compare toggle like ShadowingMode; distinct from ShadeMode
+    // (post-tonemap debug-viz blits, not a path replacement).
     enum class RenderMode : u8 { Raster = 0, PathTrace = 1 };
 
     enum class ShadeMode : u8 {
@@ -148,7 +157,7 @@ namespace Luth
 
     // Debug modes whose fragment output is display-ready DATA (encoded normals, IDs, [0,1] channels)
     // rather than radiance: the composite sRGB-encodes them WITHOUT tonemap/grade (signalled by a
-    // negative tonemapOp to postprocess.slang). Radiance debug modes (Emission, GiRaw/DiRaw/ReflRaw,
+    // negative look to postprocess.slang). Radiance debug modes (Emission, GiRaw/DiRaw/ReflRaw,
     // ShadowCascades) keep tonemap; bloom is gated off for every non-Lit mode in RenderPipeline.
     inline bool IsDataDebugMode(ShadeMode m)
     {
@@ -292,7 +301,12 @@ namespace Luth
         // Selection outline + editor grid params flow through CameraParams (populated in App.cpp from EditorViewportState each frame).
 
         // Skybox / IBL
-        void ReloadSkybox(const std::filesystem::path& hdrPath);
+        void ReloadSkybox(const std::filesystem::path& hdrPath, f32 sunThreshold = 0.0f);
+
+        // Sky the scene falls back to when its SceneEnvironment names no HDRI (the editor's preference, or the
+        // engine default). App::SyncSkyEnvironment re-bakes when the resolved sky changes.
+        void SetDefaultSkyPath(const std::filesystem::path& p) { m_DefaultSkyPath = p; }
+        const std::filesystem::path& GetDefaultSkyPath() const { return m_DefaultSkyPath; }
 
         // Editor grid visibility (screen-space infinite grid pass)
         void SetGridVisible(bool v) { m_GridVisible = v; }
@@ -381,6 +395,7 @@ namespace Luth
         ReflectionsSettings  m_ReflectionsSettings;
         EmissiveLightSettings m_EmissiveLightSettings;
         ViewRenderSettings   m_ViewRenderSettings;
+        std::filesystem::path m_DefaultSkyPath;
         WindSettings         m_WindSettings;
         RenderMode           m_RenderMode   = RenderMode::Raster;
         ShadeMode            m_ShadeMode    = ShadeMode::Lit;
