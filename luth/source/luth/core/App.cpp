@@ -41,6 +41,7 @@
 #include "luth/renderer/backend/vulkan/VulkanAllocator.h"
 #include "luth/scene/systems/AnimationSystem.h"
 #include "luth/scene/SceneSerializer.h"
+#include "luth/scene/reflection/PropertyAccess.h"
 #include "luth/scene/Components.h"
 #include "luth/core/diagnostics/JsonLogSink.h"
 #include "luth/renderer/material/Material.h"
@@ -273,6 +274,7 @@ namespace Luth
 
             for (const auto& assignment : m_Harness.overrides)
             {
+                if (HarnessSpec::IsSceneOverride(assignment)) continue;   // applied once the scene loads
                 if (!RenderSettingsIO::ApplyOverride(*rs, assignment)) {
                     // Fatal on purpose: a mistyped sweep key would otherwise render the default and be
                     // written up as a measurement of the value the caller thought they set.
@@ -785,6 +787,19 @@ namespace Luth
         if (!SceneSerializer::Load(*m_Scene, scenePath)) {
             LH_CORE_ERROR("Failed to load scene: {}", scenePath.string());
             return false;
+        }
+
+        // Scene --set overrides land before the asset walk below, so a swapped model or material streams in.
+        for (const auto& assignment : m_Harness.overrides)
+        {
+            if (!m_Harness.IsActive() || !HarnessSpec::IsSceneOverride(assignment)) continue;
+            std::string error;
+            if (!Reflect::ApplyAssignment(*m_Scene, assignment, error)) {
+                // Fatal for the same reason as a bad render key: the run would measure the unset value.
+                LH_CORE_ERROR("Aborting: bad --set '{}': {}", assignment, error);
+                return false;
+            }
+            LH_CORE_INFO("--set {}", assignment);
         }
 
         // Deserializing only records UUIDs; AssetManager::GetAsset is a pure cache lookup and never

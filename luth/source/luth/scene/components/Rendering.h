@@ -11,7 +11,7 @@ namespace Luth::Component
         UUID ModelUUID = UUID::Invalid();
         uint32_t MeshIndex = 0;
         UUID MaterialUUID = UUID::Invalid();
-        bool isSkinned;
+        bool isSkinned = false;
 
         // Tmp state for ImGui
         std::string modelNamePreview;

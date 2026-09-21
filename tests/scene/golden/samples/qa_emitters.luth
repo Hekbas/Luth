@@ -1,0 +1,341 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.009999999776482582,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 55.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    2.200000047683716,
+                    6.5
+                ],
+                "rotation": [
+                    -14.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000039"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000016",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Floor",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    6.0,
+                    6.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000003a"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000016",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Wall",
+            "transform": {
+                "position": [
+                    0.0,
+                    2.0,
+                    -3.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    6.0,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000003b"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000017",
+                "meshIndex": 0,
+                "modelUUID": "4c5ad301-7125-475e-954d-80c64c38a552"
+            },
+            "parent": "",
+            "tag": "Metal",
+            "transform": {
+                "position": [
+                    -1.600000023841858,
+                    0.800000011920929,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.800000011920929,
+                    0.800000011920929,
+                    0.800000011920929
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000003c"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-00000000001a",
+                "meshIndex": 0,
+                "modelUUID": "4c5ad301-7125-475e-954d-80c64c38a552"
+            },
+            "parent": "",
+            "tag": "Glass",
+            "transform": {
+                "position": [
+                    1.600000023841858,
+                    0.800000011920929,
+                    0.5
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.800000011920929,
+                    0.800000011920929,
+                    0.800000011920929
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000003d"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000018",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Panel",
+            "transform": {
+                "position": [
+                    -1.0,
+                    2.5999999046325684,
+                    -2.950000047683716
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.800000011920929,
+                    0.4000000059604645,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000003e"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000019",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "TexPanel",
+            "transform": {
+                "position": [
+                    1.2000000476837158,
+                    2.5999999046325684,
+                    -2.950000047683716
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    0.20000000298023224,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000003f"
+        },
+        {
+            "active": true,
+            "directionalLight": {
+                "cascadeBlendWidth": 0.20000000298023224,
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    0.949999988079071,
+                    0.8500000238418579
+                ],
+                "debugVisualizeCascades": false,
+                "intensity": 3.0,
+                "rtNormalEpsilon": 0.05000000074505806,
+                "rtOriginEpsilon": 0.0010000000474974513,
+                "shadowBias": [
+                    0.004999999888241291,
+                    0.004999999888241291,
+                    0.004999999888241291,
+                    0.004999999888241291
+                ],
+                "shadowDistance": 200.0,
+                "shadowNormalBias": [
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "shadowOrthoSize": 200.0,
+                "shadowing": 1,
+                "splitLambda": 0.5,
+                "stabilizeCascades": true
+            },
+            "parent": "",
+            "tag": "Sun",
+            "transform": {
+                "position": [
+                    0.0,
+                    5.0,
+                    0.0
+                ],
+                "rotation": [
+                    -50.0,
+                    30.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000040"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "color": [
+                    1.0,
+                    0.6000000238418579,
+                    0.30000001192092896
+                ],
+                "intensity": 6.0,
+                "range": 20.0
+            },
+            "tag": "Point",
+            "transform": {
+                "position": [
+                    0.0,
+                    1.2000000476837158,
+                    1.5
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000041"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "spotLight": {
+                "color": [
+                    0.4000000059604645,
+                    0.6000000238418579,
+                    1.0
+                ],
+                "innerCone": 20.0,
+                "intensity": 12.0,
+                "outerCone": 35.0,
+                "range": 20.0
+            },
+            "tag": "Spot",
+            "transform": {
+                "position": [
+                    2.5,
+                    3.0,
+                    1.0
+                ],
+                "rotation": [
+                    -60.0,
+                    40.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000042"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 1.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

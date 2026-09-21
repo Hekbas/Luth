@@ -1,0 +1,428 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "animation": {
+                "clipUUID": "04000000-0000-0000-0400-000000000000",
+                "loopMode": 2,
+                "modelUUID": "02000000-0000-0000-0200-000000000000",
+                "playing": true,
+                "speed": 1.25
+            },
+            "animationController": {
+                "applyRootMotion": true,
+                "currentClipUUID": "04000000-0000-0000-0400-000000000000",
+                "defaultTransitionDuration": 0.3499999940395355,
+                "layers": [
+                    {
+                        "clipUUID": "04000000-0000-0000-0400-000000000000",
+                        "loop": false,
+                        "speed": 0.8999999761581421,
+                        "weight": 1.0
+                    },
+                    {
+                        "boneMask": [
+                            1,
+                            2,
+                            4
+                        ],
+                        "clipUUID": "05000000-0000-0000-0500-000000000000",
+                        "loop": true,
+                        "speed": 1.0,
+                        "weight": 0.5
+                    }
+                ]
+            },
+            "camera": {
+                "farClip": 500.0,
+                "nearClip": 0.10000000149011612,
+                "orthographicFar": 3.0,
+                "orthographicNear": -2.0,
+                "orthographicSize": 7.0,
+                "projection": 1,
+                "verticalFOV": 60.0
+            },
+            "directionalLight": {
+                "cascadeBlendWidth": 0.10000000149011612,
+                "castShadows": false,
+                "color": [
+                    1.0,
+                    0.8999999761581421,
+                    0.800000011920929
+                ],
+                "debugVisualizeCascades": true,
+                "intensity": 110000.0,
+                "rtNormalEpsilon": 0.03999999910593033,
+                "rtOriginEpsilon": 0.0020000000949949026,
+                "shadowBias": [
+                    0.004999999888241291,
+                    0.00800000037997961,
+                    0.029999999329447746,
+                    0.019999999552965164
+                ],
+                "shadowDistance": 120.0,
+                "shadowNormalBias": [
+                    1.0,
+                    2.0,
+                    1.0,
+                    1.0
+                ],
+                "shadowOrthoSize": 150.0,
+                "shadowing": 0,
+                "splitLambda": 0.699999988079071,
+                "stabilizeCascades": false
+            },
+            "fogVolume": {
+                "affectsAmbient": false,
+                "color": [
+                    0.5,
+                    0.6000000238418579,
+                    0.699999988079071
+                ],
+                "density": 0.30000001192092896,
+                "falloffEnd": 0.800000011920929,
+                "falloffStart": 0.20000000298023224,
+                "localOffset": [
+                    0.0,
+                    1.0,
+                    0.0
+                ],
+                "localRotation": [
+                    0.9238795042037964,
+                    0.0,
+                    0.3826833963394165,
+                    0.0
+                ],
+                "sphere": {
+                    "radius": 4.5
+                },
+                "type": "Sphere"
+            },
+            "meshRenderer": {
+                "isSkinned": true,
+                "materialUUID": "03000000-0000-0000-0300-000000000000",
+                "meshIndex": 3,
+                "modelUUID": "02000000-0000-0000-0200-000000000000"
+            },
+            "parent": "",
+            "tag": "Root",
+            "transform": {
+                "position": [
+                    1.5,
+                    -2.0,
+                    3.25
+                ],
+                "rotation": [
+                    10.0,
+                    20.0,
+                    30.0
+                ],
+                "scale": [
+                    2.0,
+                    2.0,
+                    0.5
+                ]
+            },
+            "uuid": "01000000-0000-0000-0100-000000000000",
+            "wind": {
+                "detailMultiplier": 1.5,
+                "directionOverride": [
+                    0.0,
+                    0.0,
+                    1.0
+                ],
+                "enabled": false,
+                "gustMultiplier": 0.5,
+                "overrideIsWorldSpace": false,
+                "phaseOffset": 0.25,
+                "strengthMultiplier": 2.0,
+                "useDirectionOverride": true
+            }
+        },
+        {
+            "active": true,
+            "characterController": {
+                "characterPadding": 0.029999999329447746,
+                "gravityFactor": 0.8999999761581421,
+                "jumpSpeed": 7.0,
+                "layer": 2,
+                "mass": 80.0,
+                "maxSlopeAngleDeg": 50.0,
+                "maxStrength": 120.0,
+                "moveSpeed": 6.0,
+                "penetrationRecoverySpeed": 0.800000011920929,
+                "predictiveContactDistance": 0.15000000596046448
+            },
+            "collider": {
+                "capsule": {
+                    "halfHeight": 0.8999999761581421,
+                    "radius": 0.30000001192092896
+                },
+                "localOffset": [
+                    0.0,
+                    0.8999999761581421,
+                    0.0
+                ],
+                "localRotation": [
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "type": "Capsule"
+            },
+            "parent": "01000000-0000-0000-0100-000000000000",
+            "tag": "Body",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "06000000-0000-0000-0600-000000000000"
+        },
+        {
+            "active": false,
+            "collider": {
+                "localOffset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "localRotation": [
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "meshRef": {
+                    "meshIndex": 2,
+                    "modelUUID": "08000000-0000-0000-0900-000000000000"
+                },
+                "type": "MeshRef"
+            },
+            "parent": "01000000-0000-0000-0100-000000000000",
+            "rigidBody": {
+                "angularDamping": 0.20000000298023224,
+                "angularVelocity": [
+                    0.0,
+                    2.0,
+                    0.0
+                ],
+                "gravityFactor": 0.5,
+                "isSensor": true,
+                "layer": 3,
+                "linearDamping": 0.10000000149011612,
+                "linearVelocity": [
+                    1.0,
+                    0.0,
+                    0.0
+                ],
+                "mass": 12.0,
+                "materialUUID": "0a000000-0000-0000-0a00-000000000000",
+                "motion": "Kinematic",
+                "motionQuality": "LinearCast",
+                "startActive": false
+            },
+            "tag": "Crate",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "07000000-0000-0000-0700-000000000000"
+        },
+        {
+            "active": true,
+            "bone": true,
+            "parent": "01000000-0000-0000-0100-000000000000",
+            "tag": "Joint",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "0c000000-0000-0000-0c00-000000000000"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "color": [
+                    1.0,
+                    0.5,
+                    0.25
+                ],
+                "intensity": 800.0,
+                "range": 12.0
+            },
+            "spotLight": {
+                "color": [
+                    0.20000000298023224,
+                    0.4000000059604645,
+                    1.0
+                ],
+                "innerCone": 15.0,
+                "intensity": 1500.0,
+                "outerCone": 35.0,
+                "range": 30.0
+            },
+            "tag": "Lamp",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "0b000000-0000-0000-0b00-000000000000"
+        },
+        {
+            "active": true,
+            "boneAttachment": {
+                "boneName": "hand_r",
+                "localOffset": [
+                    0.10000000149011612,
+                    0.0,
+                    0.0
+                ],
+                "localRotation": [
+                    0.0,
+                    90.0,
+                    0.0
+                ],
+                "targetUUID": "01000000-0000-0000-0100-000000000000"
+            },
+            "parent": "",
+            "tag": "Prop",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "0d000000-0000-0000-0d00-000000000000"
+        },
+        {
+            "active": true,
+            "fogVolume": {
+                "affectsAmbient": true,
+                "box": {
+                    "halfExtents": [
+                        3.0,
+                        1.0,
+                        2.0
+                    ]
+                },
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "density": 0.10000000149011612,
+                "falloffEnd": 1.0,
+                "falloffStart": 0.0,
+                "localOffset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "localRotation": [
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "type": "Box"
+            },
+            "parent": "",
+            "tag": "FogBox",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "0e000000-0000-0000-0e00-000000000000"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": 13.5
+        },
+        "sky": {
+            "hdri": "0f000000-0000-0000-0f00-000000000000",
+            "intensity": 30000.0,
+            "rotation": 45.0,
+            "sunThreshold": 32.0
+        }
+    },
+    "version": 2
+}

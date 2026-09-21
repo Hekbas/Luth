@@ -1,0 +1,15 @@
+{
+    "entities": [],
+    "environment": {
+        "exposure": {
+            "ev100": 14.0
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 19660.80078125,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}
