@@ -239,10 +239,14 @@ namespace Luth
 
     void EntityDestroyMultipleCommand::Execute()
     {
+        // Snapshot every record before destroying any, so references between them (a prop attached to a
+        // skeleton deleted with it) are still live when captured and relink whichever restores first.
+        for (auto& rec : m_Records)
+            if (Entity e = m_Scene->FindEntityByUUID(rec.uuid); e.IsValid())
+                rec.snapshot = SceneSerializer::SerializeEntitySubtree(e);
         for (auto& rec : m_Records) {
             Entity e = m_Scene->FindEntityByUUID(rec.uuid);
             if (!e.IsValid()) continue;
-            rec.snapshot = SceneSerializer::SerializeEntitySubtree(e);
             m_Scene->DestroyEntity(e);
             PublishHierarchy(HOp::Destroyed, rec.uuid);
         }
