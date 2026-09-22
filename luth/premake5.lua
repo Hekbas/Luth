@@ -15,6 +15,7 @@ project "Luth"
    {
       "GLFW_INCLUDE_NONE",
       "FMT_HEADER_ONLY=1",
+      "IMGUI_ENABLE_TEST_ENGINE",   -- see luth/core/ImGuiItemHooks.h
       "SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS",
       -- Jolt instruction-set defines (must mirror luth/extern/premake5-jolt.lua so
       -- Jolt headers compile consistently across the lib and its consumers)

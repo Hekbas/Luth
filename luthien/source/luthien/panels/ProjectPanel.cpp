@@ -497,7 +497,8 @@ namespace Luth
         if (!isRenaming) {
             ImGuiSelectableFlags flags = ImGuiSelectableFlags_AllowDoubleClick
                                        | ImGuiSelectableFlags_AllowOverlap;
-            if (ImGui::Selectable("##sel", isSelected, flags, ImVec2(cellW, cellH))) {
+            // Hidden label = the file name, so tools (control channel ui.items) can address a cell by name.
+            if (ImGui::Selectable(("##" + node->Name).c_str(), isSelected, flags, ImVec2(cellW, cellH))) {
                 HandleClick(node, ImGui::IsMouseDoubleClicked(0));
             }
             HandleDragDrop(node);

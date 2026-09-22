@@ -6,6 +6,7 @@
 #include "luth/scene/Components.h"
 #include "luth/scene/Scene.h"
 #include "luthien/Editor.h"
+#include "luthien/control/ControlChannel.h"
 #include "luthien/EditorCamera.h"
 #include "luthien/EditorColors.h"
 #include "luthien/EditorSelection.h"
@@ -34,6 +35,7 @@ namespace
         void BeginFrame() override { Editor::BeginFrame(); }
         void Render() override     { Editor::Render(); }
         void EndFrame() override   { Editor::EndFrame(); }
+        void OnFrameRendered() override { Editor::OnFrameRendered(); }
 
         // Project lifecycle
         void OnProjectChanged() override { Editor::OnProjectChanged(); }
@@ -139,8 +141,9 @@ namespace
     LuthienEditorHooks s_EditorHooks;
 }
 
-    void InstallLuthienEditorHooks()
+    void InstallLuthienEditorHooks(int argc, char** argv)
     {
+        Control::ControlChannel::ParseArgs(argc, argv);
         EditorHooks::Register(&s_EditorHooks);
     }
 }

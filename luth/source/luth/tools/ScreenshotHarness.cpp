@@ -380,7 +380,9 @@ namespace Luth
         return ok;
     }
 
-    bool ScreenshotHarness::ReadLdr()
+    bool ScreenshotHarness::ReadLdr() { return ReadLdrTarget(m_Ldr, m_LdrW, m_LdrH); }
+
+    bool ScreenshotHarness::ReadLdrTarget(std::vector<u8>& out, u32& w, u32& h)
     {
         LH_PROFILE_FUNCTION();
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -388,7 +390,7 @@ namespace Luth
 
         const auto& ldr = rs->GetSceneTargets().GetLDROutput();
         if (!ldr) { LH_CORE_ERROR("ScreenshotHarness: no LDR target to capture"); return false; }
-        return Readback(ldr, 4, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_Ldr, m_LdrW, m_LdrH);
+        return Readback(ldr, 4, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, out, w, h);
     }
 
     // Column statistics of the 8-bit output under an injected ramp. Column means average the per-pixel
@@ -489,29 +491,52 @@ namespace Luth
 
         // .pfm keeps full float precision; RGBE (.hdr) quantises to an 8-bit mantissa (up to 0.4% error),
         // too coarse for a 1% closed-form gate.
-        bool ok = false;
-        if (m_Spec.hdrPath.extension() == ".pfm")
-        {
-            std::ofstream f(m_Spec.hdrPath, std::ios::binary);
-            f << "PF\n" << m_HdrW << " " << m_HdrH << "\n-1.0\n";
-            std::vector<f32> row(static_cast<size_t>(m_HdrW) * 3);
-            for (u32 y = m_HdrH; y-- > 0;)   // PFM rows run bottom to top
-            {
-                for (u32 x = 0; x < m_HdrW; ++x)
-                    for (u32 c = 0; c < 3; ++c)
-                        row[x * 3 + c] = m_HdrLinear[(static_cast<size_t>(y) * m_HdrW + x) * 4 + c];
-                f.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size() * sizeof(f32)));
-            }
-            ok = f.good();
-        }
-        else
-            ok = Image::SaveHDR(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH, 4);
+        const bool ok = WriteHdrFile(m_Spec.hdrPath, m_HdrLinear.data(), m_HdrW, m_HdrH);
         if (ok) LH_CORE_INFO("ScreenshotHarness: wrote {}x{} linear HDR to '{}'", m_HdrW, m_HdrH, m_Spec.hdrPath.string());
         else    LH_CORE_ERROR("ScreenshotHarness: failed to write '{}'", m_Spec.hdrPath.string());
         return ok;
     }
 
+    bool ScreenshotHarness::WriteHdrFile(const std::filesystem::path& path, const f32* rgba, u32 w, u32 h)
+    {
+        if (path.extension() != ".pfm")
+            return Image::SaveHDR(path, rgba, w, h, 4);
+        std::ofstream f(path, std::ios::binary);
+        f << "PF\n" << w << " " << h << "\n-1.0\n";
+        std::vector<f32> row(static_cast<size_t>(w) * 3);
+        for (u32 y = h; y-- > 0;)   // PFM rows run bottom to top
+        {
+            for (u32 x = 0; x < w; ++x)
+                for (u32 c = 0; c < 3; ++c)
+                    row[x * 3 + c] = rgba[(static_cast<size_t>(y) * w + x) * 4 + c];
+            f.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size() * sizeof(f32)));
+        }
+        return f.good();
+    }
+
     bool ScreenshotHarness::ReadHdr()
+    {
+        LH_PROFILE_FUNCTION();
+        if (!ReadHdrTarget(m_HdrLinear, m_HdrW, m_HdrH, m_HdrPreExposure)) return false;
+
+        // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
+        auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
+        const ViewResources* vr = rs->GetPipeline().GetCurrentViewResources();
+        const auto& cs = rs->GetPipeline().GetLastClampReadout();
+        auto frac = [&](u32 p) { return cs.seen[p] > 0.0 ? 100.0 * cs.removed[p] / cs.seen[p] : 0.0; };
+        LH_CORE_INFO("ScreenshotHarness: clamped energy DI-spec {:.4f}% GI {:.4f}% reflections {:.4f}% PT {:.4f}% "
+                     "(EV100 {:.2f}, pre-exposure {:.4g})", frac(0), frac(1), frac(2), frac(3),
+                     vr ? vr->exposure.ev100 : 0.0f, m_HdrPreExposure);
+
+        // Captures are absolute (nits) unless --hdr-exposed asks for what the display transform receives (the
+        // scale-invariance gate compares those).
+        if (!m_Spec.hdrExposed)
+            for (size_t i = 0; i < m_HdrLinear.size(); ++i)
+                if ((i & 3u) != 3u) m_HdrLinear[i] /= m_HdrPreExposure;
+        return true;
+    }
+
+    bool ScreenshotHarness::ReadHdrTarget(std::vector<f32>& linear, u32& outW, u32& outH, f32& preExposure)
     {
         LH_PROFILE_FUNCTION();
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -532,8 +557,8 @@ namespace Luth
                 return false;
             }
             if (!Readback(vr->ptAccum, 16, VK_IMAGE_LAYOUT_GENERAL, raw, w, h)) return false;
-            m_HdrLinear.resize(static_cast<size_t>(w) * h * 4);
-            std::memcpy(m_HdrLinear.data(), raw.data(), raw.size());   // already RGBA32F
+            linear.resize(static_cast<size_t>(w) * h * 4);
+            std::memcpy(linear.data(), raw.data(), raw.size());   // already RGBA32F
         }
         else
         {
@@ -544,27 +569,15 @@ namespace Luth
             if (!Readback(hdr, 8, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, raw, w, h)) return false;
 
             const size_t comps = static_cast<size_t>(w) * h * 4;
-            m_HdrLinear.resize(comps);
+            linear.resize(comps);
             const u16* src = reinterpret_cast<const u16*>(raw.data());
-            for (size_t i = 0; i < comps; ++i) m_HdrLinear[i] = HalfToFloat(src[i]);
+            for (size_t i = 0; i < comps; ++i) linear[i] = HalfToFloat(src[i]);
         }
-        m_HdrW = w; m_HdrH = h;
+        outW = w; outH = h;
 
-        // Both buffers hold pre-exposed radiance. Captures are absolute (nits) unless --hdr-exposed asks for
-        // what the display transform receives (the scale-invariance gate compares those).
+        // Both buffers hold pre-exposed radiance; callers divide by preExposure for absolute nits.
         const ViewResources* vr = rs->GetPipeline().GetCurrentViewResources();
-        const f32 pre = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
-        m_HdrPreExposure = pre;
-
-        // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
-        const auto& cs = rs->GetPipeline().GetLastClampReadout();
-        auto frac = [&](u32 p) { return cs.seen[p] > 0.0 ? 100.0 * cs.removed[p] / cs.seen[p] : 0.0; };
-        LH_CORE_INFO("ScreenshotHarness: clamped energy DI-spec {:.4f}% GI {:.4f}% reflections {:.4f}% PT {:.4f}% "
-                     "(EV100 {:.2f}, pre-exposure {:.4g})", frac(0), frac(1), frac(2), frac(3),
-                     vr ? vr->exposure.ev100 : 0.0f, pre);
-        if (!m_Spec.hdrExposed)
-            for (size_t i = 0; i < m_HdrLinear.size(); ++i)
-                if ((i & 3u) != 3u) m_HdrLinear[i] /= pre;
+        preExposure = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
         return true;
     }
 

@@ -26,6 +26,9 @@ project "imgui"
 		"source/imgui/backends/imgui_impl_vulkan.cpp"
 	}
 
+	-- Item hooks for the editor control channel (luth/core/ImGuiItemHooks.h); must match every includer.
+	defines { "IMGUI_ENABLE_TEST_ENGINE" }
+
 	includedirs
 	{
 		"source",
