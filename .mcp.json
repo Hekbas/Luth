@@ -1,0 +1,9 @@
+{
+    "mcpServers": {
+        "luth-editor": {
+            "command": "python",
+            "args": ["tools/mcp/luth_mcp.py"],
+            "env": { "LUTH_CONTROL_PORT": "47800" }
+        }
+    }
+}
