@@ -107,6 +107,34 @@ Static singleton holding a multi-selection set: `s_SelectedEntities` (vector; pr
 
 **Shortcuts:** Ctrl+Z (undo), Ctrl+Y / Ctrl+Shift+Z (redo).
 
+## Control channel (`luthien/control/`)
+
+Opt-in automation endpoint so a tool (the MCP server in `tools/mcp/`) can drive a warm editor. Off unless
+`Luthien.exe --control-port <port>` (parsed by `InstallLuthienEditorHooks(argc, argv)`).
+
+- **Transport:** `ControlServer` binds 127.0.0.1 only and refuses non-loopback peers; newline-delimited JSON-RPC
+  2.0, one client at a time. Its own OS thread does `select`/`recv`/`send` (the IOThread precedent: blocking IO
+  off the fiber pool); requests and replies cross to the main thread through two `MPMCQueue`s, so the main thread
+  only `TryPop`s and never waits. A full queue is answered "busy" by the socket thread; a reply to a client that
+  disconnected is dropped by generation.
+- **Execution:** `ControlChannel::OnEditorFrame` (end of `Editor::BeginFrame`, before any stage dispatch, where
+  menus already edit the scene) drains up to 32 requests a frame. `OnFrameRendered`
+  (`IEditorHooks::OnFrameRendered`, after the render stage finished, the picking/LuthShot capture point) runs
+  frame captures (`ScreenshotHarness::ReadLdrTarget/ReadHdrTarget`) and shader reloads. Work that spans frames is
+  deferred with a frame count and replies when done.
+- **Edits are commands:** `property.set` records a `ComponentEditCommand`, entity delete/duplicate use the entity
+  commands, so Ctrl+Z (or `editor.undo`) treats tool edits like inspector edits. Scene loads honour the dirty
+  flag: refused, `force`d, or `prompt` (raises the real Unsaved Changes modal).
+- **UI introspection:** ImGui is built with `IMGUI_ENABLE_TEST_ENGINE`; its item hooks resolve to
+  `luth/core/ImGuiItemHooks` (so every executable links) and forward to `UiProbe`, which records each frame's
+  labelled items (window, label or hidden `##id`, rect, checked/open) only while a client is connected.
+  `ui.click` calls `ImGui::ActivateItemByID`, the navigation activation path, so no OS input or pixel matching is
+  involved. Panels report `IsOpen/IsVisible/IsFocused/IsDocked`; the layout is ImGui's window list plus
+  `SaveIniSettingsToMemory`; `ui.screenshot` is `PrintWindow(PW_RENDERFULLCONTENT)` of the main window.
+- **Logs:** an `ILogSink` ring (4096 entries, SpinLock) with sequence numbers for incremental reads.
+
+Method list and registration: `tools/mcp/README.md`.
+
 ## Workspaces (since v2.9.7)
 
 Named editor layouts. Each workspace pairs an ImGui dock-state file (`<name>.ini`) with a per-panel visibility set (sidecar `<name>.workspace.json`). User-created workspaces live at `<project>/.luth/layouts/`; the built-in `Default` ships at `luth/assets/workspaces/Default.{ini,workspace.json}` (read-only — built-in shadows user copy of same name).

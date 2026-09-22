@@ -18,7 +18,7 @@ Owns the `entt::registry` and manages entity lifecycle.
 - `CreateEntity(name)` — auto-adds ID, Tag, Transform, WorldTransform; adds to roots
 - `DestroyEntity(entity)` — recursive children-first destruction; updates parent's Children list
 - `Clear()` — entity-by-entity destruction (not `registry.clear()`) to preserve EnTT bucket structures
-- `DuplicateEntity()` — registry snapshot of the subtree reloaded under fresh UUIDs (see Entity snapshots)
+- `DuplicateEntity()`: registry snapshot of the subtree reloaded under fresh UUIDs (see Entity snapshots)
 - `ReorderEntity()` — drag-drop reordering with reparenting
 - `HoldAsset(uuid, asset)` — keeps asset alive; transitively holds Material's texture dependencies
 
