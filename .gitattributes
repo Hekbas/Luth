@@ -3,3 +3,6 @@
 
 # Radiance HDR: text header + binary pixels; EOL conversion would corrupt it.
 *.hdr binary
+
+# Scene goldens are compared byte for byte against SaveToString output (LF).
+tests/scene/golden/** -text

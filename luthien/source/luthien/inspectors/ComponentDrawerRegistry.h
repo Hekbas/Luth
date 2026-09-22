@@ -4,6 +4,7 @@
 #include "luthien/CommandHistory.h"
 #include "luthien/EditorClipboard.h"
 #include "luthien/commands/ComponentCommands.h"
+#include "luthien/commands/ComponentEditCommand.h"
 #include "luthien/widgets/CollapsingHeader.h"
 
 #include <functional>
@@ -28,8 +29,8 @@ namespace Luth
         std::function<bool(Entity)> CanAdd;                         // empty -> !HasComponent<T>()
         std::function<void(Entity)> OnAdd;                          // empty -> issue ComponentAddCommand<T>
         std::function<void(Entity)> OnReset;                        // empty -> issue ComponentResetCommand<T>
-        std::function<std::string(Entity)> OnCopy;                  // empty -> menu item disabled
-        std::function<bool(Entity, const std::string&)> OnPaste;    // empty -> menu item disabled
+        std::function<std::string(Entity)> OnCopy;                  // empty -> the registry's JSON
+        std::function<bool(Entity, const std::string&)> OnPaste;    // empty -> the registry's JSON
     };
 
     struct ComponentDrawerDescriptor
@@ -89,6 +90,27 @@ namespace Luth
             /*Removable*/       opts.Removable,
             /*ShowInAddMenu*/   opts.ShowInAddMenu,
         };
+
+        // Copy/paste default to the component's registry JSON, so every component gets them with no code.
+        if (const Reflect::ComponentInfo* info = Reflect::ComponentRegistry::Of<T>(); info && !info->IsTag())
+        {
+            if (!d.OnCopy)
+                d.OnCopy = [info](Entity e) {
+                    return info->SaveEditState(info->get(e.GetScene()->Registry(), (entt::entity)e)).dump();
+                };
+            if (!d.OnPaste)
+                d.OnPaste = [info](Entity e, const std::string& data) -> bool {
+                    const Reflect::json pasted = Reflect::json::parse(data, nullptr, false);
+                    if (!pasted.is_object()) return false;
+                    entt::registry& reg = e.GetScene()->Registry();
+                    Reflect::json old = info->SaveEditState(info->get(reg, (entt::entity)e));
+                    Reflect::json next = old;
+                    next.update(pasted);
+                    CommandHistory::Execute(std::make_unique<ComponentEditCommand>(
+                        "Paste " + info->label, e.GetScene(), (entt::entity)e, *info, std::move(old), std::move(next)));
+                    return true;
+                };
+        }
 
         d.CanAdd = opts.CanAdd
             ? std::move(opts.CanAdd)

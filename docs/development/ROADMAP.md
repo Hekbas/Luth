@@ -155,6 +155,7 @@
 | v3.14.0 | `render-quality-harness` | Scores the renderer against its own path tracer instead of eyeballing it: linear-HDR relMSE/p99/SSIM + error maps, deterministic captures, render-settings persistence with `--set`, emissive NEE + MIS making the PT a valid oracle, and gated white-furnace fixtures. Found three lighting defects, none of them the denoiser: GI dropped sky-on-miss, env specular/sheen/coat applied unoccluded (a 0.05 additive floor owning every shadowed pixel), and one-bounce transport depth (sized, not fixed: +21% semi-open, up to 17x enclosed). Sponza relMSE 0.514 -> 0.165. Closes #180 | 2026-09-10 |
 | v3.15.0 | `fidelity-baseline` | First fidelity effort: closed-form furnace fixtures, unbiased `--reference` PT, display/temporal metrics and a validation gate, then a defect sweep (split-sum F0*A+B, neutral AgX, TLAS binding, ReSTIR hygiene, posed-bounds culling, editor safety). Baseline: metal furnace loses 1-64% on both paths (BSDF, not integrator). Closes #181 | 2026-12-09 |
 | v3.16.0 | `signal-correctness` | Fidelity Phase 1: colour textures decode from sRGB by role (`*_SRGB`, linear-light mips), photometric lights with per-view EV100 and pre-exposure at the emitters (histories rescaled, one firefly clamp per path with clamped-energy stats), one AgX display transform, scene-owned sky with the sun extracted once; v1 content converts at EV 14. Gates: grey patches 0.27%, x100 scale relMSE 6e-10, sun once -0.3% (PT). Closes #182 | 2026-12-09 |
+| v3.17.0 | `reflection-registry` | Runtime component registry (typed fields, JSON codec, ranges, flags, union gating) drives scene files (byte-stable goldens), undo/duplicate snapshots (inbound references restored, fresh UUIDs), a reflected inspector with one-undo field edits and registry copy/paste, and LuthShot `--set <entity>:<Component>.<field>`. Closes #184 | 2026-12-09 |
 
 ---
 
@@ -177,7 +178,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | 7 | `volumetrics` | NEW | L | Ray-query fog visibility, height medium, media in the PT |
 | 8 | `geometry-scale` | NEW | XL | GPU scene, geometry cook + LODs, HZB culling, VRAM budget |
 
-Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5); `reflection-registry` slots into the 2-3 window.
+Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5). Tooling in the 2-3 window: `reflection-registry` ✅ (v3.17.0, [#184](https://github.com/Hekbas/Luth/issues/184)), then `editor-control-channel` ([#185](https://github.com/Hekbas/Luth/issues/185)).
 
 ### Closed series — `rt-renderer` (Mode A, v3.0.0 → v3.0.18) ✅
 

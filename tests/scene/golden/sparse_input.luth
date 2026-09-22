@@ -1,0 +1,36 @@
+{
+    "version": 2,
+    "environment": {},
+    "entities": [
+        {
+            "uuid": "0a000000-0000-0000-0a00-000000000000",
+            "tag": "Sparse",
+            "transform": {},
+            "camera": {},
+            "meshRenderer": {},
+            "animation": {},
+            "animationController": { "layers": [ {} ] },
+            "boneAttachment": {},
+            "directionalLight": {},
+            "pointLight": {},
+            "spotLight": {},
+            "fogVolume": {},
+            "wind": {},
+            "collider": {},
+            "rigidBody": {},
+            "characterController": {}
+        },
+        {
+            "uuid": "0b000000-0000-0000-0b00-000000000000",
+            "tag": "Unions",
+            "fogVolume": { "type": "Sphere", "sphere": {} },
+            "collider": { "type": "Capsule", "capsule": {} }
+        },
+        {
+            "uuid": "0c000000-0000-0000-0c00-000000000000",
+            "tag": "Legacy",
+            "directionalLight": { "shadowBias": 0.003, "shadowNormalBias": [2.0, 3.0] },
+            "animation": { "loop": false }
+        }
+    ]
+}

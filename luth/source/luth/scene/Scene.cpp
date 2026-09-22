@@ -1,5 +1,7 @@
 #include "luthpch.h"
 #include "luth/scene/Scene.h"
+#include "luth/scene/SceneSerializer.h"
+#include "luth/scene/reflection/ComponentRegistry.h"
 #include "luth/scene/Components.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Texture.h"
@@ -238,61 +240,43 @@ namespace Luth
         IncrementHierarchyVersion();
     }
 
-    Entity Scene::DuplicateEntity(Entity original, bool skipParentAddition)
+    // Duplicates go through the same snapshot as undo: every registered component is copied and runtime state
+    // (bone blocks, physics handles) is not, because only serialized fields survive. The copy gets fresh UUIDs;
+    // references inside the subtree (parents, bone-attachment targets) follow the copy, outside ones are kept.
+    Entity Scene::DuplicateEntity(Entity original)
     {
         if (!original.IsValid()) return {};
 
-        std::string newName = GenerateUniqueName(original);
-        // invariant: CreateEntity always pushes to m_RootEntities. Anything below
-        // that re-parents the duplicate (or expects the caller to) MUST RemoveFromRoots
-        // first, otherwise the entity appears twice in the hierarchy.
-        Entity duplicate = CreateEntity(newName);
+        // Inbound references stay with the original.
+        nlohmann::json snapshot = nlohmann::json::array();
+        for (auto& rec : SceneSerializer::SerializeEntitySubtree(original))
+            if (rec.contains("uuid")) snapshot.push_back(std::move(rec));
+        std::unordered_map<std::string, std::string> remap;
+        for (auto& rec : snapshot)
+            remap[rec["uuid"].get<std::string>()] = UUID().ToString();
 
-        // Copy all components except hierarchy-related ones
-        original.CopyComponentIfExists<Transform>(duplicate);
-        original.CopyComponentIfExists<Camera>(duplicate);
-        original.CopyComponentIfExists<MeshRenderer>(duplicate);
-        original.CopyComponentIfExists<Animation>(duplicate);
-        original.CopyComponentIfExists<DirectionalLight>(duplicate);
-        original.CopyComponentIfExists<PointLight>(duplicate);
-        original.CopyComponentIfExists<SpotLight>(duplicate);
-        original.CopyComponentIfExists<Collider>(duplicate);
-        original.CopyComponentIfExists<RigidBody>(duplicate);
-        // PhysicsBodyRuntime is intentionally not copied; PhysicsSystem's on_construct signal will
-        // create a fresh body for the duplicate when its (Collider + RigidBody) pair completes.
-
-        // Resolve final parent. Recursive-children case (skipParentAddition) hands off to the caller,
-        // which assigns Parent on the next line.
-        Entity newParent = {};
-        if (!skipParentAddition && original.HasComponent<Parent>()) {
-            Entity p = original.GetComponent<Parent>().Value;
-            if (p.IsValid()) newParent = p;
-        }
-
-        // Strip from roots before any reparenting so the entity ends up in exactly one place (root list OR parent's Children, never both).
-        if (skipParentAddition || newParent.IsValid())
-            RemoveFromRoots(duplicate);
-
-        if (newParent.IsValid()) {
-            if (newParent.HasComponent<Children>())
-                newParent.GetComponent<Children>().Value.push_back(duplicate);
-            else
-                newParent.AddComponent<Children>().Value.push_back(duplicate);
-            duplicate.AddComponent<Parent>().Value = newParent;
-        }
-
-        // Recursively duplicate children
-        if (original.HasComponent<Children>()) {
-            auto& originalChildren = original.GetComponent<Children>().Value;
-            auto& duplicateChildren = duplicate.AddComponent<Children>().Value;
-
-            for (Entity child : originalChildren) {
-                // Pass 'true' to skip adding the child duplicate to the original parent's children
-                Entity duplicatedChild = DuplicateEntity(child, true);
-                duplicatedChild.AddOrReplaceComponent<Parent>().Value = duplicate;
-                duplicateChildren.push_back(duplicatedChild);
+        auto remapped = [&](nlohmann::json& v) {
+            if (!v.is_string()) return;
+            if (auto it = remap.find(v.get<std::string>()); it != remap.end()) v = it->second;
+        };
+        for (auto& rec : snapshot)
+        {
+            remapped(rec["uuid"]);
+            remapped(rec["parent"]);
+            for (const Reflect::ComponentInfo& info : Reflect::ComponentRegistry::All())
+            {
+                auto it = rec.find(info.key);
+                if (it == rec.end() || !it->is_object()) continue;
+                for (const Reflect::FieldInfo& f : info.fields)
+                    if (f.type == Reflect::FieldType::EntityRef)
+                        if (const nlohmann::json* ref = Reflect::FindPath(*it, f.key))
+                            remapped(const_cast<nlohmann::json&>(*ref));
             }
         }
+        snapshot[0]["tag"] = GenerateUniqueName(original);
+
+        SceneSerializer::DeserializeEntitySubtree(*this, snapshot);
+        Entity duplicate = FindEntityByUUID(UUID::FromString(snapshot[0]["uuid"].get<std::string>()));
 
         LH_LOG(Scene, trace, "Duplicated {0} '{1}'",
             original.HasComponent<Children>() ? "hierarchy" : "entity",

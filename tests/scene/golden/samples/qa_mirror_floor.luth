@@ -1,0 +1,106 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.009999999776482582,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 50.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    2.5,
+                    6.0
+                ],
+                "rotation": [
+                    -20.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000002c"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-00000000000f",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Floor",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    10.0,
+                    10.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000002d"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000010",
+                "meshIndex": 0,
+                "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+            },
+            "parent": "",
+            "tag": "Block",
+            "transform": {
+                "position": [
+                    0.0,
+                    1.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    30.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000002e"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 1.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

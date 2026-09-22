@@ -92,6 +92,7 @@ Engine → editor calls route through the nullptr-safe `Luth::EditorHooks` inter
  ├── [Scene / ECS]
  │    ├── Scene, Entity
  │    ├── components/ ............ Granular headers (Common, Transform, Camera, Rendering, Lights, Animation, AnimationController); Components.h umbrella preserved
+ │    ├── reflection/ ............ Component registry: field metadata + JSON codec driving serialization, snapshots, inspector, --set
  │    └── SystemRegistry ......... vector<unique_ptr<ISystem>>, Update<T>() dispatch
  │         ├── TransformSystem ... Parallel level-based hierarchy propagation
  │         ├── AnimationSystem ... Fiber-parallel keyframe sampling, GPU skinning
@@ -167,7 +168,7 @@ graph.AddPass<GeometryPassData>("GeometryPass",
 | Frame Debugger | GPU timers, pass tree, pipeline state, per-draw replay, texture preview |
 | Mipmaps | `vkCmdBlitImage` chain, per-texture `.meta` settings |
 | Texture compression | Import-time BCn via bc7enc/rgbcx; role-based Auto (BC7 color, BC5 normals), transfer-queue level uploads; Color role imports to `*_SRGB` (mips filtered in linear light), data roles stay UNORM |
-| Scene serialization | JSON `.luth` format, native file dialogs |
+| Scene serialization | JSON `.luth` format driven by the component registry (byte-stable goldens), native file dialogs |
 | Pipeline cache | VkPipelineCache disk persistence + PipelineManager (lazy, keyed by shader+mode) |
 | Skybox / IBL | Scene-owned `SceneEnvironment` sky (HDRI Environment asset, nits, yaw via `SkyDir`), sun extracted from the HDRI at bake (one sun: authored light or extracted), equirect to cubemap, irradiance, pre-filtered env, BRDF LUT, split-sum ambient |
 | Units / exposure | Photometric emitters (lux, cd, nits; `PhotometricUnits.h`), per-view EV100 exposure with pre-exposure at the emitters, history rescale, one firefly clamp per path with clamped-energy stats |

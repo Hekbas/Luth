@@ -103,7 +103,7 @@ Static singleton holding a multi-selection set: `s_SelectedEntities` (vector; pr
 
 **Entity resolution:** All commands store `UUID`, never raw `entt::entity`. Entities are resolved via `Scene::FindEntityByUUID()` at execution time. This is critical because EnTT recycles entity handles — an entity destroyed and recreated (via undo of delete) gets a new handle but keeps its UUID.
 
-**14 command types:** ComponentPropertyCommand (pointer-to-member), ComponentAddCommand, ComponentRemoveCommand, GizmoTransformCommand, EntityCreateCommand, EntityDestroyCommand (JSON subtree snapshot), EntityRenameCommand, EntityReparentCommand, EntityReorderCommand, EntityDuplicateCommand, ModelInstantiateCommand, MaterialSnapshotCommand, CompoundCommand.
+**15 command types:** ComponentPropertyCommand (pointer-to-member), ComponentEditCommand (registry JSON), ComponentAddCommand, ComponentRemoveCommand, GizmoTransformCommand, EntityCreateCommand, EntityDestroyCommand (JSON subtree snapshot), EntityRenameCommand, EntityReparentCommand, EntityReorderCommand, EntityDuplicateCommand, ModelInstantiateCommand, MaterialSnapshotCommand, CompoundCommand.
 
 **Shortcuts:** Ctrl+Z (undo), Ctrl+Y / Ctrl+Shift+Z (redo).
 
@@ -137,7 +137,13 @@ Named editor layouts. Each workspace pairs an ImGui dock-state file (`<name>.ini
 ### InspectorPanel — Properties
 - **Entity mode:** Transform, Camera, MeshRenderer, Animation, Lights, Add Component button
 - **Resource mode:** Material editor, Model viewer, Texture editor (wrap/filter/mipmap settings)
-- Template `DrawComponent<T>()` pattern for each component type
+- `ComponentDrawerRegistry` holds one drawer per component. Most are `RegisterReflectedDrawer<T>()`:
+  `DrawReflectedFields` draws the component's registry fields (type-matched widgets, ranges, enum combos,
+  asset slots, `visibleIf`, read-only read-back) and records each committed edit as one
+  `ComponentEditCommand` (the component's JSON before and after; with multi-edit only the edited field is
+  broadcast). Drags apply live and patch the component. Transform, MeshRenderer, Animation,
+  AnimationController and BoneAttachment keep hand-written bodies.
+- Copy/Paste Component default to the registry JSON for every drawer.
 
 ### Material Inspector (MaterialEditor)
 

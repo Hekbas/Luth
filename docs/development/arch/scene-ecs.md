@@ -18,7 +18,7 @@ Owns the `entt::registry` and manages entity lifecycle.
 - `CreateEntity(name)` — auto-adds ID, Tag, Transform, WorldTransform; adds to roots
 - `DestroyEntity(entity)` — recursive children-first destruction; updates parent's Children list
 - `Clear()` — entity-by-entity destruction (not `registry.clear()`) to preserve EnTT bucket structures
-- `DuplicateEntity()` — deep copy of all components + recursive child duplication
+- `DuplicateEntity()` — registry snapshot of the subtree reloaded under fresh UUIDs (see Entity snapshots)
 - `ReorderEntity()` — drag-drop reordering with reparenting
 - `HoldAsset(uuid, asset)` — keeps asset alive; transitively holds Material's texture dependencies
 
@@ -112,10 +112,50 @@ Drives `JPH::PhysicsSystem` for the active scene. EnTT signal-driven body + char
 
 - Detailed rendering architecture in `arch/rendering-pipeline.md`.
 
+## Component Registry (`scene/reflection/`)
+
+Every component is described once, at runtime, and everything that walks components reads that description:
+scene files, entity snapshots (undo, duplicate, model instantiate, play mode), the inspector, copy/paste,
+LuthShot `--set` and the editor control channel.
+
+- **`Reflection.h`:** `FieldInfo` (JSON key, label, `FieldType`, flags, range, enum names, asset type,
+  `visibleIf`, load default, `onSet`) and `TypeInfo` (ordered fields + `Save`/`Load`/`Snapshot`). Fields are
+  declared with `TypeBuilder<C>::Field<&C::member>("key", "Label")`, which deduces the type and builds typed
+  get/set through a per-type JSON `Codec`; `Property<T>(key, getter, setter)` covers members with no stable
+  pointer (anonymous-struct union members, split UUIDs); `Custom` takes raw JSON (animation layers).
+- **Flags:** `Serialize`, `Edit`, `ReadOnly`, `Color` (scene-linear Vec3), `Euler` (quat edited in degrees),
+  `EnumString` (stored by name), `OmitInvalid`, `Union` (`visibleIf` also gates serialization: inactive
+  union members are neither written nor read), `Runtime` (read-back state, never serialized).
+- **`ComponentRegistry`:** one `ComponentInfo` per component (type name, JSON key, label, type-erased
+  `has/get/emplace/remove/patch`, `emplaceFromJson`, `postLoad` legacy migration). Registration order is load
+  order: a union's tag before its members, Animation before AnimationController, Collider before the bodies.
+  Built on first use (function-local static) and immutable, so any thread reads it without a lock.
+- **Load** builds a default `T`, applies the record and then `emplace_or_replace`s it, so EnTT `on_construct`
+  listeners (PhysicsSystem) always see loaded values. A missing key keeps the struct default, or an explicit
+  `LoadDefault` where the historical loader used a different fallback (unmigrated light intensity 1.0,
+  `playing` false, the pre-cascade scalar shadow bias).
+- **`patch`** sets `IsDirty` when the component has one and fires `registry.patch<T>` (physics rebuilds).
+- **`ComponentRegistry::Apply`** writes a partial JSON object onto a live component (editor undo, paste,
+  tools); **`PropertyAccess`** resolves `<entity>:<Component>.<field.path>` and `scene:environment.<path>`.
+- Not registered: `ID`, `Tag`, `Parent`, `Children`, `WorldTransform` (entity header / derived) and the
+  physics runtime components. `Bone` and `Disabled` are registered as header tags (`bone`, `active` keys).
+
+Adding a component: declare it in `ComponentRegistry.cpp::BuildRegistry`. Serialization, snapshots, duplicate,
+copy/paste and `--set` follow; add an inspector entry (`RegisterReflectedDrawer<T>()` or a custom drawer).
+
 ## Scene Serialization (JSON `.luth` format)
 
-**Save:** Depth-first traversal (parents before children). Serializes UUID, Tag, active state, parent UUID, Transform, and all optional components.
+**Save:** Depth-first traversal (parents before children). Each record is the entity header (`uuid`, `tag`,
+`active`, `bone`, `parent`) plus one object per registered component under its JSON key; the scene's
+`environment` block is `EnvironmentType()`. nlohmann's default object sorts keys, so output is independent of
+registration order. Goldens in `tests/scene/golden` hold the format byte-stable.
 
-**Load:** Two-pass — (1) create all entities with components, (2) reconstruct hierarchy from stored parent UUIDs.
+**Load:** Two-pass: (1) create all entities with components (entity references deferred), (2) reconstruct the
+hierarchy from stored parent UUIDs and write the deferred references (BoneAttachment targets).
+
+**Entity snapshots:** `SerializeEntitySubtree` is the same record format for one subtree, plus trailing
+`{"inbound": ...}` records for references from outside the subtree into it, so restoring a deleted skeleton
+re-points the props attached to it. `Scene::DuplicateEntity` serializes the subtree, gives every record a fresh
+UUID (remapping parents and in-subtree references) and loads it, so runtime state is never copied.
 
 **Hierarchy preservation:** DFS order ensures parent exists in UUID lookup map before child references it.

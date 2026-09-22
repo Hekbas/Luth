@@ -24,8 +24,8 @@ namespace Luth
         static bool LoadFromString(Scene& scene, std::string_view json, bool preserveAssets = false);
 
         // One entity and its descendants (parents first), with exactly the component coverage of a scene
-        // file. The editor's undo, duplicate and instantiate snapshots go through these so a round trip
-        // never drops a component the scene format knows about.
+        // file, plus trailing {"inbound": ...} records for references from outside the subtree into it, which
+        // a restore re-points at the recreated entities. Undo, duplicate and instantiate snapshots use these.
         static nlohmann::json SerializeEntitySubtree(Entity root);
         static void DeserializeEntitySubtree(Scene& scene, const nlohmann::json& snapshot);
 

@@ -27,7 +27,7 @@ namespace Luth
         void DestroyEntity(Entity entity);
         void Clear();
         void ClearPreservingAssets();
-        Entity DuplicateEntity(Entity original, bool skipParentAddition = false);
+        Entity DuplicateEntity(Entity original);
 
         // Build a scene-entity tree from a loaded Model. Static models reconstruct the V4 node graph
         // (local transforms + cameras + lights); skinned models get root + meshes + bone hierarchy.

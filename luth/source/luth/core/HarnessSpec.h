@@ -113,10 +113,16 @@ namespace Luth
         // --fog on defers to the saved ViewRenderSettings instead of forcing it either way.
         bool fog = false;
 
-        // Render-settings overrides (--set <section>.<field>=<value>), applied in order after
-        // <project>/.luth/render.json loads. An unknown key is fatal, so a typo in a sweep script
-        // cannot quietly measure the default and report it as a result.
+        // --set overrides, applied in order. <section>.<field>=<value> is a render setting, applied after
+        // <project>/.luth/render.json loads; <entity>:<Component>.<field>=<value> (or scene:environment.<field>)
+        // is a scene property, applied after the scene loads (see reflection/PropertyAccess.h). An unknown key
+        // is fatal, so a typo in a sweep script cannot quietly measure the default and report it as a result.
         std::vector<std::string> overrides;
+
+        static bool IsSceneOverride(const std::string& assignment)
+        {
+            return assignment.substr(0, assignment.find('=')).find(':') != std::string::npos;
+        }
 
         bool WantsCapture()   const { return !shotPath.empty() || !hdrPath.empty() || !ldrMetricsPath.empty()
                                           || !sequencePath.empty() || WantsMetrics(); }
