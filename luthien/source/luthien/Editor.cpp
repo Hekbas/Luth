@@ -1,5 +1,6 @@
 #include "lepch.h"
 #include "luthien/Editor.h"
+#include "luthien/control/ControlChannel.h"
 #include "luthien/EditorSnapshot.h"
 #include "luthien/events/EditorSignals.h"
 #include "luth/events/EventBus.h"
@@ -124,6 +125,7 @@ namespace Luth
         EditorAutoSave::Init();
         UI::ThumbnailCache::Init();
         UI::ThumbnailPreviewScene::Init();
+        Control::ControlChannel::Init();
     }
 
     void Editor::InitImGui(Window* window)
@@ -248,6 +250,7 @@ namespace Luth
 
     void Editor::Shutdown()
     {
+        Control::ControlChannel::Shutdown();
         CommandHistory::FlushPendingEdits();
         CommandHistory::SetPendingEditFlush(nullptr);
         // Sync panel state into settings before saving.
@@ -343,6 +346,12 @@ namespace Luth
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
         }
+        Control::ControlChannel::OnEditorFrame();
+    }
+
+    void Editor::OnFrameRendered()
+    {
+        Control::ControlChannel::OnFrameRendered();
     }
 
     void Editor::EndFrame()

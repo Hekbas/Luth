@@ -558,6 +558,7 @@ namespace Luth
             // PickingSystem reads back the EntityID texture written by the render stage, so it must follow
             // RenderReady. EndFrame is a no-op today (Submit + Present happens inside the render stage).
             SystemRegistry::Update<PickingSystem>();
+            if (auto* h = EditorHooks::Get()) h->OnFrameRendered();
 
             // Same placement rationale as picking: the render stage has finished writing the view's targets.
             // With --bench the capture no longer ends the run: the measurement window outlives it, so the

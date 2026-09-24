@@ -112,6 +112,9 @@ namespace Luth
         virtual void BeginFrame() = 0;
         virtual void Render() = 0;
         virtual void EndFrame() = 0;
+        // Main thread, after the render stage finished writing this frame's targets (where picking reads
+        // back): the place to read the frame the editor just rendered.
+        virtual void OnFrameRendered() {}
 
         // Project lifecycle
         virtual void OnProjectChanged() = 0;

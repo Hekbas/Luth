@@ -38,7 +38,7 @@ namespace Luth
     {
         // Register the editor-hook impl before App ctor runs so engine code
         // (App.cpp, Input.cpp) can reach the editor via EditorHooks::Get().
-        InstallLuthienEditorHooks();
+        InstallLuthienEditorHooks(argc, argv);
         return new LuthienApp(argc, argv);
     }
 }

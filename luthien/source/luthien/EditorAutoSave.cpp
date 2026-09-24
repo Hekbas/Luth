@@ -122,7 +122,7 @@ namespace Luth
                 std::vector<fs::directory_entry> entries;
                 std::error_code ec;
                 for (const auto& entry : fs::directory_iterator(AutosavesDir(), ec)) {
-                    if (!entry.is_regular_file()) continue;
+                    if (!entry.is_regular_file() || entry.path().extension() != ".luth") continue;
                     const auto name = entry.path().filename().string();
                     if (name.rfind(stem, 0) != 0) continue;
                     entries.push_back(entry);
@@ -272,7 +272,8 @@ namespace Luth
         fs::file_time_type bestStamp{};
         bool found = false;
         for (const auto& entry : fs::directory_iterator(dir, ec)) {
-            if (!entry.is_regular_file()) continue;
+            // The asset database writes a .meta beside each autosave, newer than the scene it describes.
+            if (!entry.is_regular_file() || entry.path().extension() != ".luth") continue;
             const auto name = entry.path().filename().string();
             if (name.rfind(stem, 0) != 0) continue;
             const auto stamp = entry.last_write_time();

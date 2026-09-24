@@ -3,6 +3,7 @@
 #include "luth/core/HarnessSpec.h"
 #include "luth/core/types/LuthMath.h"
 
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -38,6 +39,13 @@ namespace Luth
         // gates its measurement window on this so it never times frames rendered at the wrong size.
         bool IsResolved() const { return m_Resolved; }
 
+        // Reads of the primary view's targets, shared with the editor control channel. Call where
+        // CaptureIfReady runs (render stage done). HDR is pre-exposed linear RGBA32F; divide by preExposure
+        // for absolute nits.
+        static bool ReadLdrTarget(std::vector<u8>& rgba8, u32& w, u32& h);
+        static bool ReadHdrTarget(std::vector<f32>& rgba32f, u32& w, u32& h, f32& preExposure);
+        static bool WriteHdrFile(const std::filesystem::path& path, const f32* rgba32f, u32 w, u32 h);   // .pfm or .hdr
+
     private:
         bool BuildCamera(CameraParams& out);
         bool AutoFrame(CameraParams& out);
@@ -57,7 +65,7 @@ namespace Luth
         // frame in -- SHADER_READ_ONLY_OPTIMAL for the LDR/scene-colour attachments, GENERAL for the
         // path tracer's storage accumulator -- and the layout is handed back untouched, because the
         // render graph's barrier solver knows nothing about this copy and a leak desyncs later frames.
-        bool Readback(const std::shared_ptr<Texture>& tex, u32 bytesPerPixel, VkImageLayout srcLayout,
+        static bool Readback(const std::shared_ptr<Texture>& tex, u32 bytesPerPixel, VkImageLayout srcLayout,
                       std::vector<u8>& out, u32& outW, u32& outH);
 
         // Linear RGBA32F of the last HDR readback, kept so scoring does not re-read the GPU or round-trip

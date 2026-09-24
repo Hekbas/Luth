@@ -111,10 +111,11 @@ Engine → editor calls route through the nullptr-safe `Luth::EditorHooks` inter
  │
  ├── Editor, UI, EditorSelection, EditorCamera, EditorSettings, EditorStyle
  ├── Bootstrap.h / EditorHooks.cpp ─ InstallLuthienEditorHooks() forwards IEditorHooks → Editor::*
- ├── CommandHistory + commands/ ... Undo/redo: ICommand + 14 command types, compound recording
+ ├── CommandHistory + commands/ ... Undo/redo: ICommand + 15 command types, compound recording
  ├── ProjectLauncher ............. Startup project selector, recent projects
  ├── panels/ ..................... Scene, Hierarchy, Inspector, Project, Render, FrameDebugger, Profiler, History, TextureRemapDialog
  ├── inspectors/ ................. MaterialEditor, ModelViewer, TextureEditor, ShaderEditor, SceneViewer, FontViewer
+ ├── control/ .................... Opt-in localhost control channel (--control-port) + UI probe; MCP bridge in tools/mcp/
  └── widgets/ .................... Icons (semantic map → Phosphor), ImGuiUtils
 ```
 

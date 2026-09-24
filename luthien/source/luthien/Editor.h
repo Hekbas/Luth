@@ -52,6 +52,8 @@ namespace Luth
         virtual void OnShutdown() {}
 
         // Introspection: Editor populates these; panels read.
+        bool IsOpen()    const { return m_Open; }
+        void SetOpen(bool open) { m_Open = open; }
         bool IsVisible() const { return m_Visible; }
         bool IsFocused() const { return m_Focused; }
         bool IsDocked()  const { return m_Docked;  }
@@ -121,11 +123,13 @@ namespace Luth
         static void BeginFrame();
         static void EndFrame();
         static void Render();
+        static void OnFrameRendered();
 
         static bool WantCaptureMouse();
         static bool WantCaptureKeyboard();
 
         static void AddPanel(Panel* panel);
+        static const std::vector<std::unique_ptr<Panel>>& GetPanels() { return s_Panels; }
 
         template<typename T>
         static T* GetPanel() {
@@ -177,6 +181,7 @@ namespace Luth
         // the user's answer to App.
         static bool RequestClose();
         static bool ConsumeQuitRequest() { const bool q = s_QuitRequested; s_QuitRequested = false; return q; }
+        static void RequestQuit() { s_QuitRequested = true; }   // unconditional; callers ask RequestClose first
 
         // Deletes the whole current EditorSelection as one undoable step. Shared by the
         // Hierarchy and Scene-viewport Delete shortcuts (routed via ProcessShortcuts) and
