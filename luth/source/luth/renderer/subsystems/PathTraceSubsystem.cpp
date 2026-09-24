@@ -183,7 +183,7 @@ namespace Luth
             h = mix(h, (static_cast<u64>(m.meshIndex) << 32) ^ static_cast<u64>(m.entity));
         }
 
-        // Lights: directional + every point light (edits here don't rebuild the TLAS, so they need
+        // Lights: directional + every local light (edits here don't rebuild the TLAS, so they need
         // their own signal). LightingSystem holds the final gathered set by graph-build time.
         if (auto* ls = SystemRegistry::GetSystem<LightingSystem>())
         {
@@ -191,10 +191,12 @@ namespace Luth
             h = mixF(h, L.dirLight.direction.x); h = mixF(h, L.dirLight.direction.y); h = mixF(h, L.dirLight.direction.z);
             h = mixF(h, L.dirLight.intensity);
             h = mixF(h, L.dirLight.color.x); h = mixF(h, L.dirLight.color.y); h = mixF(h, L.dirLight.color.z);
-            for (const auto& p : L.points)
+            for (const auto& p : L.locals)
             {
-                h = mixF(h, p.position.x); h = mixF(h, p.position.y); h = mixF(h, p.position.z); h = mixF(h, p.range);
-                h = mixF(h, p.color.x);    h = mixF(h, p.color.y);    h = mixF(h, p.color.z);    h = mixF(h, p.intensity);
+                h = mixF(h, p.position.x);  h = mixF(h, p.position.y);  h = mixF(h, p.position.z);  h = mixF(h, p.range);
+                h = mixF(h, p.intensity.x); h = mixF(h, p.intensity.y); h = mixF(h, p.intensity.z); h = mixF(h, p.radius);
+                h = mixF(h, p.direction.x); h = mixF(h, p.direction.y); h = mixF(h, p.direction.z);
+                h = mixF(h, p.cosOuter);    h = mixF(h, p.cosInner);    h = mix(h, static_cast<u64>(p.flags));
             }
         }
 

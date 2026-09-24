@@ -10,10 +10,10 @@ import pbr_lighting;              // ComputeShadowCSM / EvalClusteredLights / Ev
 import brdf;                      // SurfaceBRDF + EvalSurfBRDFTimesNdotL
 import restir_common;            // DirectionalLightData
 import froxel;
+import visibility;
 
-// Set 0 b6: TLAS (RtSubsystem keeps a persistent empty TLAS bound; this static read is never null).
+// Set 0 b6: TLAS via visibility (RtSubsystem keeps a persistent empty TLAS bound; a static read is never null).
 // Set 6 b0: resolved volumetric in-scatter atlas (b1/b2 are the OIT heads/nodes; pbr_oit_store only).
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 [[vk::binding(0, 6)]] Sampler3D volInScatter;
 // b3: pre-transparent scene copy (opaque + fog) for screen-space refraction; partially-bound (glass only).
 [[vk::binding(3, 6)]] Sampler2D refractionBackdrop;
@@ -29,20 +29,14 @@ public struct TransparentPC
 public static const uint TRANSPARENT_FLAG_FOG = 1u;
 
 // 1-spp alpha-tested sun-shadow ray at the transparent fragment's own position (the screen-space R8 mask
-// is opaque-depth-coupled, wrong for glass). Same epsilons as rt_sun_shadows.
+// is opaque-depth-coupled, wrong for glass), through the shared visibility entry.
 float TraceSunShadow(float3 worldPos, float3 N)
 {
     if (ubo.shadowBias.x < 0.0) return 1.0;   // shadows globally disabled
-    DirectionalLightData dl = LoadDirLight();
-    float3 L     = normalize(-dl.direction);
-    float  NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) return 0.0;
-    float3 origin = worldPos + N * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.1)) + L * ubo.rtShadowParams.y;
-    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = L; ray.TMax = 10000.0;
-    RayQuery<RAY_FLAG_NONE> rq;
-    rq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-    RtConfirmAlphaCandidates(rq, pc.geomTable);
-    return (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
+    float3 L = normalize(-LoadDirLight().direction);
+    if (dot(N, L) <= 0.0) return 0.0;
+    RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    return Visible(alpha, worldPos, N, L, 1.0e30) ? 1.0 : 0.0;
 }
 
 // Full transparent radiance: sun + clustered point lights + IBL + emission, fogged at the fragment's
@@ -100,7 +94,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     float3 dirRadiance = dl.color * dl.intensity;
     Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sunVis;
 
-    Lo += EvalClusteredLights(fragCoord, worldPos, V, surf, false);
+    RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    Lo += EvalClusteredLights(alpha, fragCoord, worldPos, V, surf);
 
     IblResult ibl = EvalIblAmbient(surf, V, mi.occlusion, ubo.iblIntensity, 1.0);
     float3 color = ibl.ambient + Lo + emission;

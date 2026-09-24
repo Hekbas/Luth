@@ -283,15 +283,18 @@
             "active": true,
             "parent": "",
             "pointLight": {
+                "castShadows": true,
                 "color": [
                     1.0,
                     0.5,
                     0.25
                 ],
                 "intensity": 800.0,
+                "radius": 0.0,
                 "range": 12.0
             },
             "spotLight": {
+                "castShadows": true,
                 "color": [
                     0.20000000298023224,
                     0.4000000059604645,
@@ -300,6 +303,7 @@
                 "innerCone": 15.0,
                 "intensity": 1500.0,
                 "outerCone": 35.0,
+                "radius": 0.0,
                 "range": 30.0
             },
             "tag": "Lamp",

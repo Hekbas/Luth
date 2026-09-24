@@ -1,0 +1,77 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.009999999776482582,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 30.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    4.503086566925049
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000050"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-00000000001e",
+                "meshIndex": 0,
+                "modelUUID": "4c5ad301-7125-475e-954d-80c64c38a552"
+            },
+            "parent": "",
+            "tag": "Sphere",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000051"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 1.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

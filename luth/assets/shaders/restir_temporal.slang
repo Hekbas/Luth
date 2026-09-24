@@ -5,7 +5,7 @@
 // by the spatial pass), so validation needs no separate previous-frame G-buffer. Reads + writes the
 // scratch reservoir in-place. Runs between initial and spatial. AsyncCompute. see arch/rendering-pipeline.md
 import globals;
-import restir_common;       // Reservoir + merge/PCG/oct + PointLightRadiance
+import restir_common;       // Reservoir + merge/PCG/oct + the light model
 import restir_di_target;    // RestirTargetPdf
 
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
@@ -26,7 +26,7 @@ struct PC
     int      gbufferScale;     // 1 = full-res; 2 = half-res DI (G-buffer reads remap to full)
     int      dispatchW;
     int      dispatchH;
-    uint     historyValid;     // 0 when the light set changed: history may name a different light
+    uint     historyValid;     // bit 0: history usable; bit 1: its triangle indices are still current
 };
 [[vk::push_constant]] PC pc;
 
@@ -77,11 +77,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         // NO_LIGHT prev is still a valid BASIC domain (it owes its M to piSum), so the light-index test is
         // kept separate below: gate domain inclusion on confidence, not on the realized sample (RTXDI).
         float currLin = LinearizeDepth(depth);
-        geomValid = pc.historyValid != 0u && pr.M > 0u
+        geomValid = (pc.historyValid & 1u) != 0u && pr.M > 0u
                  && abs(currLin - LinearizeDepth(pr.histDepth)) < pc.depthThreshold * currLin
                  && dot(OctDecode(UnpackOctN(pr.histOctN)), N) > pc.normalThreshold;
     }
-    bool lightValid = geomValid && pr.lightIndex != RESTIR_NO_LIGHT && LightIndexValid(g_Lights, pr.lightIndex);
+    bool lightValid = geomValid && pr.lightIndex != RESTIR_NO_LIGHT && LightIndexValid(g_Lights, pr.lightIndex)
+                   && (((pr.lightIndex & LIGHT_TYPE_TRI) == 0u) || (pc.historyValid & 2u) != 0u);
 
     uint seed = PassSeed(flatIdx, pc.frameSeed, 1u);
 

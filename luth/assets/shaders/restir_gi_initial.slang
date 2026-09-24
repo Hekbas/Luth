@@ -1,26 +1,25 @@
 // ReSTIR GI initial 1-bounce path-sample generation (Ouyang 2021). Per pixel: reconstruct the primary
 // hit x_v, cosine-sample one hemisphere direction, trace to the secondary hit x_s, shade its outgoing
-// radiance L_o toward x_v (single-light NEE), store a GI reservoir (M=1). Reconnection Jacobian is applied
+// radiance L_o toward x_v (the shared hit lighting), store a GI reservoir (M=1). Reconnection Jacobian is applied
 // later (temporal/spatial reuse), never here. AsyncCompute. see arch/rendering-pipeline.md
 import globals;
 import clamp_stats;
 import restir_common;
 import restir_gi_common;
 import material;
-import material_bindings_rt;   // FetchHitSurface + RtConfirmAlphaCandidates (Set 3 material, Set 4 bindless)
+import material_bindings_rt;   // FetchHitSurface + RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import brdf;                   // SurfaceBRDF
+import hit_shading;
+import sky;                    // full-resolution environment (Set 0 b7)
+import visibility;             // TLAS (Set 0 b6)
 
 static const bool GI_USE_SCAFFOLD_LO = false;   // debug: constant albedo + receiver-facing normal
 
-// Set 0 b6: TLAS (b0 = GlobalUniforms via globals). Set 1 b0: LightSSBO, header + flexible point array,
-// byte-loaded to dodge std430 struct-layout drift. Set 2: scene depth + slim normal + GI reservoir (write).
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
+// Set 1 b0: the light buffer (lights.slang). Set 2: scene depth + slim normal + GI reservoir (write).
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_SceneDepth;
 [[vk::binding(1, 2)]] Sampler2D u_SlimNormal;     // RG16F oct
 [[vk::binding(2, 2)]] RWStructuredBuffer<GIReservoir> reservoirs;
-// Set 0 b2: the same prefiltered env cubemap pbr_lighting samples. Sampled unguarded exactly as
-// there: the engine precomputes a default IBL before any project HDR loads, so it is always bound.
-[[vk::binding(2, 0)]] SamplerCube u_PrefilteredEnv;
 
 // Virtual distance for a sky sample. Far enough that the reconnection Jacobian's dO/dN and
 // cosN/cosO ratios both land at ~1 (a distant sample needs no reweighting between neighbours) and
@@ -49,26 +48,6 @@ int2 GiGuide(int2 p)
     float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
     int2   full = int2(ubo.viewportSize);
     return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
-}
-
-// LightBuffer header: DirectionalLightData(32) at offset 0. Point/triangle lights load via restir_common.
-DirectionalLightData LoadDirLight()
-{
-    DirectionalLightData d;
-    d.direction = asfloat(g_Lights.Load3(0));
-    d.intensity = asfloat(g_Lights.Load(12));
-    d.color     = asfloat(g_Lights.Load3(16));
-    d._pad      = 0.0;
-    return d;
-}
-// 1 = blocked. SOLID mask so glass never blocks light (geom-table contract); alpha-tested cutout holes.
-float TraceVisibility(float3 origin, float3 dir, float tMin, float tMax)
-{
-    RayDesc ray; ray.Origin = origin; ray.TMin = tMin; ray.Direction = dir; ray.TMax = tMax;
-    RayQuery<RAY_FLAG_NONE> sq;
-    sq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-    RtConfirmAlphaCandidates(sq, pc.geomTable);
-    return (sq.CommittedStatus() != COMMITTED_NOTHING) ? 0.0 : 1.0;
 }
 
 [shader("compute")]
@@ -116,7 +95,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         // rt_reflections already sample env here; GI was the one consumer that discarded it.
         // Scaled by iblIntensity (the lighting weight), not skyboxIntensity (the backdrop weight).
         // pbr_shade subtracts ibl.diffuseIBL when GI is on so the sky is not counted twice.
-        float3 Lsky = u_PrefilteredEnv.SampleLevel(SkyDir(d), 0.0).rgb * ubo.iblIntensity;
+        float3 Lsky = SkyRadiance(d);
 
         // Same generation-time clamp the hit path applies: an env map's sun disk is a small very bright
         // solid angle, which is a firefly under cosine sampling. NOTE this now bounds overall sky
@@ -138,65 +117,28 @@ void main(uint3 tid : SV_DispatchThreadID)
     float  t  = rq.CommittedRayT();
     float3 xs = origin + d * t;
 
-    // Secondary surface. TWO normals, deliberately: ns is GEOMETRIC and drives ray offsets and the
-    // normal stored in the reservoir (the reconnection Jacobian wants the stable one), while nsShade is
-    // the shading normal and drives the NEE cosines. Using the geometric normal for BOTH cost ~11% of
-    // the indirect energy against a depth-matched path tracer, which does this same split
-    // (DirectLighting takes dot(s.ns, L) but offsets rays along s.ng).
-    float3 ns, nsShade, baseColor;
-    float3 emission = float3(0.0);
+    // Secondary surface: the geometric normal drives ray offsets and the normal stored in the reservoir (the
+    // reconnection Jacobian wants the stable one); the shading normal drives the BSDF, as in the path tracer.
+    // L_o toward x_v: emission unless x_s is a DI-owned emissive light (ReSTIR DI owns that emitter->x_v transport,
+    // the MIS-free partition), plus the shared hit lighting with the surface's full BSDF at V = -d. 1-bounce GI has
+    // no competing BSDF continuation at x_s, so its light sample needs no MIS. see arch/rendering-pipeline.md
+    float3 ns;
+    float3 Lo;
     if (GI_USE_SCAFFOLD_LO)
     {
-        ns        = normalize(worldPos - xs);
-        nsShade   = ns;
-        baseColor = float3(pc.secondaryAlbedo);
+        ns = normalize(worldPos - xs);
+        Lo = float3(pc.secondaryAlbedo);
     }
     else
     {
         HitSurface hs = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                         rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), d, xs);
-        ns        = hs.ng;   // geometry: ray offsets + the reservoir's stored normal
-        nsShade   = hs.ns;   // shading: the NEE cosines below, matching what the path tracer does
-        baseColor = hs.baseColor;
-        emission  = hs.emission;
-    }
-
-    // L_o at x_s toward x_v. On-hit emission is DROPPED when x_s is a DI-owned emissive light (its geometry-
-    // table emitter bit is set): ReSTIR DI owns that emitter->x_v direct transport, so keeping it here would
-    // double-count (the MIS-free partition). Then single-light NEE over the unified [points | tris] list so
-    // emitters light the secondary surface (the 2nd-bounce emissive term). 1-bounce GI has no competing BSDF
-    // continuation at x_s, so this NEE needs no MIS. see arch/rendering-pipeline.md
-    bool   hitIsEmitter = GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]);
-    float3 Lo = hitIsEmitter ? float3(0.0) : emission;
-    if ((LightPointCount(g_Lights) + LightTriCount(g_Lights)) > 0u)
-    {
-        uint lightIndex; uint uvPacked; float invSourcePdf;
-        DrawLightCandidate(g_Lights, seed, lightIndex, uvPacked, invSourcePdf);
-        LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, xs);
-        float ndl = max(dot(nsShade, ls.L), 0.0);
-        if (ndl > 0.0)
-        {
-            float  sMin  = ubo.rtShadowParams.y;
-            float3 sOrig = xs + ns * (ubo.rtShadowParams.z * 0.5) + ls.L * sMin;
-            float  vis   = TraceVisibility(sOrig, ls.L, sMin, ShadowTMax(lightIndex, ls.dist, sMin, ubo.rtShadowParams.z));
-            Lo += (baseColor / GI_PI) * ls.Li * ndl * vis * invSourcePdf;
-        }
-    }
-
-    // Sun (directional) NEE: deterministic every path (lower-noise for the dominant light). Diffuse only,
-    // matching the raster dirRadiance convention (color*intensity, no 1/d^2). One shadow ray to infinity.
-    DirectionalLightData dl = LoadDirLight();
-    if (dl.intensity > 0.0)
-    {
-        float3 Lsun   = normalize(-dl.direction);
-        float  ndlSun = max(dot(nsShade, Lsun), 0.0);
-        if (ndlSun > 0.0)
-        {
-            float  sMin  = ubo.rtShadowParams.y;
-            float3 sOrig = xs + ns * (ubo.rtShadowParams.z * 0.5) + Lsun * sMin;
-            float  vis   = TraceVisibility(sOrig, Lsun, sMin, 1.0e30);
-            Lo += (baseColor / GI_PI) * dl.color * dl.intensity * ndlSun * vis;
-        }
+        ns = hs.ng;
+        SurfaceBRDF surf = HitSurfaceBRDF(hs, -d);
+        bool hitIsEmitter = GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]);
+        Lo = (hitIsEmitter ? float3(0.0) : hs.emission)
+           + HitDirectLighting(g_Lights, pc.geomTable, xs, -d, hs, surf, seed)
+           + HitSkyLighting(pc.geomTable, xs, -d, hs, surf, seed);
     }
 
     // The path's one firefly control, on the secondary radiance before it enters spatiotemporal reuse (the

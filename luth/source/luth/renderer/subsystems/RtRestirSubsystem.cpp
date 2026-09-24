@@ -55,7 +55,7 @@ namespace Luth
             i32  gbufferScale;
             i32  dispatchW;
             i32  dispatchH;
-            u32  historyValid;   // 0 when the light set changed since the history was written
+            u32  historyValid;   // bit 0: history usable; bit 1: its triangle indices still name the same triangles
         };
         static_assert(sizeof(RestirTemporalPC) == 96, "RestirTemporalPC must match restir_temporal.slang push_constant");
 
@@ -537,9 +537,16 @@ namespace Luth
         if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
         {
             const GatheredLights& gl = lighting->GetLights();
-            const u64 sig = (u64(gl.points.size()) << 32) | u64(gl.tris.size());
-            tpc.historyValid = (sig == preflightVr->restirLightSig) ? 1u : 0u;
-            preflightVr->restirLightSig = sig;
+            // Local slots are stable (a removed light reads back as a zero-power None slot, reused only after the
+            // quarantine), so only a rebuilt triangle list moves indices under the history, and only triangle samples
+            // are dropped. A view that skipped frames may hold a slot that was freed and reused meanwhile.
+            const u64 frame   = Renderer::GetFrameData()->GetRenderFrameIndex();
+            const bool fresh  = preflightVr->restirLastFrame != ~u64(0)
+                             && frame - preflightVr->restirLastFrame <= LightGatherer::k_SlotQuarantineFrames - 1;
+            const u64 sig     = u64(gl.triEpoch);
+            tpc.historyValid  = (fresh ? 1u : 0u) | ((fresh && sig == preflightVr->restirLightSig) ? 2u : 0u);
+            preflightVr->restirLightSig  = sig;
+            preflightVr->restirLastFrame = frame;
         }
 
         RestirSpatialPC spc{};

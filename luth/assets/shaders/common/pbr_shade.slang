@@ -7,6 +7,7 @@ import material_bindings_raster;   // RasterFetch (Set 1 bindless, Set 2 materia
 import pbr_lighting;               // ComputeShadowCSM / EvalClusteredLights / EvalIblAmbient + GI_PI
 import brdf;                       // SurfaceBRDF + EvalSurfBRDFTimesNdotL + the albedo table
 import restir_common;              // DirectionalLightData
+import visibility;                 // GlobalGeomTable (cutout alpha on cluster-loop shadow rays)
 
 // Set 0 b4/b5: GTAO buffer + settings (b1-b3 IBL via pbr_lighting; b0 globals).
 [[vk::binding(4, 0)]] Sampler2D gtaoTex;
@@ -152,15 +153,15 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     // same diffuse the analytic loop and the path tracer evaluate (diffuseW is view-only, so it factors out).
     float3 diffRemod = albedo.rgb * (surf.diffuseW * surf.baseScale / GI_PI);
 
-    // Punctual lights: demodulated ReSTIR DI image (points only), else the Forward+ cluster loop. Spots aren't in
-    // the DI reservoir, so when DI is on we still run the cluster loop for spots only; when off, points + spots.
+    // Local lights: the demodulated ReSTIR DI image (every point, spot and emissive triangle), else the exhaustive
+    // shadowed cluster loop -- the reference the stochastic resolve is scored against.
     if (ubo.restirParams.x > 0.5)
-    {
         Lo += diIrradiance.Sample(screenUv).rgb * diffRemod;
-        Lo += EvalClusteredLights(fragCoord, i.worldPos, V, surf, true);
-    }
     else
-        Lo += EvalClusteredLights(fragCoord, i.worldPos, V, surf, false);
+    {
+        RasterAlphaConfirm alpha; alpha.geomTable = GlobalGeomTable();
+        Lo += EvalClusteredLights(alpha, fragCoord, i.worldPos, V, surf);
+    }
 
     // ReSTIR GI: demodulated indirect diffuse, added on top (independent of the DI gate).
     if (ubo.restirParams.y > 0.5)

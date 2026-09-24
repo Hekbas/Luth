@@ -4,6 +4,7 @@
 import material;
 import mat_graph_registry;   // EvalGraphVariant: engine default (stock) or the project's generated override
 import globals;              // ubo.time for graph context; every RT consumer binds Set 0 globals
+import visibility;           // IAlphaConfirm (the alpha policy RtAlphaConfirm implements)
 
 [[vk::binding(0, 3)]] StructuredBuffer<GPUMaterialData> gMaterials;
 [[vk::binding(1, 3)]] StructuredBuffer<float4>          gMatParams;   // shares MaterialSystem's set (binding 1); same buffer raster sees at set 2
@@ -107,4 +108,11 @@ public void RtConfirmAlphaCandidates(inout RayQuery<RAY_FLAG_NONE> q, GtGeomEntr
             && AlphaTestCandidateHit(geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
                                      q.CandidateTriangleBarycentrics()))
             q.CommitNonOpaqueTriangleHit();
+}
+
+// The RT tier's alpha policy for the shared visibility entry point (visibility.slang).
+public struct RtAlphaConfirm : IAlphaConfirm
+{
+    public GtGeomEntry* geomTable;
+    public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
 }

@@ -1,14 +1,14 @@
-// Volumetric fog inject, scatter pass. Per froxel: CSM/RT-shadowed dir light + clustered point lights +
+// Volumetric fog inject, scatter pass. Per froxel: CSM/RT-shadowed dir light + clustered local lights +
 // IBL multi-scatter, HG phase-weighted + density-aware sun absorption, written as vec4(inScatter, 0).
 // scat = albedo x J; integrate supplies the sigma_t path factor; do NOT pre-multiply by density here.
 // see arch/rendering-pipeline.md
 import globals;
-import restir_common;       // DirectionalLightData / PointLightData
-import material;            // GtGeomEntry + GT_VIS_SOLID
-import material_bindings_rt; // RtConfirmAlphaCandidates (Set 3 material, Set 4 bindless)
+import restir_common;       // the light model (lights.slang)
+import material;            // GtGeomEntry
+import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import visibility;          // TLAS (Set 0 b6) + the shared shadow-ray entry
 
 [[vk::binding(1, 0)]] SamplerCube irradianceMap;
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 [[vk::binding(0, 1)]] Sampler3D volDensity;       // .r density, .gba tint
 [[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> volInScatter;
 [[vk::binding(2, 1)]] ByteAddressBuffer       g_Lights;
@@ -28,26 +28,6 @@ static const uint  k_ClusterTilesX  = 16u;
 static const uint  k_ClusterTilesY  =  9u;
 static const uint  k_ClusterSlicesZ = 48u;
 static const float PI = 3.14159265359;
-
-DirectionalLightData LoadDirLight()
-{
-    DirectionalLightData d;
-    d.direction = asfloat(g_Lights.Load3(0));
-    d.intensity = asfloat(g_Lights.Load(12));
-    d.color     = asfloat(g_Lights.Load3(16));
-    d._pad      = 0.0;
-    return d;
-}
-PointLightData LoadPoint(uint j)
-{
-    uint b = 48u + j * 32u;
-    PointLightData p;
-    p.position  = asfloat(g_Lights.Load3(b + 0u));
-    p.range     = asfloat(g_Lights.Load(b + 12u));
-    p.color     = asfloat(g_Lights.Load3(b + 16u));
-    p.intensity = asfloat(g_Lights.Load(b + 28u));
-    return p;
-}
 
 float HenyeyGreenstein(float cosTheta, float g)
 {
@@ -107,7 +87,7 @@ float4 WorldToAtlasUVW(float3 worldPos)
 float SunFogTransmittance(float3 worldPos, int steps)
 {
     if (steps <= 0) return 1.0;
-    float3 toSun = -LoadDirLight().direction;
+    float3 toSun = -LoadDirLight(g_Lights).direction;
     const float stepLen = 2.0;
     float opticalDepth = 0.0;
     for (int s = 1; s <= steps; ++s)
@@ -121,15 +101,11 @@ float SunFogTransmittance(float3 worldPos, int steps)
 
 // RT shadow ray (froxel is free space -> no normal offset). Drops the opaque flag so cutout instances
 // surface as candidates, alpha-tested in RtConfirmAlphaCandidates (god rays carve leaf holes).
+// A froxel centre is no surface: no normal offset, the shared entry from the point itself.
 bool Visible(float3 x, float3 dir, float maxDist)
 {
-    float  sMin  = ubo.rtShadowParams.y;
-    float3 sOrig = x + dir * sMin;
-    RayDesc ray; ray.Origin = sOrig; ray.TMin = sMin; ray.Direction = dir; ray.TMax = max(maxDist, sMin);
-    RayQuery<RAY_FLAG_NONE> sq;
-    sq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-    RtConfirmAlphaCandidates(sq, pc.geomTable);
-    return sq.CommittedStatus() == COMMITTED_NOTHING;
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    return VisibleFrom(alpha, x + dir * ubo.rtShadowParams.y, dir, maxDist);
 }
 
 [shader("compute")]
@@ -159,7 +135,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     int   sunSteps = int(ubo.volTemporalParams.z);
     bool  rtFog    = ubo.volScatterParams.z > 0.5;
 
-    DirectionalLightData dl = LoadDirLight();
+    DirectionalLightData dl = LoadDirLight(g_Lights);
 
     // Dir light: CSM/RT shadow x HG forward-scatter x density-aware sun absorption.
     float3 dirContrib = float3(0.0);
@@ -172,29 +148,23 @@ void main(uint3 tid : SV_DispatchThreadID)
         dirContrib = dl.color * dl.intensity * shadow * phase * sunAbs;
     }
 
-    // Clustered point lights: windowed 1/d^2 x HG phase.
+    // Clustered local lights through the shared light model (points and spots, the same window and cone the
+    // surfaces see; sphere lights at their centre) x HG phase. With RT fog, lights that cast shadows are
+    // shadow-tested through the shared entry.
     float3 pointContrib = float3(0.0);
     {
         uint  cid = ComputeClusterIDForVoxel(voxel.xy, viewZ);
         uint2 lc  = g_ClusterGrid[cid];
         for (uint j = 0u; j < lc.y; ++j)
         {
-            // Spot entries carry SPOT_INDEX_FLAG (bit 31) and index the spot array, which this private
-            // point loader cannot read: masking the flag would evaluate an unrelated point light. Skip them
-            // (no spot light in fog) until fog shares the surface light module.
-            const uint lightIdx = g_LightIndex[lc.x + j];
-            if ((lightIdx & 0x80000000u) != 0u) continue;
-            PointLightData p = LoadPoint(lightIdx);
-            float3 toLight = p.position - worldPos;
-            float  dist2 = dot(toLight, toLight);
-            if (dist2 > p.range * p.range) continue;
-            float  dist     = sqrt(dist2);
-            float  window   = 1.0 - clamp(dist / p.range, 0.0, 1.0); window *= window;
-            float  atten    = (1.0 / max(dist2, 0.01)) * window;
-            float3 incident = -toLight / max(dist, 1e-4);
-            float  phase    = HenyeyGreenstein(dot(incident, -viewDirWorld), gAniso);
-            if (rtFog && !Visible(worldPos, -incident, dist - 2.0 * ubo.rtShadowParams.y)) continue;
-            pointContrib += p.color * p.intensity * atten * phase;
+            LocalLightData l = LoadLocalLight(g_Lights, g_LightIndex[lc.x + j]);
+            l.radius = 0.0;
+            LightSample ls = EvalLocalLight(l, 0u, worldPos);
+            if (all(ls.Li <= 0.0)) continue;
+            float phase = HenyeyGreenstein(dot(-ls.L, -viewDirWorld), gAniso);
+            if (rtFog && (l.flags & LOCAL_LIGHT_CAST_SHADOWS) != 0u
+                && !Visible(worldPos, ls.L, ls.dist - 2.0 * ubo.rtShadowParams.y)) continue;
+            pointContrib += ls.Li * phase;
         }
     }
 

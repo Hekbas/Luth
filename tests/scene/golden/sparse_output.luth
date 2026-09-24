@@ -145,12 +145,14 @@
             },
             "parent": "",
             "pointLight": {
+                "castShadows": true,
                 "color": [
                     1.0,
                     1.0,
                     1.0
                 ],
                 "intensity": 1.0,
+                "radius": 0.0,
                 "range": 350.0
             },
             "rigidBody": {
@@ -176,6 +178,7 @@
                 "startActive": true
             },
             "spotLight": {
+                "castShadows": true,
                 "color": [
                     1.0,
                     1.0,
@@ -184,6 +187,7 @@
                 "innerCone": 25.0,
                 "intensity": 1.0,
                 "outerCone": 45.0,
+                "radius": 0.0,
                 "range": 350.0
             },
             "tag": "Sparse",

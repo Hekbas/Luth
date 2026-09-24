@@ -2,6 +2,7 @@
 // policy + the cutout alpha test for the transparent path's per-fragment shadow ray. Pairs with
 // material.slang. Hand-pinned sets (slang#8063). see arch/rendering-pipeline.md
 import material;
+import visibility;   // IAlphaConfirm (the alpha policy RasterAlphaConfirm implements)
 
 [[vk::binding(0, 1)]] Sampler2D                         gTextures[];
 [[vk::binding(0, 2)]] StructuredBuffer<GPUMaterialData> gMaterials;
@@ -56,4 +57,11 @@ public void RtConfirmAlphaCandidates(inout RayQuery<RAY_FLAG_NONE> q, GtGeomEntr
             && AlphaTestCandidateHit(geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
                                      q.CandidateTriangleBarycentrics()))
             q.CommitNonOpaqueTriangleHit();
+}
+
+// The raster tier's alpha policy for the shared visibility entry point (visibility.slang).
+public struct RasterAlphaConfirm : IAlphaConfirm
+{
+    public GtGeomEntry* geomTable;
+    public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
 }

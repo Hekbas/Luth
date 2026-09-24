@@ -159,10 +159,11 @@ namespace Luth
         // (TlasBuilder leaves the emitter bit unset under the same gate, so the two agree).
         if (!settings.enabled || !diEnabled)
         {
+            if (!lights.tris.empty()) ++lights.triEpoch;
             lights.tris.clear();
-            lights.alias.clear();
             lights.emitterEntities.clear();
             m_LastHash = 0;
+            BuildLightAliasTable(lights);
             return;
         }
 
@@ -176,10 +177,9 @@ namespace Luth
                  * HarnessRenderSettings::Get().scale;
         };
 
-        // Hash everything the list depends on: each emissive instance's transform, radiance and whether its
-        // model is resident yet (a late-loading model must trigger a rebuild), each point light's POWER
-        // (color + intensity drive the alias pmf; positions do not), and the power cutoff. Unchanged ->
-        // reuse last frame's tris/alias.
+        // Hash everything the triangle list depends on: each emissive instance's transform, radiance and whether
+        // its model is resident yet (a late-loading model must trigger a rebuild) and the power cutoff. Unchanged
+        // -> reuse last frame's tris; the alias table over every light is rebuilt below regardless.
         u64 h = 0xcbf29ce484222325ull;
         auto mix  = [&h](u64 v) { h ^= v; h *= 0x100000001b3ull; };
         auto mixF = [&](f32 f) { u32 u; std::memcpy(&u, &f, 4); mix(u); };
@@ -194,15 +194,14 @@ namespace Luth
             const Vec3 le = instanceLe(*mat);
             mixF(le.x); mixF(le.y); mixF(le.z);
         }
-        for (const auto& p : lights.points) { mixF(p.color.x); mixF(p.color.y); mixF(p.color.z); mixF(p.intensity); }
-        mix(lights.points.size());
         mixF(settings.minPowerLum);
         // The power floor is judged in exposed units, so the same triangles survive at any EV and emitter scale.
         const f32 floorExposure = Units::ExposureFromEV100(snapshot.environment.exposure.ev100
                                                            + HarnessRenderSettings::Get().evOffset);
         mixF(floorExposure);
-        if (h == m_LastHash) return;   // static scene: keep cached tris/alias/emitters
+        if (h == m_LastHash) { BuildLightAliasTable(lights); return; }   // static emitters: keep cached tris
         m_LastHash = h;
+        ++lights.triEpoch;   // triangle indices move: ReSTIR drops history that names a triangle
 
         // Rebuild the world-space emissive triangle list.
         lights.tris.clear();
@@ -243,16 +242,31 @@ namespace Luth
         }
         std::sort(lights.emitterEntities.begin(), lights.emitterEntities.end());
 
-        // Unified power-weighted alias table over [points | tris]. Skipped when no triangles survive, so a
-        // point-only scene keeps ReSTIR DI's legacy uniform point sampling (zero regression when unused).
-        if (lights.tris.empty()) { lights.alias.clear(); lights.totalPower = 0.0f; return; }
-        const u32 pc = static_cast<u32>(lights.points.size());
+        BuildLightAliasTable(lights);
+    }
+
+    void BuildLightAliasTable(GatheredLights& lights)
+    {
+        // One power-weighted alias table over [locals | tris]: the single source distribution every stochastic
+        // light consumer draws from. Power ignores range and cone (a selection heuristic, unbiased either way);
+        // None slots get zero power and are never drawn.
+        const u32 lc = static_cast<u32>(lights.locals.size());
         const u32 tc = static_cast<u32>(lights.tris.size());
-        std::vector<f32> power(pc + tc);
-        for (u32 i = 0; i < pc; ++i)
-            power[i] = 4.0f * Math::Pi<f32> * lights.points[i].intensity * LumOf(lights.points[i].color);
+        std::vector<f32> power(lc + tc);
+        bool any = false;
+        for (u32 i = 0; i < lc; ++i)
+        {
+            const LocalLightData& l = lights.locals[i];
+            const bool live = (l.flags & k_LocalLightTypeMask) != static_cast<u32>(LocalLightType::None);
+            power[i] = live ? 4.0f * Math::Pi<f32> * LumOf(l.intensity) : 0.0f;
+            any = any || power[i] > 0.0f;
+        }
         for (u32 i = 0; i < tc; ++i)
-            power[pc + i] = Math::TwoPi<f32> * lights.tris[i].area * LumOf(lights.tris[i].avgLe);
+        {
+            power[lc + i] = Math::TwoPi<f32> * lights.tris[i].area * LumOf(lights.tris[i].avgLe);
+            any = any || power[lc + i] > 0.0f;
+        }
+        if (!any) { lights.alias.clear(); lights.totalPower = 0.0f; return; }
         BuildAliasTable(power, lights.alias, lights.totalPower);
     }
 

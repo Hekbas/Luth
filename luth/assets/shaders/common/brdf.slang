@@ -20,7 +20,7 @@ public float2 DfgLookup(float NoV, float roughness)
 // only, so every path applies the same factor at the same NoV.
 public float3 MsCompensation(float2 dfg, float3 F0)
 {
-    float E = max(dfg.x + dfg.y, 1.0e-4);
+    float E = max(dfg.x + dfg.y, 0.05);   // floor: a back-facing normal-mapped N must not explode the factor
     return 1.0 + F0 * (1.0 / E - 1.0);
 }
 
@@ -54,6 +54,9 @@ public struct SurfaceBRDF
     public float  sheenScale;  // 1 - sheen albedo: what the sheen layer leaves of the base below it
     public float  coatScale;   // 1 - coat albedo: what the coat leaves of everything below it (sheen included)
     public float  baseScale;   // sheenScale * coatScale: the base lobes' share, for signals delivered without layers
+    // false where a random walk carries the subsurface light (path tracer): the Lambert slot and the local SSS
+    // approximation are then not evaluated at the surface, or the walk would count them twice.
+    public bool   localSss;
 }
 
 // Build the shading frame and the view-dependent energy terms once: Gram-Schmidt the tangent vs the (perturbed)
@@ -88,7 +91,7 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
     s.B = -sn * To + c * Bo;
 
     float  NoV  = max(dot(N, V), 1.0e-4);
-    float2 dfg  = DfgLookup(NoV, roughness);
+    float2 dfg  = DfgLookup(NoV, roughness);   // NoV below the table's first texel clamps to it (sampler edge)
     s.F0         = lerp(float3(s.dielectricF0), albedo, metallic);
     s.msComp     = MsCompensation(dfg, s.F0);
     s.specAlbedo = (s.F0 * dfg.x + dfg.y) * s.msComp;
@@ -109,6 +112,7 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
         s.coatScale = saturate(1.0 - clearcoat * (0.04 * dfgC.x + dfgC.y) * s.coatMs);
     }
     s.baseScale = s.sheenScale * s.coatScale;
+    s.localSss  = true;
     return s;
 }
 
@@ -161,7 +165,7 @@ public SssSigma SssAlbedoToSigma(float3 A, float radius)
 public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, SurfaceBRDF s)
 {
     float sssW      = max(s.subsurfaceColor.r, max(s.subsurfaceColor.g, s.subsurfaceColor.b));
-    bool  sssActive = sssW > 0.0;
+    bool  sssActive = sssW > 0.0 && s.localSss;
     float NdotL     = dot(s.N, L);
     // Below the horizon only subsurface contributes; the reflection lobes have no sub-horizon support.
     if (NdotL <= 0.0)
@@ -180,6 +184,9 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
         F = lerp(F, float3(F_Dielectric(HoV, s.relEta)), s.transmission * (1.0 - s.metallic));
     }
 
+    // A view below the (normal-mapped) shading normal gets no microfacet lobe: the VNDF sampler's pdf is zero there,
+    // so a nonzero one would be an unbounded f / pdf in the path tracer. Lambert keeps its view-independent value.
+    bool  viewAbove = dot(s.N, V) > 0.0;
     float a = s.roughness * s.roughness;
     float3 spec;
     if (abs(s.anisotropy) > 1.0e-3)
@@ -192,7 +199,7 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     else
         spec = D_GGX(s.N, H, s.roughness) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
 
-    float3 base = s.diffuseW * s.albedo / kPi + spec * s.msComp;
+    float3 base = s.diffuseW * s.albedo / kPi + (viewAbove ? spec * s.msComp : float3(0.0));
 
     // Sheen (Charlie) over the base, clear coat over both; each layer's scale is its own view-side albedo.
     float sheenW = max(s.sheenColor.r, max(s.sheenColor.g, s.sheenColor.b));
@@ -203,10 +210,11 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     }
     if (s.clearcoat > 0.0)
     {
-        float ccR = s.clearcoatRoughness;
-        float Fc  = 0.04 + 0.96 * pow(1.0 - HoV, 5.0);   // coat F0 0.04 (IOR 1.5)
-        base = base * s.coatScale
-             + float3(s.clearcoat * s.coatMs * D_GGX(s.N, H, ccR) * V_SmithGGXCorrelated(NoV, NoL, ccR * ccR) * Fc);
+        float ccR  = s.clearcoatRoughness;
+        float Fc   = 0.04 + 0.96 * pow(1.0 - HoV, 5.0);   // coat F0 0.04 (IOR 1.5)
+        float coat = viewAbove ? s.clearcoat * s.coatMs * D_GGX(s.N, H, ccR) * V_SmithGGXCorrelated(NoV, NoL, ccR * ccR) * Fc
+                               : 0.0;
+        base = base * s.coatScale + float3(coat);
     }
 
     // Subsurface (NdotL > 0 side): additive local diffusion approx carrying its own geometry. The true non-local

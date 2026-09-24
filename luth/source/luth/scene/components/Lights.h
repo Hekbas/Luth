@@ -31,19 +31,25 @@ namespace Luth::Component
         float RtNormalEpsilon  = 0.05f;
     };
 
+    // Range bounds the light's influence (a smooth window that reaches zero there), not its brightness.
+    // Radius > 0 makes it a sphere light: soft shadows and a sized highlight, same total power.
     struct PointLight {
         Vec3 Color = Vec3(1.0f);
         float Intensity = Units::kLegacyUnitScale;   // luminous intensity, candela
         float Range = 350.0f;
+        float Radius = 0.0f;                         // metres
+        bool  CastShadows = true;
     };
 
     // Beam direction is the entity's -Z axis (same convention as DirectionalLight). Cone angles are
-    // half-angles from that axis; inner is the full-bright cap, outer the cutoff. Unshadowed MVP.
+    // half-angles from that axis; inner is the full-bright cap, outer the cutoff.
     struct SpotLight {
         Vec3 Color = Vec3(1.0f);
         float Intensity = Units::kLegacyUnitScale;   // luminous intensity, candela
         float Range = 350.0f;
         float InnerConeAngleDeg = 25.0f;
         float OuterConeAngleDeg = 45.0f;
+        float Radius = 0.0f;                         // metres
+        bool  CastShadows = true;
     };
 }
