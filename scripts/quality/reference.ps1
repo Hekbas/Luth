@@ -38,8 +38,10 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $rows = New-Object System.Collections.ArrayList
 
+# LuthShot finds the engine root (and so the shaders it compiles) from its working directory: pin it to this
+# checkout, or a capture from another worktree's shell silently measures that worktree's shaders.
 function Invoke-Shot([string[]] $argv, [string] $log) {
-    $p = Start-Process $exe -ArgumentList $argv -Wait -PassThru -WindowStyle Hidden `
+    $p = Start-Process $exe -ArgumentList $argv -WorkingDirectory $repo -Wait -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     return $p.ExitCode
 }

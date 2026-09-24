@@ -4,12 +4,11 @@
 // see arch/rendering-pipeline.md
 import globals;        // ubo
 import restir_common;  // DirectionalLightData / PointLightData / SpotLightData (shared std430 layout) + Luminance
-import brdf;           // EvalBRDFTimesNdotL
+import brdf;           // SurfaceBRDF + EvalSurfBRDFTimesNdotL; owns the Set 0 b3 albedo table
 
-// Set 0 b1-b3: IBL (b0 = GlobalUniforms via globals).
+// Set 0 b1-b2: IBL (b0 = GlobalUniforms via globals, b3 = the albedo table via brdf).
 [[vk::binding(1, 0)]] SamplerCube u_IrradianceMap;
 [[vk::binding(2, 0)]] SamplerCube u_PrefilteredMap;
-[[vk::binding(3, 0)]] Sampler2D   u_BrdfLUT;
 
 // Set 3 b0-b3: light SSBO (byte-loaded header+array) + cluster grid + light-index list + CSM shadow array.
 [[vk::binding(0, 3)]] ByteAddressBuffer       g_Lights;
@@ -73,12 +72,6 @@ public uint ComputeClusterID(float4 fragCoord, float2 viewportPx, float nearZ, f
     tile.x = min(tile.x, k_ClusterTilesX - 1u);
     tile.y = min(tile.y, k_ClusterTilesY - 1u);
     return slice * k_ClusterTilesX * k_ClusterTilesY + tile.y * k_ClusterTilesX + tile.x;
-}
-
-// Fresnel-Schlick with roughness (IBL: rough surfaces reduce reflections).
-public float3 FresnelSchlickRoughness(float cosTheta, float3 F0, float roughness)
-{
-    return F0 + (max(float3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
 // ---- CSM PCF shadow ----
@@ -223,12 +216,6 @@ public float3 IblIrradiance(float3 N) { return u_IrradianceMap.Sample(SkyDir(N))
 // Pass 1.0 to keep the legacy unoccluded behaviour.
 public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblIntensity, float specOcc)
 {
-    float  NoV = max(dot(s.N, V), 0.0);
-    float3 F0  = lerp(float3(s.dielectricF0), s.albedo, s.metallic);
-    float3 F   = FresnelSchlickRoughness(NoV, F0, s.roughness);
-    float3 kD  = (1.0 - F) * (1.0 - s.metallic);
-    if (s.transmission > 0.0) kD *= (1.0 - s.transmission * (1.0 - s.metallic));  // glass: diffuse IBL -> transmission
-
     float3 diffuseIBL = u_IrradianceMap.Sample(SkyDir(s.N)).rgb * s.albedo;
 
     const float MAX_REFLECTION_LOD = 4.0;
@@ -244,54 +231,37 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
     else
         R = reflect(-V, s.N);
     float3 prefilteredColor = u_PrefilteredMap.SampleLevel(SkyDir(R), s.roughness * MAX_REFLECTION_LOD).rgb;
-    float2 brdf = u_BrdfLUT.Sample(float2(NoV, s.roughness)).rg;
 
     IblResult r;
-    // The DFG LUT's A already integrates (1 - Fc) and B integrates Fc, so the view-angle Fresnel rise is in
-    // the table: the environment BRDF is F0 * A + B (F90 = 1). Feeding the roughness-Fresnel F here instead
-    // counts the rise twice (+35-65% at grazing on smooth dielectrics). F stays the diffuse weight only.
-    r.envBRDF     = F0 * brdf.x + brdf.y;
-    // envBRDF stays UNOCCLUDED: the consumer multiplies it by a traced reflection, which is already
-    // occluded by construction. Only the cubemap-sourced term takes specOcc.
+    // Split-sum environment BRDF = the surface's specular albedo (F0 * A + B with multiple scattering), the
+    // same quantity every other path integrates. envBRDF stays UNOCCLUDED: the consumer multiplies it by a
+    // traced reflection, which is already occluded by construction. Only the cubemap-sourced term takes specOcc.
+    r.envBRDF     = s.specAlbedo;
     r.specularIBL = prefilteredColor * r.envBRDF * specOcc;
-
-    float3 diffusePart = kD * diffuseIBL;
+    float3 diffusePart = s.diffuseW * diffuseIBL;
     float3 base = diffusePart + r.specularIBL;
 
-    // Sheen env lobe UNDER the coat: split-sum with E_Sheen as the (Fresnel-free) BRDF term; the GGX
-    // prefilter at the sheen roughness stands in for a Charlie prefilter (Filament does the same). Folding
-    // sheenScale into envBRDF/specularIBL keeps the consumer's RT-reflection swap correct -- the fuzz
-    // attenuates the base spec whether it comes from the cube or the tracer.
+    // Sheen env lobe UNDER the coat: split-sum with E_Sheen as the (Fresnel-free) BRDF term; the GGX prefilter at
+    // the sheen roughness stands in for a Charlie prefilter (Filament does the same). Folding the layer scales into
+    // envBRDF/specularIBL keeps the consumer's RT-reflection swap correct.
     float sheenW = max(s.sheenColor.r, max(s.sheenColor.g, s.sheenColor.b));
     if (sheenW > 0.0)
     {
         float  sr = clamp(s.sheenRoughness, 0.04, 1.0);
-        float  Es = E_Sheen(NoV, sr);
         float3 sheenEnv = u_PrefilteredMap.SampleLevel(SkyDir(reflect(-V, s.N)), sr * MAX_REFLECTION_LOD).rgb
-                        * (s.sheenColor * Es) * specOcc;
-        float  sheenScale = 1.0 - sheenW * Es;
-        base = base * sheenScale + sheenEnv;
-        diffusePart   *= sheenScale;
-        r.envBRDF     *= sheenScale;
-        r.specularIBL *= sheenScale;
+                        * (s.sheenColor * E_Sheen(max(dot(s.N, V), 0.0), sr)) * specOcc;
+        base = base * s.sheenScale + sheenEnv;
     }
-
     if (s.clearcoat > 0.0)
     {
-        // Isotropic F0=0.04 coat env lobe on top; base attenuates by (1-Fc). Folding (1-Fc) into
-        // envBRDF/specularIBL keeps the consumer's RT-reflection composite (base-spec swap) correct.
-        float  Fc  = s.clearcoat * (0.04 + 0.96 * pow(1.0 - NoV, 5.0));
-        float  ccR = clamp(s.clearcoatRoughness, 0.04, 1.0);
-        float3 Rc  = reflect(-V, s.N);
-        float2 ccB = u_BrdfLUT.Sample(float2(NoV, ccR)).rg;
-        // Scaled by the coat weight like the direct-light coat lobe, so clearcoat 0 -> 0.01 is continuous.
-        float3 ccSpec = u_PrefilteredMap.SampleLevel(SkyDir(Rc), ccR * MAX_REFLECTION_LOD).rgb * (0.04 * ccB.x + ccB.y)
-                      * (s.clearcoat * specOcc);
-        base = base * (1.0 - Fc) + ccSpec;
-        diffusePart   *= (1.0 - Fc);
-        r.envBRDF     *= (1.0 - Fc);
-        r.specularIBL *= (1.0 - Fc);
+        // Coat env lobe: its albedo is exactly what coatScale removes from the layers below.
+        float3 ccSpec = u_PrefilteredMap.SampleLevel(SkyDir(reflect(-V, s.N)), s.clearcoatRoughness * MAX_REFLECTION_LOD).rgb
+                      * ((1.0 - s.coatScale) * specOcc);
+        base = base * s.coatScale + ccSpec;
     }
+    diffusePart   *= s.baseScale;
+    r.envBRDF     *= s.baseScale;
+    r.specularIBL *= s.baseScale;
     r.ambient    = base * ao * iblIntensity;
     r.diffuseIBL = diffusePart * ao * iblIntensity;
     return r;

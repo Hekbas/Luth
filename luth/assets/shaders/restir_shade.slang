@@ -3,14 +3,14 @@
 //
 // CONTRACT: this image stores DEMODULATED diffuse irradiance  E = Li * NdotL * W  (no albedo, no 1/PI).
 // pbr.slang remodulates:  Lo += E * (albedo * (1-metallic) / PI). SVGF denoises E before remodulation.
-// The spec output additionally divides out DiSpecRho (Karis envBRDF, F0=1); pbr_shade multiplies it back.
+// The spec output additionally divides out the lobe energy E = A + B (albedo table); pbr_shade multiplies it back.
 // Both outputs' ALPHA carries reservoir confidence saturate(M / confidenceNorm) for the SVGF reproject.
 // Keep this contract in lockstep with pbr_shade.slang's read. see arch/rendering-pipeline.md
 import globals;
 import clamp_stats;
 import restir_common;
 import restir_di_target;
-import brdf;                 // D_GGX / G_Smith (specular shade)
+import brdf;                 // D_GGX / V_SmithGGXCorrelated + the albedo table (specular shade)
 
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_SceneDepth;
@@ -36,17 +36,13 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
-// Karis mobile EnvBRDFApprox with F0 = 1 (rho = A + B): the exactly-invertible scalar the demodulated
-// spec lobe is divided by, so the denoised signal no longer bakes the roughness/view response (NRD input
-// form). pbr_shade.slang remodulates with the same formula; keep the two in lockstep.
+// Lobe energy E = A + B from the albedo table: the exactly-invertible scalar the demodulated spec lobe is divided
+// by, so the denoised signal no longer bakes the roughness/view response. pbr_shade.slang remodulates with the
+// same lookup; keep the two in lockstep.
 float DiSpecRho(float NoV, float rough)
 {
-    float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-    float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-    float4 r  = rough * c0 + c1;
-    float  a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
-    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    return ab.x + ab.y;
+    float2 dfg = DfgLookup(NoV, rough);
+    return dfg.x + dfg.y;
 }
 
 int2 GbufCoord(int2 p)
@@ -84,13 +80,13 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 Li = sl.Li;
         E = Li * max(dot(N, L), 0.0) * r.W;
 
-        // Demodulated specular: S = Li*D*G/(4*NoV)*W (F0-free; pbr.slang applies the per-pixel F0).
-        // The spec BRDF's NoL (D*F*G/(4*NoL*NoV)*NoL) cancels, leaving /(4*NoV). D/G via brdf.slang.
+        // Demodulated specular: S = Li*D*Vis*NoL*W (F0-free; pbr_shade applies the per-pixel F0 and ms factor).
         float3 V     = normalize(ubo.cameraPos - worldPos);
         float  rough = u_SlimRoughness.Load(int3(GbufCoord(pixel), 0)).r;
         float3 H     = normalize(V + L);
         float  NoV   = max(dot(N, V), 1.0e-4);
-        S = Li * (D_GGX(N, H, rough) * G_Smith(N, V, L, rough) / (4.0 * NoV)) * r.W;
+        float  NoL   = max(dot(N, L), 0.0);
+        S = Li * (D_GGX(N, H, rough) * V_SmithGGXCorrelated(NoV, max(NoL, 1.0e-4), rough * rough) * NoL) * r.W;
 
         // A2: emissive triangles are geometry, so RT reflections already trace their glossy image below the
         // roughness cutoff. Route a triangle emitter's spec complementarily to the reflection composite
@@ -99,7 +95,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         if ((r.lightIndex & LIGHT_TYPE_TRI) != 0u && ubo.reflParams.x > 0.5)
             S *= smoothstep(ubo.reflParams.y, ubo.reflParams.z, rough);
 
-        // The spec lobe's 1/(4*NoV) reaches ~2500x at grazing; cap its luminance before the denoiser
+        // The spec lobe peaks sharply at grazing; cap its luminance before the denoiser
         // smears the spike. Diffuse E is left to the boiling filter + final visibility.
         S = ClampAndReport(CLAMP_DI_SPEC, S, Luminance(S), pc.diSpecClamp);
 

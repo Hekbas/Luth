@@ -135,15 +135,8 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
     return Lo;
 }
 
-// BSDF importance sampling: pick clear-coat / (anisotropic) base-specular / dielectric-glass / diffuse lobe,
-// sample it, weight by one-sample mixture MIS. Returns the next direction + whether it transmitted; multiplies
-// `tp` by f*cos/pdf. The glass lobe carves probability from the diffuse side and does its Fresnel reflect/refract
-// split by renormalizing the lobe-select draw, so it stays exactly 3 RandFromSeed draws for every material.
-// invariant: at clearcoat==0 && anisotropy==0 && transmission==0 the lobe count, branch order, and draw
-// consumption match the legacy diffuse/spec split exactly (pTrans folds to +0.0), so legacy paths are bit-identical.
-// Lobe-selection probabilities plus the two derived constants the pdf needs. Consumes NO randomness, so
-// lifting it out of SampleBSDF leaves that function's RNG draw order (and the bit-identical legacy stream
-// invariant below) untouched, while letting BsdfPdfReflect price a direction the sampler did not choose.
+// Lobe-selection probabilities plus the constants the pdf needs. Consumes NO randomness, so BsdfPdfReflect can
+// price a direction the sampler did not choose with exactly the mixture SampleBSDF divides by.
 struct LobeProbs
 {
     float pCoat, pSpec, pTrans, pDiff;
@@ -151,26 +144,31 @@ struct LobeProbs
     bool  anisoActive, sssActive;
 };
 
+// Lobe-selection probabilities from the same view-side albedos the BSDF composes with (specAlbedo, diffuseW, the
+// layer scales), so selection follows each lobe's actual energy. Unbiased for any split: the one-sample mixture pdf
+// below divides by exactly these. A small floor keeps a dim lobe sampleable.
 LobeProbs ComputeLobeProbs(float3 V, HitSurface s, SurfaceBRDF surf)
 {
     LobeProbs lp;
     lp.anisoActive = abs(surf.anisotropy) > 1.0e-3;
-    float3 F0    = lerp(float3(surf.dielectricF0), s.baseColor, s.metalness);
-    float  wDiff = Luminance((1.0 - s.metalness) * s.baseColor);
-    float  wSpec = Luminance(F0);
-    float  NoV   = max(dot(s.ns, V), 1.0e-4);
-    float  wCoat = s.clearcoat * (0.04 + 0.96 * pow(1.0 - NoV, 5.0));
-    float  sheenW = max(surf.sheenColor.r, max(surf.sheenColor.g, surf.sheenColor.b));
-    float  wSheen = (sheenW > 0.0) ? Luminance(surf.sheenColor * E_Sheen(NoV, surf.sheenRoughness)) : 0.0;
-    lp.sssActive = max(surf.subsurfaceColor.r, max(surf.subsurfaceColor.g, surf.subsurfaceColor.b)) > 0.0;
-    lp.pCoat = (s.clearcoat > 0.0) ? clamp(wCoat / max(wDiff + wSheen + wSpec + wCoat, 1.0e-4), 0.0, 0.5) : 0.0;
-    float  pSpecCond = clamp(wSpec / max(wDiff + wSheen + wSpec, 1.0e-4), 0.1, 0.9);
+    lp.sssActive   = max(surf.subsurfaceColor.r, max(surf.subsurfaceColor.g, surf.subsurfaceColor.b)) > 0.0;
+    float NoV    = max(dot(s.ns, V), 1.0e-4);
+    float sheenW = max(surf.sheenColor.r, max(surf.sheenColor.g, surf.sheenColor.b));
+    float tw     = surf.transmission * (1.0 - s.metalness);
+    float wSpec  = Luminance(surf.specAlbedo) * surf.baseScale;
+    // Glass: the transmitted share rides the diffuse-side probability (diffuseW already excludes it).
+    float wDiffT = (Luminance(s.baseColor) * surf.diffuseW + tw) * surf.baseScale;
+    float wSheen = (sheenW > 0.0) ? Luminance(surf.sheenColor * E_Sheen(NoV, surf.sheenRoughness)) * surf.coatScale : 0.0;
+    float wCoat  = 1.0 - surf.coatScale;
+    float total  = max(wSpec + wDiffT + wSheen + wCoat, 1.0e-4);
+    lp.pCoat  = (surf.clearcoat > 0.0) ? clamp(wCoat / total, 0.0, 0.9) : 0.0;
+    float pSpecCond = clamp(wSpec / max(wSpec + wDiffT + wSheen, 1.0e-4), 0.05, 0.95);
     lp.pSpec  = (1.0 - lp.pCoat) * pSpecCond;
-    float  pDiffT = (1.0 - lp.pCoat) * (1.0 - pSpecCond);
-    float  tw     = surf.transmission * (1.0 - s.metalness);
-    lp.pTrans = pDiffT * tw;
-    lp.pDiff  = pDiffT * (1.0 - tw);
-    lp.ccR    = clamp(s.clearcoatRoughness, 0.04, 1.0);
+    float pDiffT = (1.0 - lp.pCoat) * (1.0 - pSpecCond);
+    float tShare = (tw > 0.0) ? saturate(tw / max(Luminance(s.baseColor) * surf.diffuseW + tw, 1.0e-4)) : 0.0;
+    lp.pTrans = pDiffT * tShare;
+    lp.pDiff  = pDiffT * (1.0 - tShare);
+    lp.ccR    = surf.clearcoatRoughness;
     return lp;
 }
 
@@ -213,40 +211,21 @@ float MisPowerWeight(float pdfThis, float pdfOther)
     return (a + b > 0.0) ? (a / (a + b)) : 1.0;
 }
 
-bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, inout uint seed, out float3 newDir, inout float3 tp, out bool transmitted, out float outPdf)
+// BSDF importance sampling: pick clear-coat / (anisotropic) base-specular / dielectric-glass / diffuse lobe by the
+// LobeProbs split, sample it, weight by one-sample mixture MIS. Returns the next direction + whether it transmitted;
+// multiplies `tp` by f*cos/pdf. The glass lobe does its Fresnel reflect/refract split by renormalizing the
+// lobe-select draw, so every material consumes exactly 3 RandFromSeed draws.
+bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, inout uint seed, out float3 newDir, inout float3 tp, out bool transmitted, out float outPdf)
 {
     transmitted = false;
     outPdf = 0.0;
-    bool   anisoActive = abs(surf.anisotropy) > 1.0e-3;
-    float3 F0    = lerp(float3(surf.dielectricF0), s.baseColor, s.metalness);
-    float  wDiff = Luminance((1.0 - s.metalness) * s.baseColor);
-    float  wSpec = Luminance(F0);
-    float  NoV   = max(dot(s.ns, V), 1.0e-4);
-    float  wCoat = s.clearcoat * (0.04 + 0.96 * pow(1.0 - NoV, 5.0));
-    // Sheen rides the cosine lobe (hemisphere support, f/pdf bounded by the V_Charlie clamp): no lobe of
-    // its own, no RNG draw; it only biases SELECTION toward the diffuse side where sheen is bright.
-    // invariant: at sheenColor == 0, wSheen == +0.0 keeps every probability below bit-identical to the
-    // legacy stream (x + (+0.0) == x for x >= +0.0; no draw added or moved).
-    float  sheenW = max(surf.sheenColor.r, max(surf.sheenColor.g, surf.sheenColor.b));
-    float  wSheen = (sheenW > 0.0) ? Luminance(surf.sheenColor * E_Sheen(NoV, surf.sheenRoughness)) : 0.0;
-    // Subsurface re-routes the diffuse lobe into an interior random walk; it adds no lobe and no selection
-    // bias, so at subsurfaceColor == 0 the whole block below is bit-identical (sssActive false).
-    bool   sssActive = max(surf.subsurfaceColor.r, max(surf.subsurfaceColor.g, surf.subsurfaceColor.b)) > 0.0;
-    float  pCoat = (s.clearcoat > 0.0) ? clamp(wCoat / max(wDiff + wSheen + wSpec + wCoat, 1.0e-4), 0.0, 0.5) : 0.0;
-    // One-sample MIS is unbiased for any p in (0,1); the [0.1,0.9] clamp trades variance to never starve
-    // the rare-but-bright specular highlight (or a metal's diffuse 10%). Base split is scaled by (1-pCoat).
-    float  pSpecCond = clamp(wSpec / max(wDiff + wSheen + wSpec, 1.0e-4), 0.1, 0.9);
-    float  pSpec  = (1.0 - pCoat) * pSpecCond;
-    float  pDiffT = (1.0 - pCoat) * (1.0 - pSpecCond);   // legacy diffuse-side total; the glass lobe carves from it
-    // Transmission carves the diffuse-side probability. invariant: at tw==0, pTrans = pDiffT*0.0 = +0.0 (the glass
-    // branch is unreachable) and pDiff = pDiffT*1.0 = pDiffT bit-for-bit, so the legacy stream stays unchanged.
-    float  tw     = surf.transmission * (1.0 - s.metalness);
-    float  pTrans = pDiffT * tw;
-    float  pDiff  = pDiffT * (1.0 - tw);
-    float  ccR   = clamp(s.clearcoatRoughness, 0.04, 1.0);
-    float  ccA   = ccR * ccR;
+    bool  anisoActive = lp.anisoActive;
+    bool  sssActive   = lp.sssActive;
+    float pCoat = lp.pCoat, pSpec = lp.pSpec, pTrans = lp.pTrans, pDiff = lp.pDiff;
+    float ccR   = lp.ccR;
+    float ccA   = ccR * ccR;
 
-    // Isotropic frame for the coat + isotropic base (keeps the aniso==0 && coat==0 stream bit-identical);
+    // Isotropic frame for the coat + isotropic base;
     // the anisotropic base samples in the rotated hit tangent frame instead.
     float3 t, bt; BranchlessONB(s.ns, t, bt);
     float  u  = RandFromSeed(seed);
@@ -333,7 +312,7 @@ bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, inout uint seed, out f
             + pSpec * pdfSpec
             + pDiff * PdfDiffuse(s.ns, newDir);
         // The glass lobe also generates reflections; fold its reflection density into the MIS sum so mixed
-        // glass reflection is unbiased. At pTrans==0 this adds +0.0 (legacy value + stream untouched).
+        // glass reflection is unbiased.
         if (pTrans > 0.0)
         {
             float3 Hh = normalize(V + newDir);
@@ -427,7 +406,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
 
         float3 V = -rd;
         // Shared BRDF surface (base + clear-coat + anisotropy) from the hit; bitangent from tangent x tSign.
-        SurfaceBRDF surf = MakeSurfaceBRDF(s.ns, s.T, cross(s.ns, s.T) * s.tSign, s.hasTangent,
+        SurfaceBRDF surf = MakeSurfaceBRDF(s.ns, s.T, cross(s.ns, s.T) * s.tSign, s.hasTangent, V,
                                            s.baseColor, s.metalness, s.roughness, s.specular,
                                            s.clearcoat, s.clearcoatRoughness, s.anisotropy, s.anisotropyRotation,
                                            s.transmission, s.ior, s.frontFace, s.sheenColor, s.sheenRoughness,
@@ -455,7 +434,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         float3 newDir;
         bool   transmitted;
         float  pdfThis;
-        if (!SampleBSDF(V, s, surf, seed, newDir, throughput, transmitted, pdfThis)) break;
+        if (!SampleBSDF(V, s, surf, lp, seed, newDir, throughput, transmitted, pdfThis)) break;
         // A transmitted/SSS direction leaves the reflection hemisphere BsdfPdfReflect prices, so it
         // cannot be MIS-paired with a light sample; fall back to full weight on the next hit.
         pdfBsdfPrev = transmitted ? -1.0 : pdfThis;

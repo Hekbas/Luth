@@ -7,7 +7,7 @@ import material;
 import material_bindings_raster;  // GetMaterial + RasterFetch + RtConfirmAlphaCandidates (Set 1/2)
 import mat_graph_registry;        // EvalGraphVariant: stock decode (variant 0) or the project's graph override
 import pbr_lighting;              // ComputeShadowCSM / EvalClusteredLights / EvalIblAmbient / LoadDirLight + GI_PI
-import brdf;                      // EvalBRDFTimesNdotL
+import brdf;                      // SurfaceBRDF + EvalSurfBRDFTimesNdotL
 import restir_common;            // DirectionalLightData
 import froxel;
 
@@ -89,7 +89,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     float3 Lo = float3(0.0);
 
     // Shared BRDF surface (base + clear-coat + anisotropy); transparent skips the opaque spec-AA pass.
-    SurfaceBRDF surf = MakeSurfaceBRDF(nrm, T, B, true, mi.baseColor.rgb, mi.metallic, mi.roughness, mi.specular,
+    SurfaceBRDF surf = MakeSurfaceBRDF(nrm, T, B, true, V, mi.baseColor.rgb, mi.metallic, mi.roughness, mi.specular,
                                        mi.clearcoat, mi.clearcoatRoughness, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
