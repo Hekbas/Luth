@@ -180,7 +180,8 @@ namespace Luth
         RG::ResourceHandle normal;     // RG16F: octahedral world-space normal
         RG::ResourceHandle roughness;  // R8:    perceptual roughness
         RG::ResourceHandle motion;     // RG16F: NDC delta (currNDC - prevNDC)
-        RG::ResourceHandle materialID; // R16U:  bindless material slot
+        RG::ResourceHandle materialID;
+        RG::ResourceHandle specularF0;   // RGBA8 sRGB: SurfaceF0, the DI resolve's Fresnel reflectance // R16U:  bindless material slot
     };
 
     struct SelectionMaskOutput {

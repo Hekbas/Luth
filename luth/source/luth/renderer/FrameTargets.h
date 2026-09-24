@@ -30,6 +30,7 @@ namespace Luth
         const std::shared_ptr<Texture>& GetSlimRoughness()    const { return m_SlimRoughness; }
         const std::shared_ptr<Texture>& GetSlimMotion()       const { return m_SlimMotion; }
         const std::shared_ptr<Texture>& GetSlimMaterialID()   const { return m_SlimMaterialID; }
+        const std::shared_ptr<Texture>& GetSlimSpecularF0()   const { return m_SlimSpecularF0; }
 
         bool IsAllocated() const { return m_SceneColor != nullptr; }
 
@@ -45,5 +46,6 @@ namespace Luth
         std::shared_ptr<Texture> m_SlimRoughness;  // R8: perceptual roughness
         std::shared_ptr<Texture> m_SlimMotion;     // RG16F: NDC motion delta (currNDC - prevNDC)
         std::shared_ptr<Texture> m_SlimMaterialID; // R16U: bindless material slot
+        std::shared_ptr<Texture> m_SlimSpecularF0; // RGBA8 sRGB: specular F0 (rgb) for the DI resolve
     };
 }

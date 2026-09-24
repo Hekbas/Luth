@@ -78,13 +78,8 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     // Cutout discard (Cutout: alphaCutoff > 0; Opaque: 0).
     if (mi.baseColor.a < m.alphaCutoff) discard;
 
-    // World shading normal: normal-mapped (two-sided flipped) or the interpolated vertex normal.
-    float3 N = ((m.flags & FLAG_HAS_NORMAL) != 0u)
-             ? ApplyNormalMap<RasterFetch>(m, i.uv0, i.uv1, i.T, i.B, i.N, rf)
-             : normalize(i.normal);
-    // A graph driving Output.normal overrides the map/vertex normal (tangent space; identity (0,0,1) = no-op).
-    if (any(mi.normal != float3(0.0, 0.0, 1.0)))
-        N = ApplyTangentNormal(mi.normal, i.T, i.B, i.N);
+    // The finished shading normal, the same function the slim G-buffer and the RT hit run (two-sided flipped).
+    float3 N = FinishShadingNormal<RasterFetch>(mi, m, i.uv0, i.uv1, i.T, i.B, i.N, true, rf);
     if (!frontFacing) N = -N;
 
     float4 albedo    = mi.baseColor;
@@ -92,16 +87,9 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     float  metallic  = mi.metallic;
     float  roughness = mi.roughness;
 
-    // Tokuyoshi 2019 geometric specular AA: screen-space normal curvature lifted into roughness (base + coat).
-    float ccRough = mi.clearcoatRoughness;
-    if (ubo.specAaParams.x != 0.0)
-    {
-        float3 dNdu = ddx(N); float3 dNdv = ddy(N);
-        float  sigma2   = ubo.specAaParams.y * ubo.specAaParams.y;
-        float  variance = sigma2 * (dot(dNdu, dNdu) + dot(dNdv, dNdv));
-        roughness = clamp(sqrt(roughness * roughness + variance), 0.04, 1.0);
-        if (mi.clearcoat > 0.0) ccRough = clamp(sqrt(ccRough * ccRough + variance), 0.04, 1.0);
-    }
+    // Geometric specular AA at the authority's roughness (the slim G-buffer runs the same function).
+    roughness = SpecularAA(roughness, N, ubo.specAaParams.xy);
+    float ccRough = (mi.clearcoat > 0.0) ? SpecularAA(mi.clearcoatRoughness, N, ubo.specAaParams.xy) : mi.clearcoatRoughness;
 
     // Shade-mode overrides.
     if (i.shadeMode == 1u)  { o.color = float4(albedo.rgb, 1.0);      return o; }   // Unlit

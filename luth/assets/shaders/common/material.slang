@@ -228,6 +228,31 @@ public float3 ApplyNormalMap<F : ITexFetch>(GPUMaterialData m, float2 uv0, float
     return ApplyTangentNormal(tn, T, B, N);
 }
 
+// The finished shading normal, identical in every consumer after the (stock or graph) decode: the normal map, then a
+// graph-driven tangent normal overriding it, both through the interpolated or gathered frame. Without a usable
+// tangent neither applies (the RT tier reconstructs one per hit; raster meshes always carry one). The caller faces
+// the result (raster: SV_IsFrontFace; RT: the geometric side).
+public float3 FinishShadingNormal<F : ITexFetch>(MaterialInputs mi, GPUMaterialData m, float2 uv0, float2 uv1,
+                                                 float3 T, float3 B, float3 N, bool hasTangent, F fetch)
+{
+    float3 n = normalize(N);
+    if (!hasTangent) return n;
+    if ((m.flags & FLAG_HAS_NORMAL) != 0u)
+        n = ApplyNormalMap<F>(m, uv0, uv1, T, B, N, fetch);
+    if (any(mi.normal != float3(0.0, 0.0, 1.0)))
+        n = ApplyTangentNormal(mi.normal, T, B, N);
+    return n;
+}
+
+// Base reflectance the specular lobe starts from (brdf.slang SurfaceBRDF.F0): IOR-derived dielectric F0 x specular
+// weight, lerped to the base colour by metallic. The slim G-buffer stores it so the stochastic DI resolve weights
+// Fresnel with exactly the reflectance the forward pass shades with.
+public float3 SurfaceF0(MaterialInputs mi)
+{
+    float dm = mi.ior - 1.0, dp = mi.ior + 1.0;
+    return lerp(float3(mi.specular * (dm * dm) / (dp * dp)), mi.baseColor.rgb, mi.metallic);
+}
+
 // Affine remap with (inMin, inMax, outMin, outMax) packed in p: a Remap graph node lowers to this over a
 // per-material param, so editing its range is data, not a recompile. Degenerate range collapses to 0 scale.
 public float4 RemapApply(float4 v, float4 p)

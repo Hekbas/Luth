@@ -61,12 +61,10 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     mi.baseColor *= vertexColor;   // per-vertex color modulates albedo (matches the opaque path); white = no-op
     if (mi.baseColor.a < m.alphaCutoff) discard;
 
-    float3 nrm = ((m.flags & FLAG_HAS_NORMAL) != 0u)
-               ? ApplyNormalMap<RasterFetch>(m, uv0, uv1, T, B, N, rf)
-               : normalize(N);
-    if (any(mi.normal != float3(0.0, 0.0, 1.0)))
-        nrm = ApplyTangentNormal(mi.normal, T, B, N);
+    float3 nrm = FinishShadingNormal<RasterFetch>(mi, m, uv0, uv1, T, B, N, true, rf);
     if (!frontFacing) nrm = -nrm;
+    mi.roughness = SpecularAA(mi.roughness, nrm, ubo.specAaParams.xy);
+    if (mi.clearcoat > 0.0) mi.clearcoatRoughness = SpecularAA(mi.clearcoatRoughness, nrm, ubo.specAaParams.xy);
 
     // ShadeMode debug overrides for the material-channel modes (alpha 1.0). Screen-space / opaque-coupled
     // modes (AO, cascades, raw GI/DI/reflection, entityID) do not apply to transparent fragments: the
@@ -82,7 +80,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     float3 V  = normalize(ubo.cameraPos - worldPos);
     float3 Lo = float3(0.0);
 
-    // Shared BRDF surface (base + clear-coat + anisotropy); transparent skips the opaque spec-AA pass.
+    // Shared BRDF surface (base + clear-coat + anisotropy).
     SurfaceBRDF surf = MakeSurfaceBRDF(nrm, T, B, true, V, mi.baseColor.rgb, mi.metallic, mi.roughness, mi.specular,
                                        mi.clearcoat, mi.clearcoatRoughness, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,

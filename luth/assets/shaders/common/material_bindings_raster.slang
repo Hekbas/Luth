@@ -65,3 +65,17 @@ public struct RasterAlphaConfirm : IAlphaConfirm
     public GtGeomEntry* geomTable;
     public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
 }
+
+// Geometric specular anti-aliasing (Tokuyoshi and Kaplanyan 2019): the screen-space variance of the shading normal
+// widens the GGX lobe in alpha^2 space, with the paper's 2x kernel and its 0.18 cap. Every raster consumer of a
+// surface (slim G-buffer, forward, transparent) applies it to the same roughness, so the traced lobe, the DI
+// target and the shaded lobe agree. sigma = ubo.specAaParams.y; enabled = specAaParams.x.
+public float SpecularAA(float roughness, float3 N, float2 params)
+{
+    if (params.x == 0.0) return roughness;
+    float3 dndu = ddx(N), dndv = ddy(N);
+    float  variance = params.y * params.y * (dot(dndu, dndu) + dot(dndv, dndv));
+    float  kernel   = min(2.0 * variance, 0.18);
+    float  a2       = saturate(roughness * roughness * roughness * roughness + kernel);
+    return clamp(sqrt(sqrt(a2)), 0.04, 1.0);
+}

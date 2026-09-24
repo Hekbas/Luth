@@ -565,7 +565,7 @@ namespace Luth
                 const char* kGraphConsumers[] = {
                     "restir_gi_initial.slang", "restir_initial.slang", "rt_reflections.slang",
                     "rt_sun_shadows.slang", "path_trace.slang", "volumetric_inject_scatter.slang",
-                    "pbr_transparent.slang", "pbr_oit_store.slang"
+                    "pbr_transparent.slang", "pbr_oit_store.slang", "slim_gbuffer.slang"
                 };
                 for (const char* n : kGraphConsumers) ShaderLibrary::Reload(n);
             });
