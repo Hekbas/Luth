@@ -9,13 +9,13 @@
 
 namespace Luth::UI
 {
-    bool BeginProperties(const char* id)
+    bool BeginProperties(const char* id, float labelWeight)
     {
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4, 4));
         bool open = ImGui::BeginTable(id ? id : "Properties", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable);
         if (open)
         {
-            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_None, 1.0f);
+            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_None, labelWeight);
             ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_None, 2.0f);
         }
         else

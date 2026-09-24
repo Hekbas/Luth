@@ -370,13 +370,23 @@ namespace Luth::Control
             // During Play the edit is a live tweak of the simulated scene: no undo step, and the authored scene's
             // dirty flag is left alone (Stop restores the snapshot anyway).
             const bool editing = PlayModeController::GetState() == PlayState::Editing && !CommandHistory::IsBlocked();
-            const json old = ref.comp && ref.object ? ref.comp->SaveEditState(ref.object) : json{};
+            auto editState = [&]() { return ref.object ? ref.type->Save(ref.object, Reflect::ComponentInfo::k_EditState) : json{}; };
+            const json old = editState();
             if (!Reflect::SetProperty(ref, r.params["value"], err)) Fail(err);
-            if (editing && ref.comp && ref.object)
+            if (editing && ref.object)
             {
-                auto cmd = std::make_unique<ComponentEditCommand>("Set " + address, &scene, ref.entity, *ref.comp,
-                                                                  old, ref.comp->SaveEditState(ref.object));
-                if (!cmd->IsNoOp()) CommandHistory::Execute(std::move(cmd));
+                std::unique_ptr<ICommand> cmd;
+                if (ref.comp)
+                {
+                    auto c = std::make_unique<ComponentEditCommand>("Set " + address, &scene, ref.entity, *ref.comp, old, editState());
+                    if (!c->IsNoOp()) cmd = std::move(c);
+                }
+                else
+                {
+                    auto c = std::make_unique<EnvironmentEditCommand>("Set " + address, &scene, old, editState());
+                    if (!c->IsNoOp()) cmd = std::move(c);
+                }
+                if (cmd) CommandHistory::Execute(std::move(cmd));
             }
             if (editing) Editor::MarkDirty();
             Reply(r, { { "value", Reflect::GetProperty(ref) }, { "undoable", editing } });

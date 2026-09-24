@@ -15,6 +15,8 @@
 #include "luth/renderer/settings/SvgfSettings.h"
 #include "luthien/widgets/Icons.h"
 #include "luthien/widgets/Widgets.h"
+#include "luthien/CommandHistory.h"
+#include "luthien/commands/ComponentEditCommand.h"
 
 namespace Luth
 {
@@ -24,6 +26,10 @@ namespace Luth
         // Section bodies gate on the active tab; search mode renders every title-matching section flat.
         enum RenderTab { Tab_Lighting, Tab_Denoise, Tab_Environment, Tab_Post, Tab_PathTrace, Tab_Count };
         const char* const kTabLabels[Tab_Count] = { "Lighting", "Denoise", "Environment", "Post FX", "Path Tracing" };
+
+        // Label column weight against the value column's 2: settings labels run longer than inspector fields
+        // ("Sky Intensity (nits)", "Scattering Intensity") and were clipped at the default dock width.
+        constexpr float k_LabelWeight = 3.0f;
 
         // Warning glyph flagging a control that reallocates GPU resources (not just a live-mutated value) on change.
         void ReallocHint(const char* tip)
@@ -55,7 +61,7 @@ namespace Luth
         // hit-distance reproject carries hitDist in the alpha and never reads confidence).
         void DrawSvgfControls(SvgfSettings& sv, const char* id, bool specRough, bool confidence)
         {
-            if (UI::BeginProperties(id)) {
+            if (UI::BeginProperties(id, k_LabelWeight)) {
                 UI::Property("Enabled", sv.enabled);
                 Tip("Denoise this signal (Schied 2017 SVGF). Off passes the raw input through (the A/B compare).");
                 UI::Property("Color Alpha", sv.alphaColor, 0.01f, 0.0f, 1.0f);
@@ -161,7 +167,7 @@ namespace Luth
             // ---- Lighting (AO + direct/indirect RT) ----
             if (beginSection(Tab_Lighting, "Ambient Occlusion (GTAO)")) {
                 auto& gtao = pp.gtao;
-                if (UI::BeginProperties("GTAOProps")) {
+                if (UI::BeginProperties("GTAOProps", k_LabelWeight)) {
                     UI::Property("Enabled", gtao.enabled);
                     UI::Property("Half Resolution", gtao.halfRes);
                     ReallocHint("Trace AO at half-res (XeGTAO default), then upscale. ~4x fewer AO pixels.");
@@ -185,7 +191,7 @@ namespace Luth
 
             if (beginSection(Tab_Lighting, "ReSTIR DI")) {
                 auto& rs = m_RS->GetRestirSettings();
-                if (UI::BeginProperties("RestirProps")) {
+                if (UI::BeginProperties("RestirProps", k_LabelWeight)) {
                     UI::Property("Enabled", rs.enabled);
                     Tip("Spatiotemporal reservoir resampling for shadowed point lights.\nOff falls back to the unshadowed Forward+ cluster loop. Requires a TLAS (RT).");
                     UI::Property("Half Resolution", rs.halfResolution);
@@ -231,7 +237,7 @@ namespace Luth
 
             if (beginSection(Tab_Lighting, "ReSTIR GI")) {
                 auto& gi = m_RS->GetRestirGiSettings();
-                if (UI::BeginProperties("RestirGiProps")) {
+                if (UI::BeginProperties("RestirGiProps", k_LabelWeight)) {
                     UI::Property("Enabled", gi.enabled);
                     Tip("1-bounce indirect-diffuse GI via per-pixel path reservoirs.\nAdded on top of direct lighting. Requires a TLAS (RT).");
                     UI::Property("Half Resolution", gi.halfResolution);
@@ -260,7 +266,7 @@ namespace Luth
                     UI::Property("Denoiser Confidence Norm", gi.confidenceNorm, 0.5f, 1.0f, 256.0f);
                     Tip("Reservoir sample count (M) that maps to full denoiser confidence; the shade pass\nwrites saturate(M / norm) into the signal's alpha for SVGF history-cap control.");
 
-                    UI::Property("Secondary Albedo (scaffold)", gi.secondaryAlbedo, 0.01f, 0.0f, 1.0f);
+                    UI::Property("2nd Albedo (scaffold)", gi.secondaryAlbedo, 0.01f, 0.0f, 1.0f);
                     Tip("Constant fallback albedo for the secondary hit - only used when the\nshader's GI_USE_SCAFFOLD_LO debug path is enabled (real material otherwise).");
                     UI::EndProperties();
                 }
@@ -269,7 +275,7 @@ namespace Luth
 
             if (beginSection(Tab_Lighting, "RT Reflections")) {
                 auto& rf = m_RS->GetReflectionsSettings();
-                if (UI::BeginProperties("ReflectionsProps")) {
+                if (UI::BeginProperties("ReflectionsProps", k_LabelWeight)) {
                     UI::Property("Enabled", rf.enabled);
                     Tip("Ray-traced specular reflections (supersedes SSR).\nComposited into the specular IBL below the roughness cutoff. Requires a TLAS (RT).");
                     UI::Property("Half Resolution", rf.halfResolution);
@@ -293,7 +299,7 @@ namespace Luth
 
             if (beginSection(Tab_Lighting, "Emissive Lights")) {
                 auto& em = m_RS->GetEmissiveLightSettings();
-                if (UI::BeginProperties("EmissiveLightProps")) {
+                if (UI::BeginProperties("EmissiveLightProps", k_LabelWeight)) {
                     UI::Property("Enabled", em.enabled);
                     Tip("Emissive-material triangles as sampled area lights (ReSTIR DI/GI + reflections).\nRides with ReSTIR DI: DI off -> emitters keep self-glow only. Requires a TLAS (RT).");
                     UI::Property("Min Power", em.minPowerLum, 0.0001f, 0.0f, 1.0f);
@@ -325,15 +331,28 @@ namespace Luth
             // scene was authored for. Units per PhotometricUnits.h.
             if (beginSection(Tab_Environment, "Sky and Exposure")) {
                 auto& vrs = m_RS->GetViewRenderSettings();
-                if (UI::BeginProperties("IblProps")) {
+                if (UI::BeginProperties("IblProps", k_LabelWeight)) {
                     if (auto scene = Editor::GetActiveScene()) {
                         SceneEnvironment& env = scene->GetEnvironment();
-                        if (UI::Property("Exposure (EV100)", env.exposure.ev100, 0.05f, -6.0f, 20.0f).committed) Editor::MarkDirty();
+                        // Each committed edit is one undo step: the environment's registry JSON with the edited key
+                        // set back to its pre-edit value, against the current state.
+                        auto commitEnv = [&](const char* name, const char* key, Reflect::json oldValue) {
+                            const Reflect::json now = Reflect::EnvironmentType().Save(&env, Reflect::ComponentInfo::k_EditState);
+                            Reflect::json before = now;
+                            Reflect::SetPath(before, key, std::move(oldValue));
+                            auto cmd = std::make_unique<EnvironmentEditCommand>(name, scene.get(), std::move(before), now);
+                            if (!cmd->IsNoOp()) CommandHistory::Execute(std::move(cmd));
+                        };
+                        auto envFloat = [&](const char* label, const char* key, f32& value, f32 speed, f32 lo, f32 hi) {
+                            const UI::EditState st = UI::Property(label, value, speed, lo, hi);
+                            if (st.committed) commitEnv((std::string("Change ") + label).c_str(), key, UI::ConsumeItemPreEdit<float>(st.itemId));
+                        };
+                        envFloat("Exposure (EV100)", "exposure.ev100", env.exposure.ev100, 0.05f, -6.0f, 20.0f);
                         Tip("Manual camera exposure. EV 14-15 daylight, 8-10 bright interior, 3-6 dim interior.");
-                        if (UI::Property("Sky Intensity (nits)", env.sky.intensity, 50.0f, 0.0f, 1.0e6f).committed) Editor::MarkDirty();
+                        envFloat("Sky Intensity (nits)", "sky.intensity", env.sky.intensity, 50.0f, 0.0f, 1.0e6f);
                         Tip("Luminance of an HDRI texel of value 1. Lights and shows the sky.");
-                        if (UI::Property("Sky Rotation (deg)", env.sky.rotationDeg, 0.5f, -180.0f, 180.0f).committed) Editor::MarkDirty();
-                        if (UI::Property("Sun Threshold", env.sky.sunThreshold, 1.0f, 0.0f, 10000.0f).committed) Editor::MarkDirty();
+                        envFloat("Sky Rotation (deg)", "sky.rotation", env.sky.rotationDeg, 0.5f, -180.0f, 180.0f);
+                        envFloat("Sun Threshold", "sky.sunThreshold", env.sky.sunThreshold, 1.0f, 0.0f, 10000.0f);
                         Tip("Texels near the HDRI's brightest spot and above this multiple of its median luminance\nbecome the analytic sun (unless a Directional Light is authored). 0 keeps the HDRI as is.");
 
                         // HDRI: drop a .hdr from the Project panel; empty = the default sky.
@@ -345,13 +364,18 @@ namespace Luth
                             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_UUID")) {
                                 const UUID dropped = *static_cast<const UUID*>(payload->Data);
                                 if (AssetDatabase::Exists(dropped) && AssetDatabase::GetMetadata(dropped).Type == AssetType::Environment) {
+                                    const UUID old = env.sky.hdri;
                                     env.sky.hdri = dropped;
-                                    Editor::MarkDirty();
+                                    commitEnv("Change Sky HDRI", "sky.hdri", old.ToString());
                                 }
                             }
                             ImGui::EndDragDropTarget();
                         }
-                        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { env.sky.hdri = UUID::Invalid(); Editor::MarkDirty(); }
+                        if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && env.sky.hdri.IsValid()) {
+                            const UUID old = env.sky.hdri;
+                            env.sky.hdri = UUID::Invalid();
+                            commitEnv("Reset Sky HDRI", "sky.hdri", old.ToString());
+                        }
                         Tip("Drop an .hdr here. Right-click to return to the default sky.");
                         ImGui::PopItemWidth();
 
@@ -375,12 +399,12 @@ namespace Luth
 
             if (beginSection(Tab_Environment, "Volumetric Fog")) {
                 auto& vs = m_RS->GetVolumetricSettings();
-                if (UI::BeginProperties("VolMaster")) {
+                if (UI::BeginProperties("VolMaster", k_LabelWeight)) {
                     UI::Property("Enabled", settings.enableVolumetricFog);
                     Tip("Master toggle (editor preference). Off skips inject + integrate + composite passes.");
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricQuality")) {
+                if (UI::BeginProperties("VolumetricQuality", k_LabelWeight)) {
                     const char* kQualities[] = { "Low (80x45x64)", "Medium (160x90x128)", "High (240x135x192)" };
                     int qIdx = static_cast<int>(vs.quality);
                     if (UI::PropertyCombo("Quality", qIdx, kQualities, IM_ARRAYSIZE(kQualities)))
@@ -388,7 +412,7 @@ namespace Luth
                     ReallocHint("Atlas resolution preset. High uses ~50 MB GPU per view.");
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricInScatter")) {
+                if (UI::BeginProperties("VolumetricInScatter", k_LabelWeight)) {
                     UI::Property("Anisotropy (g)", vs.anisotropy, 0.01f, -0.99f, 0.99f);
                     Tip("Henyey-Greenstein phase parameter. 0 = isotropic; positive = forward scatter (god rays).");
                     UI::Property("Scattering Intensity", vs.scatteringIntensity, 0.5f, 0.0f, 100.0f);
@@ -402,21 +426,21 @@ namespace Luth
                     Tip("Ray-traced fog shadows (one ray per froxel per cluster light + sun). Costly - showcase only.");
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricTemporal")) {
+                if (UI::BeginProperties("VolumetricTemporal", k_LabelWeight)) {
                     UI::Property("Temporal Blend (alpha)", vs.temporalAlpha, 0.005f, 0.0f, 1.0f);
                     Tip("Fresh-sample weight in the resolve blend. Wronski recommends 0.05 (95% history).");
                     UI::Property("Blue-Noise Dither", vs.blueNoiseDither);
                     Tip("Jitters atlas slice with Roberts R2 noise to break Z-banding. Needs TAA on to integrate cleanly.");
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricNoise")) {
+                if (UI::BeginProperties("VolumetricNoise", k_LabelWeight)) {
                     UI::Property("Noise Scale",    vs.noiseScale,    0.005f, 0.001f, 1.0f);
                     Tip("World-space frequency (1/m). Larger = smaller clumps.");
                     UI::Property("Noise Strength", vs.noiseStrength, 0.01f,  0.0f,   1.0f);
                     UI::Property("Wind (m/s)",     vs.noiseWind,     0.05f);
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricDistanceFog")) {
+                if (UI::BeginProperties("VolumetricDistanceFog", k_LabelWeight)) {
                     UI::Property      ("Distance Fog",     vs.distanceFogEnabled);
                     UI::PropertyColor ("  Color",          vs.distanceFogColor);
                     UI::Property      ("  Density",        vs.distanceFogDensity,    0.001f, 0.0f,  1.0f);
@@ -425,7 +449,7 @@ namespace Luth
                     UI::Property      ("  Max Opacity",    vs.distanceFogMaxOpacity, 0.01f,  0.0f,  1.0f);
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricHeightFog")) {
+                if (UI::BeginProperties("VolumetricHeightFog", k_LabelWeight)) {
                     UI::Property      ("Height Fog",       vs.heightFogEnabled);
                     UI::PropertyColor ("  Color",          vs.heightFogColor);
                     UI::Property      ("  Density",        vs.heightFogDensity,     0.001f, 0.0f,  1.0f);
@@ -433,7 +457,7 @@ namespace Luth
                     UI::Property      ("  Falloff",        vs.heightFogFalloff,     0.01f,  0.001f, 5.0f);
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("VolumetricViz")) {
+                if (UI::BeginProperties("VolumetricViz", k_LabelWeight)) {
                     UI::Property("Viz Density Scale",    vs.vizScaleDensity,   0.1f, 0.0f, 50.0f);
                     UI::Property("Viz In-Scatter Scale", vs.vizScaleInScatter, 0.01f, 0.0f, 10.0f);
                     UI::Property("Viz Overlay Opacity",  vs.vizOpacity,        0.01f, 0.0f, 1.0f);
@@ -444,7 +468,7 @@ namespace Luth
 
             if (beginSection(Tab_Environment, "Wind")) {
                 auto& w = m_RS->GetWindSettings();
-                if (UI::BeginProperties("WindProps")) {
+                if (UI::BeginProperties("WindProps", k_LabelWeight)) {
                     UI::Property("Enabled", w.enabled);
                     Tip("Global wind on static wind-deformable meshes.\nOff = bind pose (the deform compute writes the un-bent vertex).");
                     UI::Property("Direction", w.direction, 0.05f);
@@ -467,7 +491,7 @@ namespace Luth
             // ---- Post FX ----
             if (beginSection(Tab_Post, "Transparency (OIT)")) {
                 auto& ts = m_RS->GetTransparencySettings();
-                if (UI::BeginProperties("TransparencyProps")) {
+                if (UI::BeginProperties("TransparencyProps", k_LabelWeight)) {
                     const char* modeItems[] = { "Sorted (back-to-front)", "OIT (per-pixel linked list)" };
                     int modeIdx = static_cast<int>(ts.mode);
                     if (UI::PropertyCombo("Mode", modeIdx, modeItems, IM_ARRAYSIZE(modeItems)))
@@ -487,14 +511,14 @@ namespace Luth
             }
 
             if (beginSection(Tab_Post, "Anti-Aliasing")) {
-                if (UI::BeginProperties("TaaProps")) {
+                if (UI::BeginProperties("TaaProps", k_LabelWeight)) {
                     UI::Property("TAA", pp.taaEnabled);
                     Tip("Karis14 temporal AA (YCoCg-clip + closest-depth velocity dilation + luma feedback).\nReads slim-G-buffer motion. Disables jitter when off.");
                     UI::Property("Temporal Blend (alpha)", pp.taaTemporalAlpha, 0.005f, 0.05f, 0.3f);
                     Tip("Current-frame feedback weight (Karis default 0.1 = 90% history).\nLower = smoother + more ghosting; higher = sharper + more flicker.");
                     UI::EndProperties();
                 }
-                if (UI::BeginProperties("SpecAaProps")) {
+                if (UI::BeginProperties("SpecAaProps", k_LabelWeight)) {
                     UI::Property("Specular AA", pp.specularAaEnabled);
                     Tip("Tokuyoshi 2019 - lifts BRDF roughness from screen-space normal curvature.\nKills specular sparkle on curved metal at glancing angles.");
                     UI::Property("Sigma", pp.specularAaSigma, 0.01f, 0.0f, 1.0f);
@@ -504,7 +528,7 @@ namespace Luth
             }
 
             if (beginSection(Tab_Post, "Bloom")) {
-                if (UI::BeginProperties("BloomProps")) {
+                if (UI::BeginProperties("BloomProps", k_LabelWeight)) {
                     UI::Property("Threshold", pp.bloomThreshold, 0.01f, 0.0f, 5.0f);
                     UI::Property("Intensity", pp.bloomIntensity, 0.005f, 0.0f, 1.0f);
                     UI::Property("Radius", pp.bloomRadius, 0.01f, 0.0f, 2.0f);
@@ -514,7 +538,7 @@ namespace Luth
             }
 
             if (beginSection(Tab_Post, "Display Transform")) {
-                if (UI::BeginProperties("ToneMapProps")) {
+                if (UI::BeginProperties("ToneMapProps", k_LabelWeight)) {
                     const char* looks[] = { "AgX", "AgX Punchy" };
                     int look = static_cast<int>(pp.look);
                     if (UI::PropertyCombo("Look", look, looks, IM_ARRAYSIZE(looks)))
@@ -537,7 +561,7 @@ namespace Luth
             }
 
             if (beginSection(Tab_Post, "Lens")) {
-                if (UI::BeginProperties("VignetteProps")) {
+                if (UI::BeginProperties("VignetteProps", k_LabelWeight)) {
                     UI::Property("Vignette Amount", pp.vignetteAmount, 0.01f, 0.0f, 1.0f);
                     UI::Property("Vignette Hardness", pp.vignetteHardness, 0.01f, 0.0f, 1.0f);
                     UI::Property("Grain", pp.grainAmount, 0.001f, 0.0f, 0.2f);
@@ -551,7 +575,7 @@ namespace Luth
             if (beginSection(Tab_PathTrace, "Path Tracer")) {
                 auto& pt = m_RS->GetPathTraceSettings();
                 ImGui::TextDisabled("Activate via the Raster/Path Trace switch at the top.");
-                if (UI::BeginProperties("PathTraceProps")) {
+                if (UI::BeginProperties("PathTraceProps", k_LabelWeight)) {
                     int spp = static_cast<int>(pt.samplesPerFrame);
                     if (UI::Property("Samples / Frame", spp, 1, 4)) pt.samplesPerFrame = static_cast<u32>(spp);
                     Tip("Paths per pixel each frame. Higher converges faster but a long megakernel risks a GPU TDR.");

@@ -5,6 +5,8 @@
         "filter_mag": 0,
         "filter_min": 0,
         "generate_mipmaps": true,
+        "role": 3,
+        "role_inferred": true,
         "srgb": true,
         "wrap_mode": 0
     },

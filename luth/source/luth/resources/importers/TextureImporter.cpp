@@ -63,7 +63,8 @@ namespace Luth
         if (endsWithAny({ "_n", "_nrm", "_norm", "_normal", "_normalgl", "_normal_gl" }))       return TextureRole::NormalGL;
         if (endsWithAny({ "_gloss", "_glossiness" }))                                           return TextureRole::GlossToRoughness;
         if (endsWithAny({ "_r", "_rough", "_roughness", "_m", "_metal", "_metallic", "_metalness", "_ao",
-                          "_occlusion", "_orm", "_arm", "_rma", "_mr", "_metalrough", "_mask", "_h", "_height",
+                          "_occlusion", "_orm", "_arm", "_rma", "_mr", "_metalrough", "_metalroughness", "_metallicroughness",
+                          "_occlusionroughnessmetallic", "_mask", "_h", "_height",
                           "_disp", "_displacement", "_bump", "_opacity", "_alpha", "_thickness", "_cavity" }))
             return TextureRole::LinearData;
         return TextureRole::Color;

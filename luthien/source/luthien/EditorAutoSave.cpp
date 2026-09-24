@@ -136,6 +136,7 @@ namespace Luth
                 const size_t toDrop = entries.size() - keepN;
                 for (size_t i = 0; i < toDrop; ++i) {
                     fs::remove(entries[i].path(), ec);
+                    fs::remove(fs::path(entries[i].path().string() + ".meta"), ec);
                 }
             });
         }
@@ -348,6 +349,7 @@ namespace Luth
         if (ImGui::Button("Discard", btn)) {
             std::error_code ec;
             fs::remove(s_RecoveryFile, ec);
+            fs::remove(fs::path(s_RecoveryFile.string() + ".meta"), ec);   // left by older builds' asset watcher
             s_RecoveryPending = false;
             ImGui::CloseCurrentPopup();
         }

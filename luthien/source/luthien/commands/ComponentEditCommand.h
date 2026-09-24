@@ -72,4 +72,31 @@ namespace Luth
         json m_Old, m_New;
         std::vector<Target> m_Targets;
     };
+
+    // Scene environment (sky, exposure) edit as its registry JSON, so Render panel and tool edits undo like
+    // component edits. The scene object outlives its history: opening another scene clears CommandHistory.
+    class EnvironmentEditCommand : public ICommand
+    {
+    public:
+        using json = Reflect::json;
+
+        EnvironmentEditCommand(std::string name, Scene* scene, json oldValue, json newValue)
+            : m_Name(std::move(name)), m_Scene(scene), m_Old(std::move(oldValue)), m_New(std::move(newValue)) {}
+
+        void Execute() override { Apply(m_New); }
+        void Undo()    override { Apply(m_Old); }
+        const char* GetName() const override { return m_Name.c_str(); }
+        bool IsNoOp() const { return m_Old == m_New; }
+
+    private:
+        void Apply(const json& v)
+        {
+            Reflect::EnvironmentType().Load(&m_Scene->GetEnvironment(), v, /*applyDefaults=*/false,
+                                            Reflect::ComponentInfo::k_EditState);
+        }
+
+        std::string m_Name;
+        Scene* m_Scene;
+        json m_Old, m_New;
+    };
 }

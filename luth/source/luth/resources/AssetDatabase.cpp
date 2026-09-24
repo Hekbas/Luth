@@ -611,6 +611,10 @@ namespace Luth
         s_FileWatcher->SetCallback([](const fs::path& path, FileWatcher::FileStatus status) {
             if (path.extension() == ".meta") return;
             if (path.string().find("Library") != std::string::npos) return;
+            // <project>/.luth holds editor state (autosaves, thumbnails, settings), not assets: ingesting an
+            // autosave minted a .meta beside it and registered it as a scene.
+            const std::string state = (s_ProjectRoot / ".luth").lexically_normal().generic_string() + "/";
+            if (path.lexically_normal().generic_string().starts_with(state)) return;
 
             std::lock_guard<std::mutex> lock(s_PendingMutex);
             s_PendingChanges.push_back({ path, status });

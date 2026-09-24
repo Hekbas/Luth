@@ -53,7 +53,8 @@ namespace Luth::UI
         return true;
     }
 
-    bool BeginProperties(const char* id = "Properties");
+    // labelWeight: label column stretch against the value column's 2.
+    bool BeginProperties(const char* id = "Properties", float labelWeight = 1.0f);
     void EndProperties();
 
     // Call between BeginProperties() and the value widget to lay out the label cell.
