@@ -19,7 +19,7 @@ namespace Luth
         return UUID::Invalid();
     }
 
-    UUID MetaFile::Create(const fs::path& path, AssetType type)
+    UUID MetaFile::Create(const fs::path& path, AssetType type, UUID minted)
     {
         const auto metaPath = path.string() + ".meta";
 
@@ -46,7 +46,7 @@ namespace Luth
             LH_LOG(Assets, error, "MetaFile: '{}' has no recoverable UUID; kept as .meta.bad, minting a new one", metaPath);
         }
 
-        UUID newUuid;
+        const UUID newUuid = minted.IsValid() ? minted : UUID();
         MetaFile meta(newUuid);
 
         SetDefaultTypeSettings(type, meta);

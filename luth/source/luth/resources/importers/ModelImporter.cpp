@@ -778,6 +778,19 @@ namespace Luth
 
     // ---- Importer Logic ----
 
+    // FNV-1a over "<model uuid>/<clip name>", two seeds for the two halves.
+    static UUID DerivedClipUUID(const fs::path& modelPath, const std::string& clipName)
+    {
+        const UUID model = AssetDatabase::GetUUID(modelPath);
+        if (!model.IsValid()) return UUID::Invalid();
+        const std::string key = model.ToString() + "/" + clipName;
+        auto fnv = [&](u64 h) {
+            for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
+            return h;
+        };
+        return UUID(fnv(14695981039346656037ull), fnv(0x9E3779B97F4A7C15ull));
+    }
+
     struct ImportContext {
         fs::path SourcePath;
         fs::path TextureDir;
@@ -1378,9 +1391,11 @@ namespace Luth
                     }
 
                     // Get-or-create UUID; keep the existing one across re-imports so scene references stay stable when only the FBX changed.
+                    // A first import derives it from the model's UUID and the clip name, so two fresh imports of
+                    // the same model (a new clone, a cleared cache) agree on every clip's identity.
                     UUID clipUUID = AssetDatabase::GetUUID(clipPath);
                     if (!clipUUID.IsValid())
-                        clipUUID = MetaFile::Create(clipPath, AssetType::Animation);
+                        clipUUID = MetaFile::Create(clipPath, AssetType::Animation, DerivedClipUUID(source, finalName));
                     AssetDatabase::RegisterAsset(clipPath, clipUUID, AssetType::Animation);
 
                     modelData.AnimationClipUUIDs.push_back(clipUUID);

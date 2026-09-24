@@ -16,7 +16,9 @@ namespace Luth
         explicit MetaFile(const UUID& uuid) : m_UUID(uuid) {}
 
         // Metadata operations
-        static UUID Create(const fs::path& path, AssetType type);
+        // `minted`: the UUID to give a new sidecar (derived ids keep generated assets stable across fresh imports);
+        // invalid = random. An existing sidecar always wins.
+        static UUID Create(const fs::path& path, AssetType type, UUID minted = UUID::Invalid());
         static void SetDefaultTypeSettings(AssetType type, MetaFile& meta);
 
         bool Load(const fs::path& metaPath);
