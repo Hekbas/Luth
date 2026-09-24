@@ -119,7 +119,7 @@ namespace Luth
         Vec4 sunToward;
         // RT geometry-table device address (lo, hi, 0, 0), so raster shadow rays alpha-test cutouts through the
         // shared visibility entry point. Captured at graph build, like every compute pass's push constant. APPENDED.
-        u32  geomTableLo = 0, geomTableHi = 0, _geomPad0 = 0, _geomPad1 = 0;
+        u32  geomTableLo = 0, geomTableHi = 0, frameIndex = 0, _geomPad1 = 0;   // frame: per-ray coverage hashes
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the

@@ -30,6 +30,8 @@ public static const uint FLAG_HAS_DIFFUSE    = (1u << 3);
 public static const uint FLAG_HAS_EMISSIVE   = (1u << 4);
 public static const uint FLAG_HAS_SUBSURFACE = (1u << 5);
 public static const uint FLAG_HAS_THICKNESS  = (1u << 7);
+// Blended (Transparent/Fade) render mode: rays see it with probability = coverage (BlendCoverage), shadows never.
+public static const uint FLAG_ALPHA_BLEND    = (1u << 24);
 public static const uint UV_SHIFT_DIFFUSE    = 16u;
 public static const uint UV_SHIFT_NORMAL     = 18u;
 public static const uint UV_SHIFT_METALROUGH = 20u;
@@ -239,7 +241,8 @@ public float4 RemapApply(float4 v, float4 p)
 // ---- RT geometry-table deref ----
 // TLAS visibility masks mirror TlasBuilder.cpp's instance masks. Shadow-class rays cull to SOLID (glass
 // never blocks light); world-class rays trace ALL and commit glass as a surface. see arch/rendering-pipeline.md
-public static const uint GT_VIS_SOLID = 0x01u;
+public static const uint GT_VIS_SOLID = 0x01u;          // blocks light: shadow rays trace only this
+public static const uint GT_VIS_NONSHADOWING = 0x02u;   // transmissive or blended: seen by world rays only
 public static const uint GT_VIS_ALL   = 0x03u;
 
 // Raw BDA pointers (buffer_reference2 equiv). Mirrors TlasBuilder's GPUGeometryEntry: 24 B, static_assert'd C++-side.
@@ -267,6 +270,7 @@ public struct HitGeometry
     public float  tSign;       // bitangent handedness sign (Vertex tangent.w); constant per triangle
     public float2 uv0, uv1;
     public float3 color;       // per-vertex color (linear RGB), barycentric; multiplied into baseColor
+    public float  colorAlpha;  // per-vertex alpha, barycentric; multiplies blended coverage like the raster fragment
     public uint   materialSlot;
     public bool   hasTangent;
 }
@@ -361,12 +365,13 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
           + wgt.y * float2(ge.vbuf[i1*sF + 8u], ge.vbuf[i1*sF + 9u])
           + wgt.z * float2(ge.vbuf[i2*sF + 8u], ge.vbuf[i2*sF + 9u]);
 
-    // Per-vertex color (floats 14-16), barycentric; alpha (float 17) unused since RT baseColor is RGB.
+    // Per-vertex color (floats 14-16) + alpha (float 17), barycentric.
     // Color sits at float 14 in both the 18-float Vertex and 26-float SkinnedVertex layouts (shared prefix).
     float3 vc0 = float3(ge.vbuf[i0*sF + 14u], ge.vbuf[i0*sF + 15u], ge.vbuf[i0*sF + 16u]);
     float3 vc1 = float3(ge.vbuf[i1*sF + 14u], ge.vbuf[i1*sF + 15u], ge.vbuf[i1*sF + 16u]);
     float3 vc2 = float3(ge.vbuf[i2*sF + 14u], ge.vbuf[i2*sF + 15u], ge.vbuf[i2*sF + 16u]);
     g.color = wgt.x * vc0 + wgt.y * vc1 + wgt.z * vc2;
+    g.colorAlpha = wgt.x * ge.vbuf[i0*sF + 17u] + wgt.y * ge.vbuf[i1*sF + 17u] + wgt.z * ge.vbuf[i2*sF + 17u];
     return g;
 }
 

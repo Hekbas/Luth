@@ -54,6 +54,19 @@ float EmitterNeePdfSolid(float3 Le, float dist, float cosLight)
     return pdfArea * (dist * dist) / cosLight;
 }
 
+// Whether a transmissive or blended surface lies between x and a light sample. Shadow rays ignore such surfaces
+// (they never block light, the realtime contract), so NEE sees an emitter behind one while a BSDF ray cannot reach
+// it directly; NEE then owns that emitter outright (weight 1) and the BSDF side gives it weight 0 (SamplePath).
+bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
+{
+    RayDesc ray; ray.Origin = HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng); ray.TMin = 0.0; ray.Direction = dir;
+    ray.TMax = tMax;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_NONSHADOWING, ray);
+    while (q.Proceed()) q.CommitNonOpaqueTriangleHit();
+    return q.CommittedStatus() != COMMITTED_NOTHING;
+}
+
 // NEE over the one light distribution every realtime consumer draws from (lights.slang), plus the deterministic sun,
 // through the shared visibility entry from the exact hit. Triangle emitters are reachable by BOTH strategies
 // (SamplePath adds s.emission on any hit), so their NEE term carries a power-heuristic weight and the hit side the
@@ -80,7 +93,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
                 TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
                 float3       nL = normalize(cross(t.e1, t.e2));
                 float      cosL = abs(dot(nL, ls.L));
-                if (cosL > 1.0e-6)
+                if (cosL > 1.0e-6 && !CrossesNonShadowing(x, s.ng, ls.L, ShadowTMaxFromHit(true, ls.dist)))
                 {
                     float pdfLight = (ls.dist * ls.dist) / (invSourcePdf * cosL);
                     float pdfBsdf  = BsdfPdfReflect(V, ls.L, s, surf, lp);
@@ -123,13 +136,29 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
     // sampling at the emitter this ray may hit. The camera ray is not a BSDF sample and no light
     // strategy competes for it, so bounce 0 keeps full weight (flagged by the < 0 sentinel).
     float  pdfBsdfPrev = -1.0;
+    // The current ray left the previous vertex through a refraction, or skipped a blended surface on its way: an
+    // emitter it reaches is NEE's alone (see CrossesNonShadowing).
+    bool   crossedNonShadowing = false;
 
     for (uint bounce = 0u; bounce < pc.maxBounces; ++bounce)
     {
         RayDesc ray; ray.Origin = ro; ray.TMin = tMin; ray.Direction = rd; ray.TMax = 1.0e30;
         RayQuery<RAY_FLAG_NONE> rq;
         rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_ALL, ray);
-        RtConfirmAlphaCandidates(rq, pc.geomTable);
+        // The RtConfirmAlphaCandidates loop, also noting the nearest blended surface the ray passed through.
+        float tSkippedBlend = 1.0e30;
+        while (rq.Proceed())
+        {
+            if (rq.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+            if (CandidatePasses(pc.geomTable, rq.CandidateInstanceID(), rq.CandidatePrimitiveIndex(),
+                                rq.CandidateTriangleBarycentrics(), rq.CandidateObjectToWorld3x4(),
+                                rq.WorldRayOrigin(), rq.WorldRayDirection(), rq.CandidateTriangleRayT()))
+                rq.CommitNonOpaqueTriangleHit();
+            else if (CandidateIsBlended(pc.geomTable, rq.CandidateInstanceID()))
+                tSkippedBlend = min(tSkippedBlend, rq.CandidateTriangleRayT());
+        }
+        const float tCommitted = (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0e30 : rq.CommittedRayT();
+        crossedNonShadowing = crossedNonShadowing || tSkippedBlend < tCommitted;
 
         // Subsurface scattering medium: sample a free-flight collision before the boundary. A collision is an
         // interior scatter event (no surface interaction); reaching the boundary is an exit (the normal hit
@@ -190,12 +219,12 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         // came from a BSDF sample (bounce > 0) AND the emitter is in the alias table NEE draws from.
         // EmitterNeePdfSolid returns 0 for emitters NEE cannot reach, which collapses the weight to 1.
         float3 emitted = s.emission;
-        if (bounce > 0u && pdfBsdfPrev > 0.0 && any(s.emission > 0.0)
-            && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
+        if (bounce > 0u && any(s.emission > 0.0) && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
         {
             float cosL     = abs(dot(s.ng, -rd));
             float pdfLight = EmitterNeePdfSolid(s.emission, t, cosL);
-            emitted *= MisPowerWeight(pdfBsdfPrev, pdfLight);
+            if (crossedNonShadowing && pdfLight > 0.0) emitted = float3(0.0);
+            else if (pdfBsdfPrev > 0.0)                 emitted *= MisPowerWeight(pdfBsdfPrev, pdfLight);
         }
 
         LobeProbs lp = ComputeLobeProbs(V, s, surf);
@@ -216,6 +245,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         // A transmitted/SSS direction leaves the reflection hemisphere BsdfPdfReflect prices, so it
         // cannot be MIS-paired with a light sample; fall back to full weight on the next hit.
         pdfBsdfPrev = transmitted ? -1.0 : pdfThis;
+        crossedNonShadowing = transmitted && !lp.sssActive;   // a refraction; a subsurface walk is not a light path
 
         // Medium transition: refracting through the outward (front) side enters the medium, through the back
         // exits to air. Assignment (not toggle) self-heals open-mesh leaks; TIR keeps transmitted=false so the

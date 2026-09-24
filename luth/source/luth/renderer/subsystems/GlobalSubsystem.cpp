@@ -258,6 +258,7 @@ namespace Luth
             const u64 gt = static_cast<u64>(m_Pipeline->GetRt().GetGeometryTableBDA());
             ubo.geomTableLo = static_cast<u32>(gt);
             ubo.geomTableHi = static_cast<u32>(gt >> 32);
+            ubo.frameIndex  = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
         }
         ubo.debugVisualizeCascades = shadowParams.debugVisualizeCascades ? 1.0f : 0.0f;
         ubo.cascadeBlendWidth      = shadowParams.cascadeBlendWidth;
