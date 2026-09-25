@@ -443,14 +443,25 @@ namespace Luth
         return outputHandle;
     }
 
+    RG::BufferHandle RtSubsystem::GetTlasToken() const
+    {
+        // A handle from an earlier graph is meaningless in this one: only this frame's registration counts.
+        return (m_TlasTokenFrame == Renderer::GetFrameData()->GetRenderFrameIndex()) ? m_TlasToken : RG::BufferHandle{};
+    }
+
     void RtSubsystem::AddTlasBuildPass(RG::RenderGraph& rg)
     {
         LH_PROFILE_FUNCTION();
-        struct TlasBuildData {};
+        struct TlasBuildData { RG::BufferHandle token; };
+        RG::BufferDesc tokenDesc{ "TlasReady", 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT };
+        m_TlasToken      = rg.RegisterBuffer(tokenDesc);
+        m_TlasTokenFrame = Renderer::GetFrameData()->GetRenderFrameIndex();
         rg.AddComputePass<TlasBuildData>(
             "TlasBuild",
             RG::QueueFamily::AsyncCompute,
-            [&](TlasBuildData&, RG::RenderPassBuilder& builder) {
+            [&](TlasBuildData& data, RG::RenderPassBuilder& builder) {
+                data.token  = builder.WriteBuffer(m_TlasToken);
+                m_TlasToken = data.token;
                 // No RG-tracked resources: all per-frame allocations live outside the RG (per-frame VMA +
                 // PushDeletion / tagged-heap large-one-shot scratch). The pass's actual output
                 // (m_LastResult.tlas -> Set 0 binding 6 via UpdateUBO) is an engine-side side effect;

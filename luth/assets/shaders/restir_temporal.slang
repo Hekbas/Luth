@@ -7,6 +7,9 @@
 import globals;
 import restir_common;       // Reservoir + merge/PCG/oct + the light model
 import restir_di_target;    // RestirTargetPdf
+import material;
+import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import visibility;           // bias-correction rays
 
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_CurrDepth;
@@ -27,8 +30,18 @@ struct PC
     int      dispatchW;
     int      dispatchH;
     uint     historyValid;     // bit 0: history usable; bit 1: its triangle indices are still current
+    GtGeomEntry* geomTable;    // bias-correction visibility rays (cutout alpha test)
 };
 [[vk::push_constant]] PC pc;
+
+// Visibility of a light sample from a reuse domain's surface (RTXDI ray-traced bias correction): each domain's
+// target in the MIS normalisation includes it, so a domain that cannot see the sample stops claiming it.
+float DomainVisibility(float3 pos, float3 n, uint lightIndex, LightSample s)
+{
+    if (!LightCastsShadow(g_Lights, lightIndex)) return 1.0;
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    return Visible(alpha, pos, n, s.L, ShadowTMax(LightSampleIsArea(g_Lights, lightIndex), s.dist)) ? 1.0 : 0.0;
+}
 
 int2 GbufCoord(int2 p)
 {
@@ -131,15 +144,19 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (c.lightIndex != RESTIR_NO_LIGHT && c.M > 0u)
     {
         LightSample sc = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
-        float  psCurr  = RestirTargetPdf(N, V, sc.L, sc.Li, rough);   // selTgt (winner at canonical)
-        float  piSum  = psCurr * float(r.M);
-        float  selPi  = (selDomain == 0) ? psCurr : 0.0;
+        float  psCurr  = RestirTargetPdf(N, V, sc.L, sc.Li, rough);   // selTgt (winner at canonical, unshadowed)
+        // Generalised balance heuristic with each domain's target times its visibility of the winner (bias-free
+        // visibility reuse); the shaded estimate keeps the unshadowed selTgt and gets the final ray in spatial.
+        float  piCurr  = (psCurr > 0.0) ? psCurr * DomainVisibility(worldPos, N, c.lightIndex, sc) : 0.0;
+        float  piSum   = piCurr * float(r.M);
+        float  selPi   = (selDomain == 0) ? piCurr : 0.0;
         if (geomValid)
         {
             LightSample sp2 = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, prevPos);
             float  psPrev   = RestirTargetPdf(prevN, prevV, sp2.L, sp2.Li, rough);   // winner at prev surface
-            piSum += psPrev * float(Mprev);
-            if (selDomain == 1) selPi = psPrev;
+            float  piPrev   = (psPrev > 0.0) ? psPrev * DomainVisibility(prevPos, prevN, c.lightIndex, sp2) : 0.0;
+            piSum += piPrev * float(Mprev);
+            if (selDomain == 1) selPi = piPrev;
         }
         Wout = (psCurr > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (psCurr * piSum)) : 0.0;
     }

@@ -464,6 +464,8 @@ namespace Luth
         rg.AddPass<StoreData>("OITStore",
             [&](StoreData& data, RG::RenderPassBuilder& builder)
             {
+                if (m_Pipeline->GetRt().GetTlasToken().IsValid())   // sun + local shadow rays read the TLAS
+                    builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 data.depth    = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
                 data.heads    = builder.WriteStorageImageFragment(headsCleared);
                 data.nodes    = builder.WriteBufferFragment(nodesCleared);
@@ -688,6 +690,8 @@ namespace Luth
         rg.AddPass<TransparentPassData>("TransparentPass",
             [&](TransparentPassData& data, RG::RenderPassBuilder& builder)
             {
+                if (m_Pipeline->GetRt().GetTlasToken().IsValid())   // sun + local shadow rays read the TLAS
+                    builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 data.color = builder.Write(sceneColor, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
                 data.id    = builder.Write(entityID,   VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
                 data.depth = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});

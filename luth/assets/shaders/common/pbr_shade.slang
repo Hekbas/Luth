@@ -155,13 +155,10 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     if (ubo.restirParams.y > 0.5)
         Lo += giIrradiance.Sample(screenUv).rgb * diffRemod;
 
-    // ReSTIR-DI specular: demodulated F0-free lobe, remodulated by the lobe energy E = A + B (restir_shade divided
-    // it out so the denoiser never sees the roughness/view response), the per-pixel F0 and the ms factor.
+    // ReSTIR-DI specular: restir_shade demodulated the Fresnel-weighted lobe by F0 * A + B (slim G-buffer F0 and
+    // roughness, the values this pass shades with); the surface's specAlbedo restores it with the ms factor.
     if (ubo.restirParams.z > 0.0)
-    {
-        float2 dfg = DfgLookup(max(dot(N, V), 1.0e-4), roughness);
-        Lo += diSpecular.Sample(screenUv).rgb * ((dfg.x + dfg.y) * ubo.restirParams.z) * surf.F0 * surf.msComp * surf.baseScale;
-    }
+        Lo += diSpecular.Sample(screenUv).rgb * surf.specAlbedo * (surf.baseScale * ubo.restirParams.z);
 
     // Per-pixel sky visibility, for free, from two things already in this shader: ReSTIR GI carries the
     // OCCLUDED sky irradiance and the IBL convolution is the UNOCCLUDED value of the same integral, so

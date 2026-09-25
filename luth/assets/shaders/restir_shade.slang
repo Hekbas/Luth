@@ -3,7 +3,9 @@
 //
 // CONTRACT: this image stores DEMODULATED diffuse irradiance  E = Li * NdotL * W  (no albedo, no 1/PI).
 // pbr.slang remodulates:  Lo += E * (albedo * (1-metallic) / PI). SVGF denoises E before remodulation.
-// The spec output additionally divides out the lobe energy E = A + B (albedo table); pbr_shade multiplies it back.
+// The spec output is the Fresnel-weighted lobe (F0 from the slim G-buffer, the forward pass's own reflectance) divided
+// by the single-scatter specular albedo F0*A + B; pbr_shade multiplies back the surface's specAlbedo (which adds
+// the multiple-scattering factor), so F0 and Fresnel cancel exactly and the denoiser sees a flat signal.
 // Both outputs' ALPHA carries reservoir confidence saturate(M / confidenceNorm) for the SVGF reproject.
 // Keep this contract in lockstep with pbr_shade.slang's read. see arch/rendering-pipeline.md
 import globals;
@@ -21,6 +23,7 @@ import brdf;                 // D_GGX / V_SmithGGXCorrelated + the albedo table 
 [[vk::binding(3, 2)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outDirectLighting;
 [[vk::binding(7, 2)]] Sampler2D u_SlimRoughness;
 [[vk::binding(8, 2)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outDirectSpec;      // demodulated specular
+[[vk::binding(9, 2)]] Sampler2D u_SlimF0;   // specular F0 (rgb), RGBA8 sRGB
 
 struct PC
 {
@@ -36,14 +39,6 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
-// Lobe energy E = A + B from the albedo table: the exactly-invertible scalar the demodulated spec lobe is divided
-// by, so the denoised signal no longer bakes the roughness/view response. pbr_shade.slang remodulates with the
-// same lookup; keep the two in lockstep.
-float DiSpecRho(float NoV, float rough)
-{
-    float2 dfg = DfgLookup(NoV, rough);
-    return dfg.x + dfg.y;
-}
 
 int2 GbufCoord(int2 p)
 {
@@ -80,13 +75,15 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 Li = sl.Li;
         E = Li * max(dot(N, L), 0.0) * r.W;
 
-        // Demodulated specular: S = Li*D*Vis*NoL*W (F0-free; pbr_shade applies the per-pixel F0 and ms factor).
+        // Specular with the surface's Fresnel: S = Li*D*Vis*F(HoV)*NoL*W.
         float3 V     = normalize(ubo.cameraPos - worldPos);
         float  rough = u_SlimRoughness.Load(int3(GbufCoord(pixel), 0)).r;
         float3 H     = normalize(V + L);
         float  NoV   = max(dot(N, V), 1.0e-4);
         float  NoL   = max(dot(N, L), 0.0);
-        S = Li * (D_GGX(N, H, rough) * V_SmithGGXCorrelated(NoV, max(NoL, 1.0e-4), rough * rough) * NoL) * r.W;
+        float3 F0    = u_SlimF0.Load(int3(GbufCoord(pixel), 0)).rgb;
+        S = Li * (D_GGX(N, H, rough) * V_SmithGGXCorrelated(NoV, max(NoL, 1.0e-4), rough * rough) * NoL)
+              * F_Schlick(max(dot(H, V), 0.0), F0) * r.W;
 
         // A2: emissive triangles are geometry, so RT reflections already trace their glossy image below the
         // roughness cutoff. Route a triangle emitter's spec complementarily to the reflection composite
@@ -102,7 +99,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         // Demodulate the roughness/view response AFTER the clamp (clamp semantics unchanged); the
         // denoiser filters the flat(ter) signal, pbr_shade.slang multiplies DiSpecRho back. With the
         // DiSpecular denoiser off the pair must be an exact no-op.
-        S /= max(DiSpecRho(NoV, rough), 1.0e-2);
+        float2 dfg = DfgLookup(NoV, rough);
+        S /= max(F0 * dfg.x + dfg.y, float3(1.0e-2));
     }
 
     // Never poison SVGF / remodulation with a non-finite value (parity with the GI shade guard).

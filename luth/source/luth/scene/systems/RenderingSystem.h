@@ -389,12 +389,14 @@ namespace Luth
         RestirSettings       m_RestirSettings;
         RestirGiSettings     m_RestirGiSettings;
         SlangParitySettings   m_SlangParitySettings;
-        SvgfSettings         m_SvgfSettings;
+        // DI denoisers keep no firefly clamp of their own: a 3x3 mean + k sigma clamp on a sparse many-light
+        // signal removed ~half the direct light in an enclosed scene. The DI path's one control is diSpecClamp.
+        SvgfSettings         m_SvgfSettings{ .antiFireflySigma = 0.0f };
         // GI denoiser defaults: lower history cap + shorter temporal alpha + one more a-trous level.
         SvgfSettings         m_SvgfGiSettings{ .alphaColor = 0.3f, .alphaMoments = 0.3f, .historyCap = 16u, .atrousIterations = 6u };
         // Specular denoiser: fewer a-trous levels (preserve mirror sharpness), moderate temporal alpha.
         SvgfSettings         m_SvgfSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .atrousIterations = 3u };
-        SvgfSettings         m_SvgfDiSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .atrousIterations = 3u };  // ReSTIR-DI specular
+        SvgfSettings         m_SvgfDiSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .antiFireflySigma = 0.0f, .atrousIterations = 3u };  // ReSTIR-DI specular
         PathTraceSettings    m_PathTraceSettings;
         ReflectionsSettings  m_ReflectionsSettings;
         EmissiveLightSettings m_EmissiveLightSettings;

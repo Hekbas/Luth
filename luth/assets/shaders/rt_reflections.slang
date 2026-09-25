@@ -84,10 +84,18 @@ void main(uint3 tid : SV_DispatchThreadID)
     // GGX-VNDF reflection ray: sample a visible half-vector in tangent space (N = +Z), reflect V.
     float3 t, bt; BranchlessONB(N, t, bt);
     float3 Vt = float3(dot(V, t), dot(V, bt), dot(V, N));
-    float3 Ht = SampleGGXVNDF(Vt, max(rough * rough, pc.minLobeAlpha), RandFromSeed(seed), RandFromSeed(seed));
-    float3 H  = Ht.x * t + Ht.y * bt + Ht.z * N;
-    float3 R  = reflect(-V, H);
-    if (dot(N, R) <= 0.0)           { u_Refl[uint2(pixel)] = float4(0.0); return; }   // below horizon
+    // The output is the lobe's mean incoming radiance, which the composite multiplies by the specular albedo; that
+    // albedo already accounts for the masked share of the lobe, so a direction reflected below the horizon is
+    // redrawn, not counted as black (counting it darkened every glossy reflection by the masked fraction).
+    float3 R = float3(0.0);
+    bool   valid = false;
+    for (uint attempt = 0u; attempt < 4u && !valid; ++attempt)
+    {
+        float3 Ht = SampleGGXVNDF(Vt, max(rough * rough, pc.minLobeAlpha), RandFromSeed(seed), RandFromSeed(seed));
+        R     = reflect(-V, Ht.x * t + Ht.y * bt + Ht.z * N);
+        valid = dot(N, R) > 0.0;
+    }
+    if (!valid)                     { u_Refl[uint2(pixel)] = float4(0.0); return; }   // grazing view: no lobe left
 
     // Trace to the nearest hit; origin offset grows as R grazes (slim normal != geometric -> self-hit guard).
     float  tMin = ubo.rtShadowParams.y;

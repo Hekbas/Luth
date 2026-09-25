@@ -335,3 +335,111 @@ for name, threshold, with_light in (('qa_sun_extract', SUN_THRESHOLD, False), ('
         "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n_scene), "version": 1})
     n_scene += 1
     print('scene   ', name)
+
+# ---- Single-path contract fixtures (reference.ps1 'contracts' suite) ----
+# ROIs are projected here from the same camera model the engine uses (pitch about X, then yaw; vertical FOV; 4:3
+# captures), so reference.ps1 reads them from qa_contract_rois.json instead of hand-tuned numbers.
+def project(cam_pos, pitch_deg, fov_deg, p, aspect=4.0 / 3.0):
+    pr = math.radians(pitch_deg)
+    f = (0.0, math.sin(pr), -math.cos(pr)); up = (0.0, math.cos(pr), math.sin(pr)); right = (1.0, 0.0, 0.0)
+    d = [p[i] - cam_pos[i] for i in range(3)]
+    z = sum(d[i] * f[i] for i in range(3))
+    t = math.tan(math.radians(fov_deg) * 0.5)
+    x = sum(d[i] * right[i] for i in range(3)) / z
+    y = sum(d[i] * up[i] for i in range(3)) / z
+    return [round(0.5 + x / (2.0 * t * aspect), 4), round(0.5 - y / (2.0 * t), 4)]
+
+rois = {}
+
+# Furnace spheres beyond F0 = 1, scored per pixel against the path tracer: a half-reflective metal (the F0-linear
+# multiple-scattering term), a coat over a black base (coat albedo and its scaling of the base) and sheen over a
+# white base. The raster F0 = 1 and white cases are exact by construction, these are not.
+extra = [('qa_sphere_metal50_r50', material('qa_sphere_metal50_r50', n_mat, 0.5, 1.0, 0.5))]; n_mat += 1
+coat = material('qa_sphere_coat_r50', n_mat, 0.0, 0.0, 0.5, specular=1.0); n_mat += 1
+m = json.load(open(os.path.join(ASSETS, 'materials', 'qa_sphere_coat_r50.mat')))
+m.update({"clearcoat": 1.0, "clearcoat_roughness": 0.15})
+write(os.path.join(ASSETS, 'materials', 'qa_sphere_coat_r50.mat'), m)
+extra.append(('qa_sphere_coat_r50', coat))
+sheen = material('qa_sphere_sheen_r50', n_mat, 0.8, 0.0, 0.5); n_mat += 1
+m = json.load(open(os.path.join(ASSETS, 'materials', 'qa_sphere_sheen_r50.mat')))
+m.update({"sheenColor": [1.0, 1.0, 1.0], "sheenRoughness": 0.5})
+write(os.path.join(ASSETS, 'materials', 'qa_sphere_sheen_r50.mat'), m)
+extra.append(('qa_sphere_sheen_r50', sheen))
+for name, mat in extra:
+    scene(name, n_scene, [camera(n_ent, [0.0, 0.0, SPHERE_DIST], [0.0, 0.0, 0.0], SPHERE_FOV),
+                          mesh(n_ent + 1, 'Sphere', SPHERE, mat, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])])
+    n_ent += 2; n_scene += 1
+    print('scene   ', name)
+
+# DI estimator gate: points and spots of several colours around occluders, opaque surfaces of three lobes, no sky,
+# no sun, no emissive. ReSTIR DI time-averaged must equal the exhaustive shadowed cluster loop on the same pixels.
+di_floor = material('qa_di_floor', n_mat, 0.5, 0.0, 0.6); n_mat += 1
+di_gloss = material('qa_di_gloss', n_mat, 0.4, 0.0, 0.25); n_mat += 1
+di_metal = material('qa_di_metal', n_mat, 0.8, 1.0, 0.35); n_mat += 1
+cam = [0.0, 3.0, 7.0]
+ents = [camera(n_ent, cam, [-22.0, 0.0, 0.0], 55.0),
+        mesh(n_ent + 1, 'Floor', PLANE, di_floor, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0]),
+        mesh(n_ent + 2, 'Wall', PLANE, di_gloss, [0.0, 2.5, -3.0], [0.0, 0.0, 0.0], [6.0, 2.5, 1.0]),
+        mesh(n_ent + 3, 'Box1', CUBE, di_metal, [-1.5, 0.6, -0.5], [0.0, 30.0, 0.0], [0.5, 0.6, 0.5]),
+        mesh(n_ent + 4, 'Box2', CUBE, di_gloss, [1.2, 1.0, 0.5], [0.0, -20.0, 0.0], [0.4, 1.0, 0.4]),
+        mesh(n_ent + 5, 'Box3', CUBE, di_floor, [0.0, 0.3, 1.8], [0.0, 10.0, 0.0], [1.2, 0.3, 0.3])]
+k = 6
+for i, (pos, col, inten) in enumerate([([-2.5, 1.0, 1.0], [1.0, 0.5, 0.2], 6.0), ([2.6, 0.8, -1.5], [0.3, 0.6, 1.0], 5.0),
+                                       ([0.0, 2.2, -1.0], [1.0, 1.0, 0.9], 8.0), ([-0.8, 0.5, 2.6], [0.4, 1.0, 0.4], 3.0),
+                                       ([3.0, 2.5, 2.0], [1.0, 0.3, 0.6], 6.0), ([-3.0, 3.0, -2.0], [0.8, 0.8, 1.0], 7.0)]):
+    ents.append(light(n_ent + k, 'Point%d' % i, pos, [0.0, 0.0, 0.0], 'pointLight',
+                      {"color": col, "intensity": inten, "range": 12.0})); k += 1
+for i, (pos, rot, col) in enumerate([([1.5, 3.5, 2.5], [-70.0, 20.0, 0.0], [1.0, 0.9, 0.7]),
+                                     ([-2.0, 3.0, 2.0], [-55.0, -30.0, 0.0], [0.6, 0.8, 1.0]),
+                                     ([0.5, 4.0, -0.5], [-90.0, 0.0, 0.0], [1.0, 1.0, 1.0])]):
+    ents.append(light(n_ent + k, 'Spot%d' % i, pos, rot, 'spotLight',
+                      {"color": col, "intensity": 20.0, "range": 15.0, "innerCone": 18.0, "outerCone": 32.0})); k += 1
+n_ent += k
+scene('qa_di_lights', n_scene, ents); n_scene += 1
+print('scene    qa_di_lights')
+
+# Spot shadows reach every receiver class: a slab fully covering the spot's cone shadows the opaque floor, a
+# transparent quad below it and the fog between them. The castShadows = false twin is the lit reference each
+# shadowed ROI is divided by (so a light that stopped reaching the receiver at all could not pass).
+sp_floor = material('qa_spot_floor', n_mat, 0.6, 0.0, 0.8); n_mat += 1
+sp_glass = json.load(open(os.path.join(ASSETS, 'materials', 'qa_spot_floor.mat')))
+sp_glass.update({"color": [0.9, 0.9, 0.9, 0.5], "render_mode": 2, "roughness": 0.6})
+write(os.path.join(ASSETS, 'materials', 'qa_spot_quad.mat'), sp_glass)
+write(os.path.join(ASSETS, 'materials', 'qa_spot_quad.mat.meta'), {
+    "dependencies": [], "type_settings": {"blend_mode": "Transparent", "shader": "Lit"},
+    "uuid": uid(8, n_mat), "version": 1})
+sp_quad = uid(8, n_mat); n_mat += 1
+cam = [0.0, 2.0, 6.0]; pitch = -12.0; fov = 50.0
+for name, casts in (('qa_spot_shadow', True), ('qa_spot_noshadow', False)):
+    ents = [camera(n_ent, cam, [pitch, 0.0, 0.0], fov),
+            mesh(n_ent + 1, 'Floor', PLANE, sp_floor, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0]),
+            mesh(n_ent + 2, 'Slab', CUBE, sp_floor, [0.0, 3.2, 0.0], [0.0, 0.0, 0.0], [1.2, 0.05, 1.2]),
+            mesh(n_ent + 3, 'Quad', PLANE, sp_quad, [-1.2, 1.2, 0.0], [-90.0, 0.0, 0.0], [0.6, 0.6, 1.0]),
+            mesh(n_ent + 5, 'Wall', PLANE, sp_floor, [0.0, 3.0, -4.0], [0.0, 0.0, 0.0], [6.0, 3.0, 1.0]),
+            light(n_ent + 4, 'Spot', [0.0, 4.2, 0.0], [-90.0, 0.0, 0.0], 'spotLight',
+                  {"color": [1.0, 1.0, 1.0], "intensity": 60.0, "range": 20.0, "innerCone": 25.0, "outerCone": 35.0,
+                   "castShadows": casts})]
+    n_ent += 6
+    scene(name, n_scene, ents); n_scene += 1
+    print('scene   ', name)
+rois['spot'] = {"floor": project(cam, pitch, fov, [0.9, 0.0, 0.6]) + [0.04],
+                "quad": project(cam, pitch, fov, [-1.2, 1.2, 0.0]) + [0.03],
+                "fog": project(cam, pitch, fov, [0.6, 1.8, 0.0]) + [0.04]}
+
+# Light-slot stability: two points far apart; PointA is disabled and re-enabled mid-sequence. PointB's pool of
+# light must not move (stable slots keep its reservoirs meaning PointB).
+cam = [0.0, 4.0, 6.0]; pitch = -30.0; fov = 55.0
+ents = [camera(n_ent, cam, [pitch, 0.0, 0.0], fov),
+        mesh(n_ent + 1, 'Floor', PLANE, di_floor, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0]),
+        light(n_ent + 2, 'PointA', [-3.0, 0.8, 0.0], [0.0, 0.0, 0.0], 'pointLight',
+              {"color": [1.0, 0.6, 0.3], "intensity": 4.0, "range": 2.5}),
+        light(n_ent + 3, 'PointB', [3.0, 0.8, 0.0], [0.0, 0.0, 0.0], 'pointLight',
+              {"color": [0.3, 0.6, 1.0], "intensity": 4.0, "range": 2.5}),
+        light(n_ent + 4, 'PointC', [0.0, 0.8, -2.0], [0.0, 0.0, 0.0], 'pointLight',
+              {"color": [1.0, 1.0, 1.0], "intensity": 2.0, "range": 2.5})]
+n_ent += 5
+scene('qa_light_slots', n_scene, ents); n_scene += 1
+rois['slots'] = {"b": project(cam, pitch, fov, [3.0, 0.0, 0.0]) + [0.07]}
+print('scene    qa_light_slots')
+write(os.path.join(FIXDIR, 'qa_contract_rois.json'), rois)
+print('rois    ', rois)

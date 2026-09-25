@@ -78,6 +78,11 @@ namespace Luth
         // the first real build (only the empty TLAS exists -> all rays miss -> table never deref'd).
         VkDeviceAddress GetGeometryTableBDA() const { return m_LastResult.geomTableBDA; }
 
+        // Render-graph token the TLAS build writes this frame (invalid when no build pass was added). A pass
+        // on another queue that ray-queries the TLAS reads it so the graph orders it after the build; without
+        // it a graphics pass can trace an unbuilt TLAS when nothing else ties it to the async queue.
+        RG::BufferHandle GetTlasToken() const;
+
     private:
         void BuildShadowPipeline();
 
@@ -103,6 +108,8 @@ namespace Luth
 
         RenderPipeline* m_Pipeline      = nullptr;
         TlasBuildResult m_LastResult{};
+        RG::BufferHandle m_TlasToken{};
+        u64              m_TlasTokenFrame = ~u64(0);   // the graph build that registered m_TlasToken
         u64             m_BlasReadyGeneration = 0;  // ++ when a deferred BLAS first-builds; forces one TLAS rebuild (H1)
         u64             m_LastPrepareFrame = ~u64(0);
         u64             m_LastBuildFrame = ~u64(0);  // TLAS is scene-global; guard short-circuits the

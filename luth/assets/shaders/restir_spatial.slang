@@ -176,14 +176,22 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             domCount += 1u;
         }
 
-        // RTXDI BASIC: W = wSum * selPi / (selTgt * piSum). piSum re-evaluates the WINNER's light at every
-        // contributing domain (x its M), so a domain whose target vanishes at the winner drops out of the
-        // denominator instead of darkening the estimate. No accepted neighbour -> passthrough (canonical.W).
+        // RTXDI ray-traced bias correction: W = wSum * selPi / (selTgt * piSum), where piSum re-evaluates the WINNER at
+        // every contributing domain as target x that domain's visibility of it (x its M). A domain that cannot see
+        // the sample drops out instead of diluting it, which is what made BASIC darken the lit side of shadow
+        // edges. The canonical domain's visibility is the final visibility ray. No accepted neighbour ->
+        // passthrough (canonical.W).
         float Wout = 0.0;
         if (c.lightIndex != RESTIR_NO_LIGHT && c.M > 0u)
         {
             LightSample ss = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
             float  selTgt  = RestirTargetPdf(N, V, ss.L, ss.Li, rough);
+            const bool casts = LightCastsShadow(g_Lights, c.lightIndex);
+            const bool area  = LightSampleIsArea(g_Lights, c.lightIndex);
+            RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+            // Final visibility of the winner from this pixel: the canonical domain's visibility and the factor
+            // folded into W before this reservoir becomes next frame's history (M kept: occlusion is information).
+            const float vCanon = (!casts || Visible(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist))) ? 1.0 : 0.0;
             float  piSum  = 0.0;
             float  selPi  = 0.0;
             for (uint d = 0u; d < domCount; ++d)
@@ -191,21 +199,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
                 LightSample sd = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, domPos[d]);
                 float3 Vd  = normalize(ubo.cameraPos - domPos[d]);
                 float  ps  = RestirTargetPdf(domN[d], Vd, sd.L, sd.Li, domRough[d]);
+                if (ps > 0.0 && casts)
+                    ps *= (d == 0u) ? vCanon
+                        : (Visible(alpha, domPos[d], domN[d], sd.L, ShadowTMax(area, sd.dist)) ? 1.0 : 0.0);
                 piSum += ps * float(domM[d]);
                 if (int(d) == selDomain) selPi = ps;
             }
-            Wout = (selTgt > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (selTgt * piSum)) : 0.0;
-
-            // Final visibility of the selected sample, folded MULTIPLICATIVELY into W before this reservoir
-            // becomes next frame's history (never into the BASIC denominator: that breaks the partition of
-            // unity). M is kept: occlusion is information, not invalidation; history self-cleans next frame.
-            // Same ray recipe as restir_initial (ss.L / ss.dist from ReSampleLight above).
-            if (Wout > 0.0 && LightCastsShadow(g_Lights, c.lightIndex))
-            {
-                RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-                if (!Visible(alpha, worldPos, N, ss.L, ShadowTMax(LightSampleIsArea(g_Lights, c.lightIndex), ss.dist)))
-                    Wout = 0.0;
-            }
+            Wout = (selTgt > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (selTgt * piSum)) * vCanon : 0.0;
         }
         c.W = Wout;
     }

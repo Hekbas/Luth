@@ -56,8 +56,9 @@ namespace Luth
             i32  dispatchW;
             i32  dispatchH;
             u32  historyValid;   // bit 0: history usable; bit 1: its triangle indices still name the same triangles
+            u64  geomTableBDA;   // bias-correction visibility rays (cutout alpha test)
         };
-        static_assert(sizeof(RestirTemporalPC) == 96, "RestirTemporalPC must match restir_temporal.slang push_constant");
+        static_assert(sizeof(RestirTemporalPC) == 104, "RestirTemporalPC must match restir_temporal.slang push_constant");
 
         // Spatial-pass push constants. Shares the fixed COMPUTE pcRange with the other three pipelines;
         // only the field meanings differ (neighbour disk + reject + final-visibility geometry table).
@@ -123,7 +124,7 @@ namespace Luth
         // spatial buffer (read SSBO), b5 motion sampler, b6 spatial-output reservoir (write SSBO,
         // same buffer as b4). initial uses b0/b1/b2; temporal uses b0/b1/b2/b4/b5; spatial uses
         // b0/b1/b2(read)/b6(write); shade uses b0/b1/b6(read)/b3. All stable per-view.
-        VkDescriptorSetLayoutBinding bindings[9]{};
+        VkDescriptorSetLayoutBinding bindings[10]{};
         bindings[0].binding         = 0;
         bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[0].descriptorCount = 1;
@@ -160,11 +161,15 @@ namespace Luth
         bindings[8].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         bindings[8].descriptorCount = 1;
         bindings[8].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[9].binding         = 9;   // slim specular F0 sampler (Fresnel-weighted spec shade)
+        bindings[9].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[9].descriptorCount = 1;
+        bindings[9].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
 
         // b2/b4 are now stable per-view (written at WriteView time like the rest); the UAB flags stay
         // so a resize-time rewrite while older cycled slots are still in flight remains legal
         // (VUID-vkUpdateDescriptorSets-None-03047).
-        VkDescriptorBindingFlags bindingFlags[9] = {
+        VkDescriptorBindingFlags bindingFlags[10] = {
             0,                                            // b0 depth sampler
             0,                                            // b1 normal sampler
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,  // b2 reservoir scratch
@@ -174,16 +179,17 @@ namespace Luth
             0,                                            // b6 spatial output reservoir
             0,                                            // b7 slimRoughness sampler
             0,                                            // b8 restirDISpec storage image
+            0,                                            // b9 slim specular F0 sampler
         };
         VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsCI{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        bindingFlagsCI.bindingCount  = 9;
+        bindingFlagsCI.bindingCount  = 10;
         bindingFlagsCI.pBindingFlags = bindingFlags;
 
         VkDescriptorSetLayoutCreateInfo layoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         layoutCI.pNext        = &bindingFlagsCI;
         layoutCI.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        layoutCI.bindingCount = 9;
+        layoutCI.bindingCount = 10;
         layoutCI.pBindings    = bindings;
         vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &m_SetLayout);
 
@@ -217,7 +223,7 @@ namespace Luth
         m_InitialPipeline = std::make_unique<VKComputePipeline>(
             m_InitialSpv, layoutsInitial, std::vector<VkPushConstantRange>{ pcRange });
         m_TemporalPipeline = std::make_unique<VKComputePipeline>(
-            m_TemporalSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
+            m_TemporalSpv, layoutsInitial, std::vector<VkPushConstantRange>{ pcRange });
         m_SpatialPipeline = std::make_unique<VKComputePipeline>(
             m_SpatialSpv, layoutsInitial, std::vector<VkPushConstantRange>{ pcRange });
         m_ShadePipeline = std::make_unique<VKComputePipeline>(
@@ -323,7 +329,7 @@ namespace Luth
             m_TemporalSpv = spv;
             deferComp(m_TemporalPipeline);
             m_TemporalPipeline = std::make_unique<VKComputePipeline>(
-                m_TemporalSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
+                m_TemporalSpv, layoutsInitial, std::vector<VkPushConstantRange>{ pcRange });
         }
         else if (isSpatial)
         {
@@ -347,7 +353,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         if (vr.restirDescSet[0] == VK_NULL_HANDLE) return;
         if (!targets.GetSceneDepth() || !targets.GetSlimNormal() || !targets.GetSlimMotion()
-            || !targets.GetSlimRoughness() || !vr.restirDI || !vr.restirDISpec) return;
+            || !targets.GetSlimRoughness() || !targets.GetSlimSpecularF0() || !vr.restirDI || !vr.restirDISpec) return;
         if (!vr.restirSpatial.buffer || !vr.restirReservoir.buffer) return;
 
         VkDevice device = VulkanContext::Get().GetDevice();
@@ -383,6 +389,11 @@ namespace Luth
         roughInfo.imageView   = roughView;
         roughInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+        VkDescriptorImageInfo f0Info{};
+        f0Info.sampler     = m_Sampler;
+        f0Info.imageView   = std::static_pointer_cast<VKTexture>(targets.GetSlimSpecularF0())->GetImageView();
+        f0Info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
         VkDescriptorImageInfo specInfo{};
         specInfo.imageView   = specView;   // restirDISpec: GENERAL (storage write from shade)
         specInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -397,7 +408,7 @@ namespace Luth
 
         // All Set 2 bindings are stable per-view now (b2/b4 stopped ping-ponging with the post-spatial
         // history topology); rewritten only on view alloc/resize.
-        VkWriteDescriptorSet writes[9 * MAX_FRAMES_IN_FLIGHT]{};
+        VkWriteDescriptorSet writes[10 * MAX_FRAMES_IN_FLIGHT]{};
         u32 n = 0;
         for (u32 slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot)
         {
@@ -475,6 +486,14 @@ namespace Luth
             writes[n].descriptorCount = 1;
             writes[n].pImageInfo      = &specInfo;
             ++n;
+
+            writes[n] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            writes[n].dstSet          = set;
+            writes[n].dstBinding      = 9;
+            writes[n].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[n].descriptorCount = 1;
+            writes[n].pImageInfo      = &f0Info;
+            ++n;
         }
         vkUpdateDescriptorSets(device, n, writes, 0, nullptr);
     }
@@ -483,7 +502,8 @@ namespace Luth
                                                     RG::ResourceHandle sceneDepth,
                                                     RG::ResourceHandle slimNormal,
                                                     RG::ResourceHandle slimMotion,
-                                                    RG::ResourceHandle slimRoughness)
+                                                    RG::ResourceHandle slimRoughness,
+                                                    RG::ResourceHandle slimSpecularF0)
     {
         LH_PROFILE_FUNCTION();
         const RestirSettings& settings = m_Pipeline->GetSystem().GetRestirSettings();
@@ -534,6 +554,7 @@ namespace Luth
         tpc.gbufferScale    = diScale;
         tpc.dispatchW       = diW2;
         tpc.dispatchH       = diH2;
+        tpc.geomTableBDA    = m_Pipeline->GetRt().GetGeometryTableBDA();
         if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
         {
             const GatheredLights& gl = lighting->GetLights();
@@ -663,13 +684,15 @@ namespace Luth
 
                 const u32 slot = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()) % MAX_FRAMES_IN_FLIGHT;
                 m_TemporalPipeline->Bind(cmd);
-                VkDescriptorSet sets[3] = {
+                VkDescriptorSet sets[5] = {
                     vr->globalDescriptorSet[slot],
                     vr->lightDescSet[slot],
                     vr->restirDescSet[slot],
+                    MaterialSystem::GetDescriptorSet(slot),
+                    VulkanContext::Get().GetBindlessSet().GetSet(),
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                    m_TemporalPipeline->GetLayout(), 0, 3, sets, 0, nullptr);
+                    m_TemporalPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
                 vkCmdPushConstants(cmd, m_TemporalPipeline->GetLayout(),
                     VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RestirTemporalPC), &tpc);
 
@@ -735,6 +758,7 @@ namespace Luth
             RG::ResourceHandle depth;
             RG::ResourceHandle normal;
             RG::ResourceHandle rough;
+            RG::ResourceHandle f0;
             RG::ResourceHandle di;
             RG::ResourceHandle spec;
             RG::BufferHandle   reservoir;
@@ -748,6 +772,7 @@ namespace Luth
                 if (sceneDepth.IsValid())    data.depth  = builder.ReadStorageImage(sceneDepth);
                 if (slimNormal.IsValid())    data.normal = builder.ReadStorageImage(slimNormal);
                 if (slimRoughness.IsValid()) data.rough  = builder.ReadStorageImage(slimRoughness);
+                if (slimSpecularF0.IsValid()) data.f0    = builder.ReadStorageImage(slimSpecularF0);
                 data.reservoir = builder.ReadBuffer(spatialHandle);
 
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();

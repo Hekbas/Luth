@@ -18,11 +18,12 @@ public interface IAlphaConfirm
 public GtGeomEntry* GlobalGeomTable() { return (GtGeomEntry*)((uint64_t(ubo.geomTable.y) << 32) | uint64_t(ubo.geomTable.x)); }
 
 // Origin of a ray leaving a point reconstructed from the G-buffer (depth + shading normal): the reconstruction
-// error dominates, so a world-space epsilon along the normal, widened toward grazing, plus a margin along the ray.
+// error dominates (ReSTIR reconstructs at the de-jittered pixel centre from jittered depth), so a world-space epsilon
+// along the normal, never below half of it and widened toward grazing, plus a margin along the ray.
 public float3 SurfaceRayOrigin(float3 x, float3 n, float3 dir)
 {
     float NdotL = abs(dot(n, dir));
-    return x + n * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.1)) + dir * ubo.rtShadowParams.y;
+    return x + n * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.5)) + dir * ubo.rtShadowParams.y;
 }
 
 // Origin of a ray leaving an exact ray-hit point: Wachter and Binder, RT Gems ch. 6 (offset_ray). Moves the point a

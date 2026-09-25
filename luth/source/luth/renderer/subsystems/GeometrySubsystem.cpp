@@ -1212,6 +1212,9 @@ namespace Luth
         rg.AddPass<GeometryPassData>("GeometryPass",
             [&, sceneDepth](GeometryPassData& data, RG::RenderPassBuilder& builder)
             {
+                // Shadow rays from the exhaustive light loop (and any fragment ray query) read the TLAS.
+                if (m_Pipeline->GetRt().GetTlasToken().IsValid())
+                    builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 const auto* view = m_Pipeline->GetCurrentView();
                 RG::TextureDesc desc;
                 desc.name   = "SceneColor";
