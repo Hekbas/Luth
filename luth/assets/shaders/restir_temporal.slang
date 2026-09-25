@@ -34,8 +34,7 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
-// Visibility of a light sample from a reuse domain's surface (RTXDI ray-traced bias correction): each domain's
-// target in the MIS normalisation includes it, so a domain that cannot see the sample stops claiming it.
+// A reuse domain's visibility of a sample: part of its MIS target, so a blind domain stops claiming it.
 float DomainVisibility(float3 pos, float3 n, uint lightIndex, LightSample s)
 {
     if (!LightCastsShadow(g_Lights, lightIndex)) return 1.0;
@@ -145,8 +144,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         LightSample sc = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
         float  psCurr  = RestirTargetPdf(N, V, sc.L, sc.Li, rough);   // selTgt (winner at canonical, unshadowed)
-        // Generalised balance heuristic with each domain's target times its visibility of the winner (bias-free
-        // visibility reuse); the shaded estimate keeps the unshadowed selTgt and gets the final ray in spatial.
+        // Balance heuristic over target x visibility per domain; the final ray is cast in spatial.
         float  piCurr  = (psCurr > 0.0) ? psCurr * DomainVisibility(worldPos, N, c.lightIndex, sc) : 0.0;
         float  piSum   = piCurr * float(r.M);
         float  selPi   = (selDomain == 0) ? piCurr : 0.0;

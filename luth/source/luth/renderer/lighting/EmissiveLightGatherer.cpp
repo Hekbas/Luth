@@ -177,9 +177,7 @@ namespace Luth
                  * HarnessRenderSettings::Get().scale;
         };
 
-        // Hash everything the triangle list depends on: each emissive instance's transform, radiance and whether
-        // its model is resident yet (a late-loading model must trigger a rebuild) and the power cutoff. Unchanged
-        // -> reuse last frame's tris; the alias table over every light is rebuilt below regardless.
+        // Triangle-list hash (transforms, radiance, residency, cutoff); the alias table is rebuilt regardless.
         u64 h = 0xcbf29ce484222325ull;
         auto mix  = [&h](u64 v) { h ^= v; h *= 0x100000001b3ull; };
         auto mixF = [&](f32 f) { u32 u; std::memcpy(&u, &f, 4); mix(u); };
@@ -247,9 +245,7 @@ namespace Luth
 
     void BuildLightAliasTable(GatheredLights& lights)
     {
-        // One power-weighted alias table over [locals | tris]: the single source distribution every stochastic
-        // light consumer draws from. Power ignores range and cone (a selection heuristic, unbiased either way);
-        // None slots get zero power and are never drawn.
+        // invariant: the one alias table every light consumer draws from; None slots have zero power.
         const u32 lc = static_cast<u32>(lights.locals.size());
         const u32 tc = static_cast<u32>(lights.tris.size());
         std::vector<f32> power(lc + tc);

@@ -16,8 +16,7 @@ float RadicalInverse_VdC(uint bits)
     return float(bits) * 2.3283064365386963e-10;
 }
 
-// VNDF importance sampling makes the per-sample weight f*cos/pdf = Fresnel * G2/G1(V): bounded by 1, so 4096
-// Hammersley samples resolve the table well below its RG16F precision even at roughness 0.04.
+// VNDF weight f*cos/pdf = F * G2/G1 is bounded by 1: 4096 samples resolve RG16F even at roughness 0.04.
 float2 IntegrateBRDF(float NoV, float roughness)
 {
     float3 V = float3(sqrt(1.0 - NoV * NoV), 0.0, NoV);   // tangent space, N = +Z

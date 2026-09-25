@@ -558,9 +558,8 @@ namespace Luth
         if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
         {
             const GatheredLights& gl = lighting->GetLights();
-            // Local slots are stable (a removed light reads back as a zero-power None slot, reused only after the
-            // quarantine), so only a rebuilt triangle list moves indices under the history, and only triangle samples
-            // are dropped. A view that skipped frames may hold a slot that was freed and reused meanwhile.
+            // invariant: local slots are stable within the quarantine, so only triangle samples are dropped on a
+            // rebuild; a view idle longer than the quarantine drops everything.
             const u64 frame   = Renderer::GetFrameData()->GetRenderFrameIndex();
             const bool fresh  = preflightVr->restirLastFrame != ~u64(0)
                              && frame - preflightVr->restirLastFrame <= LightGatherer::k_SlotQuarantineFrames - 1;

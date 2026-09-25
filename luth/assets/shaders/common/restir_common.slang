@@ -97,8 +97,7 @@ public float3 OctDecode(float2 enc)
 public uint   PackOctN(float2 o)  { return f32tof16(o.x) | (f32tof16(o.y) << 16u); }
 public float2 UnpackOctN(uint p)  { return float2(f16tof32(p), f16tof32(p >> 16u)); }
 
-// Draw ONE light candidate from the unified power table (lights.slang DrawLight), advancing `seed` by exactly
-// four draws whatever the light type, so RNG streams stay aligned between consumers.
+// One DrawLight candidate; advances seed by exactly four draws, keeping consumers' RNG streams aligned.
 public void DrawLightCandidate(ByteAddressBuffer lb, inout uint seed, out uint lightIndex, out uint uvPacked, out float invSourcePdf)
 {
     float4 u;

@@ -28,8 +28,7 @@ public struct TransparentPC
 
 public static const uint TRANSPARENT_FLAG_FOG = 1u;
 
-// 1-spp alpha-tested sun-shadow ray at the transparent fragment's own position (the screen-space R8 mask
-// is opaque-depth-coupled, wrong for glass), through the shared visibility entry.
+// Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
 float TraceSunShadow(float3 worldPos, float3 N)
 {
     if (ubo.shadowBias.x < 0.0) return 1.0;   // shadows globally disabled

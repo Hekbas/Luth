@@ -34,8 +34,7 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
-// isBackdrop: the primary camera ray escaping (the sky the viewer looks at, skyboxIntensity + the sun disk). Every
-// deeper bounce is transport and takes the lighting weight every realtime sky-on-miss uses (sky.slang).
+// isBackdrop: the camera ray's own sky (backdrop weight and sun disk); deeper misses take the lighting weight.
 float3 SampleEnv(float3 dir, bool isBackdrop) { return isBackdrop ? SkyBackdrop(dir) : SkyRadiance(dir); }
 
 // Solid-angle pdf with which local-light NEE would have generated a hit on this emitter, seen from
@@ -54,9 +53,8 @@ float EmitterNeePdfSolid(float3 Le, float dist, float cosLight)
     return pdfArea * (dist * dist) / cosLight;
 }
 
-// Whether a transmissive or blended surface lies between x and a light sample. Shadow rays ignore such surfaces
-// (they never block light, the realtime contract), so NEE sees an emitter behind one while a BSDF ray cannot reach
-// it directly; NEE then owns that emitter outright (weight 1) and the BSDF side gives it weight 0 (SamplePath).
+// invariant: shadow rays ignore non-shadowing surfaces, so an emitter behind one is NEE's alone (weight 1) and
+// the BSDF side gives it 0 (SamplePath). see arch/rendering-pipeline.md
 bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
 {
     RayDesc ray; ray.Origin = HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng); ray.TMin = 0.0; ray.Direction = dir;
@@ -67,10 +65,8 @@ bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
     return q.CommittedStatus() != COMMITTED_NOTHING;
 }
 
-// NEE over the one light distribution every realtime consumer draws from (lights.slang), plus the deterministic sun,
-// through the shared visibility entry from the exact hit. Triangle emitters are reachable by BOTH strategies
-// (SamplePath adds s.emission on any hit), so their NEE term carries a power-heuristic weight and the hit side the
-// complement. Point, spot and sphere lights and the sun are not geometry no BSDF ray can hit: weight 1.
+// invariant: NEE over the shared light distribution plus the sun; only triangle emitters are reachable by both
+// strategies, so only they take a power-heuristic weight (the hit side takes the complement).
 float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, inout uint seed)
 {
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
@@ -87,9 +83,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
             float3 contrib = EvalSurfBRDFTimesNdotL(ls.L, ls.Li, V, surf) * invSourcePdf;
             if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
             {
-                // Li already carries cos_light/d^2 and invSourcePdf is area measure, so this draw's solid-angle
-                // density is d^2 / (invSourcePdf * cos_light). Weighted against the pdf the BSDF sampler would
-                // have had for the same direction.
+                // Solid-angle density of this area-measure draw: d^2 / (invSourcePdf cos_light).
                 TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
                 float3       nL = normalize(cross(t.e1, t.e2));
                 float      cosL = abs(dot(nL, ls.L));
@@ -136,9 +130,10 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
     // sampling at the emitter this ray may hit. The camera ray is not a BSDF sample and no light
     // strategy competes for it, so bounce 0 keeps full weight (flagged by the < 0 sentinel).
     float  pdfBsdfPrev = -1.0;
-    // The current ray left the previous vertex through a refraction, or skipped a blended surface on its way: an
-    // emitter it reaches is NEE's alone (see CrossesNonShadowing).
+    // The current ray crossed a non-shadowing surface (refraction or skipped blend) after leaving a vertex whose NEE
+    // covered its direction (a reflection sample): an emitter it reaches is NEE's alone (see CrossesNonShadowing).
     bool   crossedNonShadowing = false;
+    bool   neeCovers = false;   // the camera ray has no NEE vertex behind it
 
     for (uint bounce = 0u; bounce < pc.maxBounces; ++bounce)
     {
@@ -158,7 +153,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
                 tSkippedBlend = min(tSkippedBlend, rq.CandidateTriangleRayT());
         }
         const float tCommitted = (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0e30 : rq.CommittedRayT();
-        crossedNonShadowing = crossedNonShadowing || tSkippedBlend < tCommitted;
+        crossedNonShadowing = crossedNonShadowing || (neeCovers && tSkippedBlend < tCommitted);
 
         // Subsurface scattering medium: sample a free-flight collision before the boundary. A collision is an
         // interior scatter event (no surface interaction); reaching the boundary is an exit (the normal hit
@@ -207,6 +202,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         float3 x = ro + rd * t;
         HitSurface s = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                        rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), rd, x);
+        x = s.pos;
 
         float3 V = -rd;
         // Shared BRDF surface (base + clear-coat + anisotropy) from the hit; bitangent from tangent x tSign.
@@ -228,8 +224,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         }
 
         LobeProbs lp = ComputeLobeProbs(V, s, surf);
-        // Subsurface: the random walk carries the diffuse light, so the surface evaluates neither the Lambert slot
-        // nor the local SSS approximation (lp keeps the walk's entry weight).
+        // The walk carries subsurface diffuse; lp keeps its entry weight.
         if (lp.sssActive) { surf.diffuseW = 0.0; surf.localSss = false; }
         float3 contrib = throughput * (emitted + DirectLighting(x, V, s, surf, lp, seed));
         // Firefly clamp INDIRECT contributions only (primary direct/emission stays unbiased).
@@ -245,7 +240,10 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         // A transmitted/SSS direction leaves the reflection hemisphere BsdfPdfReflect prices, so it
         // cannot be MIS-paired with a light sample; fall back to full weight on the next hit.
         pdfBsdfPrev = transmitted ? -1.0 : pdfThis;
-        crossedNonShadowing = transmitted && !lp.sssActive;   // a refraction; a subsurface walk is not a light path
+        // NEE runs over the upper hemisphere only: a reflection sample starts a covered chain, a refraction extends
+        // the current one, and a subsurface walk ends it.
+        crossedNonShadowing = transmitted && !lp.sssActive && neeCovers;
+        neeCovers = !transmitted || (neeCovers && !lp.sssActive);
 
         // Medium transition: refracting through the outward (front) side enters the medium, through the back
         // exits to air. Assignment (not toggle) self-heals open-mesh leaks; TIR keeps transmitted=false so the

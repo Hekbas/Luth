@@ -21,8 +21,7 @@ public SurfaceBRDF HitSurfaceBRDF(HitSurface s, float3 V)
                            s.subsurfaceColor, s.subsurfaceRadius, s.subsurfaceThickness);
 }
 
-// Reflected radiance toward V from one local-light sample (x invSourcePdf) plus the sun. No emission and no MIS:
-// callers own the emitter partition (DI owns emissive lights at primary pixels, GI drops them at the hit).
+// invariant: one light sample plus the sun, no emission and no MIS; callers own the emitter partition.
 public float3 HitDirectLighting(ByteAddressBuffer lb, GtGeomEntry* geomTable, float3 x, float3 V, HitSurface hs,
                                 SurfaceBRDF surf, inout uint seed)
 {
@@ -48,8 +47,7 @@ public float3 HitDirectLighting(ByteAddressBuffer lb, GtGeomEntry* geomTable, fl
     return Lo;
 }
 
-// Sky reflected toward V through one BSDF sample: the environment if that direction escapes the scene's solid
-// geometry, else nothing (the bounce beyond is the world-space cache's job). Unbiased for the sky-only next bounce.
+// Sky through one BSDF sample, only if it escapes solid geometry (the bounce beyond is the cache's job).
 public float3 HitSkyLighting(GtGeomEntry* geomTable, float3 x, float3 V, HitSurface hs, SurfaceBRDF surf,
                              inout uint seed)
 {

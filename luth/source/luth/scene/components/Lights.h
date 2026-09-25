@@ -31,8 +31,7 @@ namespace Luth::Component
         float RtNormalEpsilon  = 0.05f;
     };
 
-    // Range bounds the light's influence (a smooth window that reaches zero there), not its brightness.
-    // Radius > 0 makes it a sphere light: soft shadows and a sized highlight, same total power.
+    // Range bounds influence, not brightness; Radius > 0 makes a sphere light of the same power.
     struct PointLight {
         Vec3 Color = Vec3(1.0f);
         float Intensity = Units::kLegacyUnitScale;   // luminous intensity, candela

@@ -27,9 +27,7 @@ public float DielectricF0FromIor(float ior)
     return (dm * dm) / (dp * dp);
 }
 
-// Exact unpolarized dielectric Fresnel. cosI = cosine on the incident side (clamped >0); eta = n_i/n_t
-// (relative IOR along the incident side: entering = 1/ior, exiting = ior). Returns 1 beyond the critical
-// angle (total internal reflection) -- the branch that keeps interior bounces energy-correct.
+// Exact unpolarized dielectric Fresnel; eta = n_i/n_t (entering 1/ior, exiting ior); 1 under total internal reflection.
 public float F_Dielectric(float cosI, float eta)
 {
     cosI = clamp(cosI, 0.0, 1.0);
@@ -82,8 +80,7 @@ public float D_Charlie(float sheenRoughness, float NoH)
     return (2.0 + invAlpha) * pow(sin2h, invAlpha * 0.5) / (2.0 * kPi);
 }
 
-// Soft shadowing-masking: Smith Lambda numerically fit in log space (mirrored about x=0.5), coefficient
-// sets at alpha 0/1 interpolated by (1-alpha)^2. Coeffs match the KHR_materials_sheen reference impl.
+// Charlie Smith Lambda fit (KHR_materials_sheen reference coefficients).
 float LambdaSheenL(float x, float aG)
 {
     float t = (1.0 - aG) * (1.0 - aG);
@@ -100,10 +97,8 @@ float LambdaSheen(float cosT, float aG)
                         : exp(2.0 * LambdaSheenL(0.5, aG) - LambdaSheenL(1.0 - cosT, aG));
 }
 
-// Height-UNcorrelated Smith combine (the paper's form; do NOT swap to the height-correlated one -- the fit
-// was derived for this). Folds 1/(4*NoV*NoL) like the other V_*; the [0,1] clamp bounds grazing energy AND
-// the PT f/pdf ratio. Cheaper fallback (unused): V_Neubelt = 1/(4*(NoL+NoV-NoL*NoV)), whose albedo
-// overshoots 1 at grazing where the EK fit stays <= ~0.9.
+// invariant: height-uncorrelated on purpose (the fit was derived for it); the [0,1] clamp bounds grazing energy
+// and the PT f/pdf. Folds 1/(4 NoV NoL) like the other V_*.
 public float V_Charlie(float sheenRoughness, float NoV, float NoL)
 {
     float aG = sheenRoughness * sheenRoughness;
@@ -111,10 +106,8 @@ public float V_Charlie(float sheenRoughness, float NoV, float NoL)
     return clamp(G / (4.0 * NoV * NoL), 0.0, 1.0);
 }
 
-// Directional albedo of the shipped sheen lobe (D_Charlie * V_Charlie incl. its clamp): analytic fit
-// (mean err ~2%, |abs| <= 0.03 for r in [0.15,1]). Bespoke because published fits target the Neubelt lobe
-// (differs up to ~1.7x). One fit feeds the base energy comp + IBL sheen + the PT lobe weight, so all three
-// paths stay matched. Self-clamps r (the 1/r^2 basis diverges outside the fit domain).
+// invariant: albedo fit of the shipped sheen lobe (mean err ~2%); the one value base scaling, IBL sheen and the PT
+// lobe weight all use. Self-clamps r (the 1/r^2 basis diverges outside the fit domain).
 public float E_Sheen(float NoV, float sheenRoughness)
 {
     float r  = clamp(sheenRoughness, 0.04, 1.0);
@@ -133,16 +126,14 @@ public float G1_GGX(float NdotX, float alpha)
 }
 
 // ---- Dielectric transmission (Walter 2007 rough-refraction GGX BTDF) ----
-// Refraction half-vector, normalized into N's hemisphere. relEta = n_i/n_t on V's side; at L = -V
-// (straight through) it collapses to N. A valid transmission config has VoH > 0, LoH < 0.
+// Refraction half-vector in N's hemisphere; valid transmission has VoH > 0, LoH < 0.
 public float3 GlassHalfVector(float3 V, float3 L, float relEta, float3 N)
 {
     float3 h = normalize(relEta * V + L);
     return (dot(h, N) < 0.0) ? -h : h;
 }
 
-// VNDF transmission pdf (reuses G1_GGX + D_GGX). d = relEta*VoH + LoH; transmission Jacobian |LoH|/d^2.
-// Zero unless the sidedness is a valid refraction, so it composes into the PT mixture pdf cleanly.
+// VNDF transmission pdf, Jacobian |LoH|/d^2; zero unless the sidedness is a valid refraction.
 public float PdfGlassBTDF(float3 N, float3 V, float3 L, float roughness, float relEta)
 {
     float3 h   = GlassHalfVector(V, L, relEta, N);
@@ -154,8 +145,7 @@ public float PdfGlassBTDF(float3 N, float3 V, float3 L, float roughness, float r
     float Dv  = G1_GGX(NoV, a) * VoH * D_GGX(N, h, roughness) / NoV;   // VNDF density
     return Dv * abs(LoH) / max(d * d, 1.0e-6);
 }
-// Sample a VNDF half-vector (Heitz 2018) given the tangent-space view Ve (N = +Z). Natively anisotropic:
-// ax/ay = alpha along the tangent/bitangent (roughness^2 axes). The isotropic wrapper passes ax == ay.
+// Heitz 2018 VNDF half-vector for tangent-space Ve (N = +Z), anisotropic in ax/ay.
 public float3 SampleGGXVNDFAniso(float3 Ve, float ax, float ay, float u1, float u2)
 {
     float3 Vh = normalize(float3(ax * Ve.x, ay * Ve.y, Ve.z));

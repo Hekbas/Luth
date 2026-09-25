@@ -41,7 +41,7 @@ public bool AlphaTestCandidateHit(GtGeomEntry* geomTable, uint customIndex, uint
     GtGeomEntry ge = geomTable[customIndex];
     GPUMaterialData m = gMaterials[ge.materialSlot];
     if (m.alphaCutoff <= 0.0) return true;
-    float alpha = m.color.a;
+    float alpha = m.color.a * HitVertexAlpha(geomTable, customIndex, primIndex, bary);
     if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
     {
         float2 uv = AlphaTestUV(geomTable, customIndex, primIndex, bary, (m.flags >> UV_SHIFT_DIFFUSE) & 3u);
@@ -66,10 +66,8 @@ public struct RasterAlphaConfirm : IAlphaConfirm
     public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
 }
 
-// Geometric specular anti-aliasing (Tokuyoshi and Kaplanyan 2019): the screen-space variance of the shading normal
-// widens the GGX lobe in alpha^2 space, with the paper's 2x kernel and its 0.18 cap. Every raster consumer of a
-// surface (slim G-buffer, forward, transparent) applies it to the same roughness, so the traced lobe, the DI
-// target and the shaded lobe agree. sigma = ubo.specAaParams.y; enabled = specAaParams.x.
+// invariant: Tokuyoshi-Kaplanyan 2019 specular AA (alpha^2, 2x kernel, 0.18 cap) applied by every raster consumer,
+// so the traced lobe, the DI target and the shaded lobe agree. specAaParams: x enabled, y sigma.
 public float SpecularAA(float roughness, float3 N, float2 params)
 {
     if (params.x == 0.0) return roughness;

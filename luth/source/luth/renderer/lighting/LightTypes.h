@@ -35,8 +35,7 @@ namespace Luth
     inline constexpr u32 k_LocalLightTypeMask    = 0x3u;
     inline constexpr u32 k_LocalLightCastShadows = 0x4u;
 
-    // Every point and spot light, one record. Slots are stable per light entity (LightGatherer): a reservoir's
-    // index keeps naming the same light across frames, and a removed light leaves a None slot (zero power).
+    // Every point and spot light, one record; slots are stable per light (LightGatherer).
     struct LocalLightData {
         Vec3 position;   f32 range;      //  0
         Vec3 intensity;  u32 flags;      // 16  colour x luminous intensity (cd); flags = type | cast-shadow bit
@@ -60,9 +59,7 @@ namespace Luth
         float _pad2;   // 60
     };  // 64 bytes
 
-    // Power-weighted alias-table entry over the UNIFIED [locals | triangles] light list (Vose).
-    // Sample: pick i uniformly in [0,N); draw u in [0,1); take i when u < prob else `alias`. pmf is the
-    // selection probability of THIS entry's own light (power_i / totalPower) -> invSourcePdf = 1/pmf.
+    // Vose alias entry over [locals | triangles]; pmf is this entry's own light's power_i / totalPower.
     struct LightAliasEntry {
         float prob;    //  0  Vose keep-probability
         u32   alias;   //  4  fallback unified light index
@@ -103,9 +100,7 @@ namespace Luth
         DirectionalLightData dirLight;      // 32 B
         u32                  localCount;    //  4 (offset 32) slots in locals[], None slots included
         u32                  triCount;      //  4 (offset 36) emissive triangle lights (0 = feature off)
-        // Sum of the alias table's power weights. power_i = 2*pi*area_i*Lum(Le_i) for a triangle and
-        // pmf_i = power_i/total, so its area pdf is 2*pi*Lum(Le)/total: the path tracer prices an emitter its
-        // BSDF ray hit without a hit->light-index lookup. 0 when no alias table exists.
+        // Sum of alias power weights (see lights.slang LightTotalPower); 0 when no table exists.
         f32                  totalPower;    //  4 (offset 40)
         u32                  aliasCount;    //  4 (offset 44) localCount + triCount, or 0 with no table
     };

@@ -31,8 +31,7 @@ namespace Luth
         m_Pipeline = &pipeline;
         VkDevice device = VulkanContext::Get().GetDevice();
 
-        // The light buffer is read through lights.slang's structs by every consumer: a C++ layout drift would
-        // mis-read every light past the first, so check each record against the reflected Slang type at boot.
+        // invariant: every consumer reads the light buffer through lights.slang; check its records at boot.
         {
             using G = MaterialLayoutGuard::CppField;
             const fs::path lightsSlang = FileSystem::EngineAssetsPath("shaders/common/lights.slang");

@@ -118,10 +118,8 @@ public ShadowResult ComputeShadowCSM(float3 worldPos, float3 N)
     return res;
 }
 
-// Forward+ cluster loop over every local light that reaches this cluster: the exhaustive (non-stochastic) estimate
-// of local direct light, shadow-tested through the shared visibility entry for lights that cast shadows. Used where
-// ReSTIR DI does not run (DI off, transparent surfaces), which also makes DI-off the reference DI is scored against.
-// Sphere lights are evaluated at their centre (the far-field limit of their area sample).
+// invariant: the exhaustive shadowed local-light estimate, used where DI does not run and the reference DI is
+// scored against. Sphere lights at their centre (the far-field limit of their area sample).
 public float3 EvalClusteredLights<A : IAlphaConfirm>(A alpha, float4 fragCoord, float3 worldPos, float3 V, SurfaceBRDF s)
 {
     float3 Lo        = float3(0.0);
@@ -180,17 +178,14 @@ public IblResult EvalIblAmbient(SurfaceBRDF s, float3 V, float ao, float iblInte
     float3 prefilteredColor = u_PrefilteredMap.SampleLevel(SkyDir(R), s.roughness * MAX_REFLECTION_LOD).rgb;
 
     IblResult r;
-    // Split-sum environment BRDF = the surface's specular albedo (F0 * A + B with multiple scattering), the
-    // same quantity every other path integrates. envBRDF stays UNOCCLUDED: the consumer multiplies it by a
-    // traced reflection, which is already occluded by construction. Only the cubemap-sourced term takes specOcc.
+    // invariant: envBRDF is the surface's specAlbedo and stays unoccluded (a traced reflection is already occluded);
+    // only the cubemap term takes specOcc.
     r.envBRDF     = s.specAlbedo;
     r.specularIBL = prefilteredColor * r.envBRDF * specOcc;
     float3 diffusePart = s.diffuseW * diffuseIBL;
     float3 base = diffusePart + r.specularIBL;
 
-    // Sheen env lobe UNDER the coat: split-sum with E_Sheen as the (Fresnel-free) BRDF term; the GGX prefilter at
-    // the sheen roughness stands in for a Charlie prefilter (Filament does the same). Folding the layer scales into
-    // envBRDF/specularIBL keeps the consumer's RT-reflection swap correct.
+    // Sheen under the coat: E_Sheen split-sum on the GGX prefilter (as Filament); layer scales fold into envBRDF.
     float sheenW = max(s.sheenColor.r, max(s.sheenColor.g, s.sheenColor.b));
     if (sheenW > 0.0)
     {

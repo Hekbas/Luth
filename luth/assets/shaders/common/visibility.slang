@@ -17,18 +17,15 @@ public interface IAlphaConfirm
 // The RT geometry table (device address in the global uniforms), for passes without their own push constant.
 public GtGeomEntry* GlobalGeomTable() { return (GtGeomEntry*)((uint64_t(ubo.geomTable.y) << 32) | uint64_t(ubo.geomTable.x)); }
 
-// Origin of a ray leaving a point reconstructed from the G-buffer (depth + shading normal): the reconstruction
-// error dominates (ReSTIR reconstructs at the de-jittered pixel centre from jittered depth), so a world-space epsilon
-// along the normal, never below half of it and widened toward grazing, plus a margin along the ray.
+// invariant: G-buffer reconstruction error dominates (de-jittered centre, jittered depth), so the normal offset
+// never drops below half the epsilon and widens toward grazing. see arch/rendering-pipeline.md
 public float3 SurfaceRayOrigin(float3 x, float3 n, float3 dir)
 {
     float NdotL = abs(dot(n, dir));
     return x + n * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.5)) + dir * ubo.rtShadowParams.y;
 }
 
-// Origin of a ray leaving an exact ray-hit point: Wachter and Binder, RT Gems ch. 6 (offset_ray). Moves the point a
-// few ulps along the geometric normal on the side the ray leaves, scaled with the coordinate magnitude, so no
-// scene-scale epsilon is involved. ng must face the side the new ray travels into.
+// Exact-hit origin, RT Gems ch. 6 offset_ray (no scene-scale epsilon); ng must face the side the ray leaves into.
 public float3 HitRayOrigin(float3 p, float3 ng)
 {
     const float origin = 1.0 / 32.0, floatScale = 1.0 / 65536.0, intScale = 256.0;
@@ -41,8 +38,7 @@ public float3 HitRayOrigin(float3 p, float3 ng)
                   abs(p.z) < origin ? p.z + floatScale * ng.z : pi.z);
 }
 
-// True iff nothing SOLID blocks a ray from `origin` along dir up to tMax. Build origin with SurfaceRayOrigin (G-buffer
-// points) or HitRayOrigin (ray hits).
+// True iff nothing SOLID blocks origin + t dir for t < tMax (origin from SurfaceRayOrigin or HitRayOrigin).
 public bool VisibleFrom<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
 {
     RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir; ray.TMax = max(tMax, 0.0);
@@ -64,9 +60,7 @@ public bool VisibleFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, floa
     return VisibleFrom(alpha, HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
 }
 
-// Far distance for a shadow ray from a G-buffer point toward a light sample `dist` away: stop short of an area
-// light's own surface (the sample IS geometry, and the normal offset can push the origin past it) and of a delta
-// light's position.
+// Shadow-ray tMax: stop short of an area sample's own surface and of a delta light's position.
 public float ShadowTMax(bool areaSample, float dist)
 {
     float extra = areaSample ? ubo.rtShadowParams.z : 0.0;

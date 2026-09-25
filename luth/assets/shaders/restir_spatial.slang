@@ -176,11 +176,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             domCount += 1u;
         }
 
-        // RTXDI ray-traced bias correction: W = wSum * selPi / (selTgt * piSum), where piSum re-evaluates the WINNER at
-        // every contributing domain as target x that domain's visibility of it (x its M). A domain that cannot see
-        // the sample drops out instead of diluting it, which is what made BASIC darken the lit side of shadow
-        // edges. The canonical domain's visibility is the final visibility ray. No accepted neighbour ->
-        // passthrough (canonical.W).
+        // invariant: RTXDI ray-traced bias correction, W = wSum selPi / (selTgt piSum), piSum = the winner's target
+        // times each domain's visibility of it (times M). A blind domain drops out instead of diluting it.
         float Wout = 0.0;
         if (c.lightIndex != RESTIR_NO_LIGHT && c.M > 0u)
         {
@@ -189,8 +186,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             const bool casts = LightCastsShadow(g_Lights, c.lightIndex);
             const bool area  = LightSampleIsArea(g_Lights, c.lightIndex);
             RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-            // Final visibility of the winner from this pixel: the canonical domain's visibility and the factor
-            // folded into W before this reservoir becomes next frame's history (M kept: occlusion is information).
+            // The canonical domain's visibility, folded into W before this becomes history (M kept).
             const float vCanon = (!casts || Visible(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist))) ? 1.0 : 0.0;
             float  piSum  = 0.0;
             float  selPi  = 0.0;

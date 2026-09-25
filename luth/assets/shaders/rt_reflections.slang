@@ -48,8 +48,7 @@ int2 GbufCoord(int2 p)
     return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
 }
 
-// Outgoing radiance toward the receiver at the reflection hit: emission + the shared hit lighting (local light, sun,
-// sky through one BSDF-sampled escape ray). Geometric normal for ray offsets, shading normal for the BSDF.
+// Reflection-hit radiance: emission plus the shared hit lighting (light sample, sun, escape-ray sky).
 float3 ShadeHit(float3 xs, float3 V, HitSurface hs, inout uint seed)
 {
     SurfaceBRDF surf = HitSurfaceBRDF(hs, V);
@@ -84,9 +83,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     // GGX-VNDF reflection ray: sample a visible half-vector in tangent space (N = +Z), reflect V.
     float3 t, bt; BranchlessONB(N, t, bt);
     float3 Vt = float3(dot(V, t), dot(V, bt), dot(V, N));
-    // The output is the lobe's mean incoming radiance, which the composite multiplies by the specular albedo; that
-    // albedo already accounts for the masked share of the lobe, so a direction reflected below the horizon is
-    // redrawn, not counted as black (counting it darkened every glossy reflection by the masked fraction).
+    // invariant: the output is the lobe's mean radiance and specAlbedo already holds the masked share, so a
+    // below-horizon reflection is redrawn, not counted black.
     float3 R = float3(0.0);
     bool   valid = false;
     for (uint attempt = 0u; attempt < 4u && !valid; ++attempt)
@@ -119,7 +117,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 xs   = ro + R * tHit;
         HitSurface hs = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                         rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R, xs);
-        Li      = ShadeHit(xs, -R, hs, seed);
+        Li      = ShadeHit(hs.pos, -R, hs, seed);
         // Glass seen in a reflection: Fresnel-weighted surface shading + a single straight-through env tap
         // (no bend, no geometry behind glass) -- a bounded stand-in; the PathTrace reference is the oracle.
         if (hs.transmission > 0.0)

@@ -485,8 +485,7 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (!ReadHdr()) return false;
-        // After a sequence, the capture is the per-pixel time average over its static window: what an estimator's
-        // expectation looks like, so a stochastic pass can be scored for bias against a deterministic one.
+        // After a sequence the capture is the static window's time average, so estimators can be scored for bias.
         if (m_SeqStaticN > 0 && m_SeqSumRgb.size() == m_HdrLinear.size() / 4 * 3)
             for (size_t i = 0; i < m_SeqSumRgb.size() / 3; ++i)
                 for (u32 c = 0; c < 3; ++c)
@@ -603,8 +602,7 @@ namespace Luth
         else if (kind == "ev-down") hs.evOffset -= 3.0f;
         else if (kind == "sun-off") hs.sun = 0.0f;
         else if (kind == "sun-on")  hs.sun = 1.0f;
-        // disable:<tag> / enable:<tag>: toggle every entity with that Tag, the way the editor's active checkbox
-        // does. A light leaves (or rejoins) the frame snapshot, so light-slot stability can be scored.
+        // disable:<tag> / enable:<tag> toggle tagged entities (light-slot stability scoring).
         else if (kind.rfind("disable:", 0) == 0 || kind.rfind("enable:", 0) == 0)
         {
             const bool enable = kind[0] == 'e';

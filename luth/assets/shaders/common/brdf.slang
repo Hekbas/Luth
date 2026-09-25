@@ -5,7 +5,7 @@ __exported import ggx;
 
 static const float kPi = 3.14159265358979;
 
-// Directional-albedo table, baked by brdf_lut.slang from ggx (VNDF + the one Smith term): x = A = int (1 - Fc) G2/G1,
+// invariant: directional-albedo table baked by brdf_lut.slang from ggx (VNDF + the one Smith term): x = A = int (1 - Fc) G2/G1,
 // y = B = int Fc G2/G1 over the VNDF, indexed by (NoV, roughness). Single-scatter specular albedo for F0 is
 // F0 * A + B; the lobe's total single-scatter energy is E = A + B. Global Set 0 b3 is in every pipeline layout.
 [[vk::binding(3, 0)]] public Sampler2D u_BrdfLUT;
@@ -15,9 +15,7 @@ public float2 DfgLookup(float NoV, float roughness)
     return u_BrdfLUT.SampleLevel(float2(saturate(NoV), saturate(roughness)), 0.0).rg;
 }
 
-// Turquin 2019 multiple-scattering compensation (Filament / HDRP form): scaling the single-scatter lobe by
-// 1 + F0 (1 - E) / E restores the energy a perfect conductor loses to inter-microfacet bounces. View-dependent
-// only, so every path applies the same factor at the same NoV.
+// Turquin 2019 multiple-scattering factor 1 + F0 (1 - E) / E; view-only, so every path applies it identically.
 public float3 MsCompensation(float2 dfg, float3 F0)
 {
     float E = max(dfg.x + dfg.y, 0.05);   // floor: a back-facing normal-mapped N must not explode the factor
@@ -54,14 +52,11 @@ public struct SurfaceBRDF
     public float  sheenScale;  // 1 - sheen albedo: what the sheen layer leaves of the base below it
     public float  coatScale;   // 1 - coat albedo: what the coat leaves of everything below it (sheen included)
     public float  baseScale;   // sheenScale * coatScale: the base lobes' share, for signals delivered without layers
-    // false where a random walk carries the subsurface light (path tracer): the Lambert slot and the local SSS
-    // approximation are then not evaluated at the surface, or the walk would count them twice.
+    // false where the PT random walk carries subsurface light, so the surface does not count it twice.
     public bool   localSss;
 }
 
-// Build the shading frame and the view-dependent energy terms once: Gram-Schmidt the tangent vs the (perturbed)
-// N, restore the mesh handedness from the passed bitangent, rotate in the T/B plane, then look the base and coat
-// albedos up at NoV. Zeroes anisotropy when no usable tangent exists.
+// Shading frame plus the view-dependent energy terms (base and coat albedos at NoV), built once per surface.
 public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent, float3 V, float3 albedo,
                                    float metallic, float roughness, float specular, float clearcoat,
                                    float clearcoatRoughness, float anisotropy, float anisotropyRotation,
@@ -184,8 +179,7 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
         F = lerp(F, float3(F_Dielectric(HoV, s.relEta)), s.transmission * (1.0 - s.metallic));
     }
 
-    // A view below the (normal-mapped) shading normal gets no microfacet lobe: the VNDF sampler's pdf is zero there,
-    // so a nonzero one would be an unbounded f / pdf in the path tracer. Lambert keeps its view-independent value.
+    // invariant: no microfacet lobe for V below the shading normal, where the VNDF pdf is zero (PT f / pdf).
     bool  viewAbove = dot(s.N, V) > 0.0;
     float a = s.roughness * s.roughness;
     float3 spec;

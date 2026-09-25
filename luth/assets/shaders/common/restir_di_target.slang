@@ -6,8 +6,7 @@ import brdf;            // D_GGX / V_SmithGGXCorrelated
 
 static const float GI_PI = 3.14159265359;
 
-// pHat = Luminance(Li)*NoL*(1 + pi*D*Vis), F0-/albedo-free (Vis = the one Smith term incl. 1/(4 NoV NoL)), RIS-importance-samples BOTH lobes. The pi
-// balances the diffuse term's dropped 1/pi; reduces to the diffuse target when the spec lobe -> 0. Unbiased.
+// pHat = Lum(Li) NoL (1 + pi D Vis): F0- and albedo-free, importance-samples both lobes (pi balances diffuse's 1/pi).
 public float RestirTargetPdf(float3 N, float3 V, float3 L, float3 Li, float roughness)
 {
     float  NoL  = max(dot(N, L), 0.0);

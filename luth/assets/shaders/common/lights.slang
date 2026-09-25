@@ -17,8 +17,7 @@ public static const uint LOCAL_LIGHT_SPOT  = 2u;
 public static const uint LOCAL_LIGHT_TYPE_MASK     = 0x3u;
 public static const uint LOCAL_LIGHT_CAST_SHADOWS  = 0x4u;
 
-// 64 B. Slots are stable per light entity across frames (LightGatherer), so a reservoir's index keeps meaning the
-// same light; a removed light leaves a NONE slot that is reused only after history has forgotten it.
+// invariant: 64 B; slots are stable per light across frames (LightGatherer quarantine), see arch/rendering-pipeline.md.
 public struct LocalLightData
 {
     public float3 position;  public float range;
@@ -58,9 +57,7 @@ static const uint k_TriBytes    = 64u;
 public DirectionalLightData LoadDirLight(ByteAddressBuffer lb) { return lb.Load<DirectionalLightData>(0u); }
 public uint  LightLocalCount(ByteAddressBuffer lb) { return lb.Load(32u); }
 public uint  LightTriCount(ByteAddressBuffer lb)   { return lb.Load(36u); }
-// Alias power sum. power_i = 2*pi*area_i*Lum(Le_i) for a triangle and pmf_i = power_i/total, so its area-measure
-// pdf is 2*pi*Lum(Le)/total: the area cancels and a path tracer prices an emitter its BSDF ray hit without a
-// hit -> light-index lookup.
+// invariant: triangle power is 2 pi area Lum(Le), so its area pdf 2 pi Lum(Le) / total needs no index lookup.
 public float LightTotalPower(ByteAddressBuffer lb) { return asfloat(lb.Load(40u)); }
 public uint  LightAliasCount(ByteAddressBuffer lb) { return lb.Load(44u); }
 
@@ -86,8 +83,7 @@ public bool LightCastsShadow(ByteAddressBuffer lb, uint lightIndex)
     return (LoadLocalLight(lb, lightIndex & LIGHT_INDEX_MASK).flags & LOCAL_LIGHT_CAST_SHADOWS) != 0u;
 }
 
-// Frostbite / UE distance window: ~1 until near the range, exactly 0 at it with a continuous derivative, so range
-// bounds culling without acting as a brightness control (Lagarde 2014, "Moving Frostbite to PBR" 4.4).
+// Frostbite distance window (Lagarde 2014, 4.4): range bounds culling, not brightness.
 public float LightRangeWindow(float dist2, float range)
 {
     float f = dist2 / max(range * range, 1.0e-8);
@@ -101,8 +97,7 @@ public float SpotCone(LocalLightData l, float3 Lfrom)
     return smoothstep(l.cosOuter, l.cosInner, dot(-Lfrom, l.direction));
 }
 
-// Incident sample toward a light: radiance (already x the solid-angle-to-area factor for area samples), unit
-// direction and distance to the sampled point.
+// Incident radiance (area samples include the area-to-solid-angle factor), direction and distance.
 public struct LightSample { public float3 Li; public float3 L; public float dist; }
 
 // Barycentric / spherical uv as 2x unorm16, quantised once at draw and re-instantiated identically at every reuse
@@ -110,9 +105,8 @@ public struct LightSample { public float3 Li; public float3 L; public float dist
 public uint   PackUV(float2 uv) { return uint(saturate(uv.x) * 65535.0 + 0.5) | (uint(saturate(uv.y) * 65535.0 + 0.5) << 16u); }
 public float2 UnpackUV(uint p)  { return float2(float(p & 0xFFFFu), float(p >> 16u)) * (1.0 / 65535.0); }
 
-// A local light seen from x. radius 0: the punctual I / d^2. radius > 0: a point drawn uniformly on the sphere by
-// uv, Li = L_surface * cos_light / d^2 * area with L_surface = I / (pi r^2), whose mean over the sphere is I / d^2
-// for d >> r, so the same invSourcePdf (1 / pmf) serves both and the sphere converges to the point it replaces.
+// invariant: a sphere light's uniform-area sample has mean I / d^2 for d >> r, so one invSourcePdf serves both
+// the punctual and the sphere case and a sphere converges to the point it replaces.
 public LightSample EvalLocalLight(LocalLightData l, uint uvPacked, float3 x)
 {
     LightSample s;
@@ -149,8 +143,7 @@ public LightSample EvalLocalLight(LocalLightData l, uint uvPacked, float3 x)
 
 public float3 LocalLightPower(LocalLightData l) { return l.intensity * 12.5663706144; }   // 4 pi I
 
-// Re-instantiate a light sample (local or triangle) at a receiver. Triangle: barycentric uv -> world point, two-sided
-// radiance avgLe * |cos_light| / d^2 (area-measure incident radiance).
+// Re-instantiate a light sample at a receiver; triangles are two-sided, area measure.
 public LightSample ReSampleLight(ByteAddressBuffer lb, uint lightIndex, uint uvPacked, float3 receiverPos)
 {
     LightSample s;
@@ -175,8 +168,7 @@ public LightSample ReSampleLight(ByteAddressBuffer lb, uint lightIndex, uint uvP
     return EvalLocalLight(LoadLocalLight(lb, lightIndex), uvPacked, receiverPos);
 }
 
-// Power-weighted alias draw over the unified [locals | tris] list: bucket i + uniform u -> unified index; returns
-// the selected light's pmf (power_i / total).
+// Alias draw over [locals | tris]: unified index plus its pmf (power_i / total).
 public uint AliasSelect(ByteAddressBuffer lb, uint i, float u, out float pmf)
 {
     uint  ab   = AliasBase(lb);
@@ -187,10 +179,8 @@ public uint AliasSelect(ByteAddressBuffer lb, uint i, float u, out float pmf)
     return sel;
 }
 
-// Draw ONE light from the power-weighted table over every local light and emissive triangle: the single source
-// distribution of ReSTIR DI candidates, GI / reflection hit NEE and the path tracer. Returns the encoded index, the
-// quantised sample uv and 1/pdf in the measure ReSampleLight's Li assumes (1/pmf for locals, area/pmf for
-// triangles). invSourcePdf 0 = nothing to draw. Consumes 4 random numbers.
+// invariant: the one light distribution (DI, GI and reflection NEE, PT); consumes exactly 4 random numbers.
+// invSourcePdf is in ReSampleLight's measure (1/pmf locals, area/pmf triangles); 0 = nothing to draw.
 public void DrawLight(ByteAddressBuffer lb, float4 u, out uint lightIndex, out uint uvPacked, out float invSourcePdf)
 {
     lightIndex = 0u; uvPacked = 0u; invSourcePdf = 0.0;
@@ -216,8 +206,7 @@ public void DrawLight(ByteAddressBuffer lb, float4 u, out uint lightIndex, out u
     }
 }
 
-// Whether a light sample is an area sample (its point lies on scene geometry or a light's surface): the shadow
-// ray must stop short of the surface itself.
+// Area samples lie on a surface, so their shadow ray stops short of it.
 public bool LightSampleIsArea(ByteAddressBuffer lb, uint lightIndex)
 {
     if ((lightIndex & LIGHT_TYPE_TRI) != 0u) return true;

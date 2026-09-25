@@ -99,9 +99,7 @@ float SunFogTransmittance(float3 worldPos, int steps)
     return exp(-opticalDepth);
 }
 
-// RT shadow ray (froxel is free space -> no normal offset). Drops the opaque flag so cutout instances
-// surface as candidates, alpha-tested in RtConfirmAlphaCandidates (god rays carve leaf holes).
-// A froxel centre is no surface: no normal offset, the shared entry from the point itself.
+// RT shadow ray from the froxel centre itself (free space, no offset); cutouts carve god-ray holes.
 bool Visible(float3 x, float3 dir, float maxDist)
 {
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
@@ -148,9 +146,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         dirContrib = dl.color * dl.intensity * shadow * phase * sunAbs;
     }
 
-    // Clustered local lights through the shared light model (points and spots, the same window and cone the
-    // surfaces see; sphere lights at their centre) x HG phase. With RT fog, lights that cast shadows are
-    // shadow-tested through the shared entry.
+    // Clustered local lights through the shared light model x HG phase; shadowed only with RT fog.
     float3 pointContrib = float3(0.0);
     {
         uint  cid = ComputeClusterIDForVoxel(voxel.xy, viewZ);

@@ -186,9 +186,7 @@ namespace Luth
 
     bool RenderPipeline::NeedsTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams) const
     {
-        // Every lighting path tests visibility through the one shadow-ray entry (visibility.slang): the forward
-        // light loop and the transparent pass trace even with every RT feature off, so the TLAS is always needed.
-        // An unchanged scene reuses last frame's (TlasBuilder hash-skip), so this costs nothing when static.
+        // Forward and transparent shadow rays trace even with RT off; a static scene hash-skips the rebuild.
         (void)view; (void)shadowParams;
         return true;
     }

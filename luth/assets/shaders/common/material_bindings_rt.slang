@@ -66,6 +66,7 @@ public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint
     if (dot(N, g.ng) < 0.0) N = -N;   // face shading normal to the geometric side (RT analog of gl_FrontFacing)
 
     HitSurface s;
+    s.pos = g.pos;
     s.ns = N;  s.ng = g.ng;
     s.baseColor = mi.baseColor.rgb * g.color;   // per-vertex color modulation (raster==RT albedo parity)
     s.emission  = mi.emissive * ubo.exposureParams.x;   // nits -> pre-exposed, after any graph eval
@@ -87,8 +88,7 @@ public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint
     return s;
 }
 
-// Coverage of a blended (Transparent/Fade) surface at a candidate hit, decoded like the raster fragment's alpha:
-// material x texture alpha through the graph variant, times vertex alpha.
+// Blended or cutout coverage at a candidate hit, decoded like the raster fragment (graph variant x vertex alpha).
 public float BlendCoverage(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, float3x4 o2w,
                            float3 rayDir, float3 hitPos)
 {
@@ -98,8 +98,7 @@ public float BlendCoverage(GtGeomEntry* geomTable, uint customIndex, uint primIn
     return saturate(mi.baseColor.a * g.colorAlpha);
 }
 
-// Per-ray uniform number for a coverage decision: hashes the candidate (instance, triangle, barycentrics) with
-// the frame, so different rays and frames decide independently and the average converges to the coverage.
+// Per-ray, per-frame uniform for a coverage decision, so the average converges to the coverage.
 float CoverageRand(uint customIndex, uint primIndex, float2 bary)
 {
     uint h = PcgHash(customIndex * 9781u ^ PcgHash(primIndex ^ (ubo.geomTable.z * 2654435761u)));
@@ -108,8 +107,7 @@ float CoverageRand(uint customIndex, uint primIndex, float2 bary)
     return float(h) * (1.0 / 4294967296.0);
 }
 
-// Candidate test for any non-opaque candidate: a cutout passes on its alpha cutoff (raster discard parity, LOD 0);
-// a blended surface passes with probability = its coverage.
+// invariant: a cutout passes on its cutoff (raster discard parity, LOD 0), a blended surface with p = coverage.
 public bool CandidatePasses(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, float3x4 o2w,
                             float3 rayOrigin, float3 rayDir, float t)
 {
@@ -119,7 +117,9 @@ public bool CandidatePasses(GtGeomEntry* geomTable, uint customIndex, uint primI
         return CoverageRand(customIndex, primIndex, bary)
              < BlendCoverage(geomTable, customIndex, primIndex, bary, o2w, rayDir, rayOrigin + rayDir * t);
     if (m.alphaCutoff <= 0.0) return true;
-    float alpha = m.color.a;
+    if (GraphVariant(m.flags) != 0u)
+        return BlendCoverage(geomTable, customIndex, primIndex, bary, o2w, rayDir, rayOrigin + rayDir * t) >= m.alphaCutoff;
+    float alpha = m.color.a * HitVertexAlpha(geomTable, customIndex, primIndex, bary);
     if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
     {
         float2 uv = AlphaTestUV(geomTable, customIndex, primIndex, bary, (m.flags >> UV_SHIFT_DIFFUSE) & 3u);
@@ -134,8 +134,7 @@ public bool CandidateIsBlended(GtGeomEntry* geomTable, uint customIndex)
     return (gMaterials[geomTable[customIndex].materialSlot].flags & FLAG_ALPHA_BLEND) != 0u;
 }
 
-// Drive a ray query to completion, confirming only passing candidates (opaque instances are hardware-auto-
-// confirmed and never surface as candidates).
+// Run a ray query to completion, confirming passing candidates (opaque instances never surface).
 public void RtConfirmAlphaCandidates(inout RayQuery<RAY_FLAG_NONE> q, GtGeomEntry* geomTable)
 {
     while (q.Proceed())

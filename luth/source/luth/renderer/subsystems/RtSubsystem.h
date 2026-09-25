@@ -78,9 +78,7 @@ namespace Luth
         // the first real build (only the empty TLAS exists -> all rays miss -> table never deref'd).
         VkDeviceAddress GetGeometryTableBDA() const { return m_LastResult.geomTableBDA; }
 
-        // Render-graph token the TLAS build writes this frame (invalid when no build pass was added). A pass
-        // on another queue that ray-queries the TLAS reads it so the graph orders it after the build; without
-        // it a graphics pass can trace an unbuilt TLAS when nothing else ties it to the async queue.
+        // invariant: a pass that ray-queries the TLAS reads this token, or it can trace an unbuilt TLAS.
         RG::BufferHandle GetTlasToken() const;
 
     private:

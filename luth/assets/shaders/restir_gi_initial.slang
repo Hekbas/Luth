@@ -133,6 +133,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         HitSurface hs = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                         rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), d, xs);
+        xs = hs.pos;
         ns = hs.ng;
         SurfaceBRDF surf = HitSurfaceBRDF(hs, -d);
         bool hitIsEmitter = GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]);

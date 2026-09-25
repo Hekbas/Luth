@@ -183,8 +183,7 @@ namespace Luth
             h = mix(h, (static_cast<u64>(m.meshIndex) << 32) ^ static_cast<u64>(m.entity));
         }
 
-        // Lights: directional + every local light (edits here don't rebuild the TLAS, so they need
-        // their own signal). LightingSystem holds the final gathered set by graph-build time.
+        // Light edits don't rebuild the TLAS, so they need their own accumulation-reset signal.
         if (auto* ls = SystemRegistry::GetSystem<LightingSystem>())
         {
             const GatheredLights& L = ls->GetLights();

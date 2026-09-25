@@ -6,8 +6,7 @@ import restir_common;   // Luminance, RandFromSeed
 import restir_gi_common;   // BranchlessONB, SampleCosHemisphere
 import brdf;
 
-// Lobe-selection probabilities plus the constants the pdf needs. Consumes NO randomness, so BsdfPdfReflect can
-// price a direction the sampler did not choose with exactly the mixture SampleBSDF divides by.
+// invariant: consumes no randomness, so BsdfPdfReflect prices any direction with SampleBSDF's exact mixture.
 public struct LobeProbs
 {
     public float pCoat, pSpec, pTrans, pDiff;
@@ -16,9 +15,7 @@ public struct LobeProbs
     public float walkWeight;   // subsurface: the share of light entering the random walk (the Lambert slot)
 };
 
-// Lobe-selection probabilities from the same view-side albedos the BSDF composes with (specAlbedo, diffuseW, the
-// layer scales), so selection follows each lobe's actual energy. Unbiased for any split: the one-sample mixture pdf
-// below divides by exactly these. A small floor keeps a dim lobe sampleable.
+// Lobe selection by each lobe's view-side albedo, floored so a dim lobe stays sampleable (unbiased for any split).
 public LobeProbs ComputeLobeProbs(float3 V, HitSurface s, SurfaceBRDF surf)
 {
     LobeProbs lp;
@@ -45,9 +42,7 @@ public LobeProbs ComputeLobeProbs(float3 V, HitSurface s, SurfaceBRDF surf)
     return lp;
 }
 
-// Reflection-side one-sample mixture pdf at an ARBITRARY L (solid-angle measure). Mirrors the sum
-// SampleBSDF divides by, so an NEE direction and a BSDF-sampled direction are priced identically --
-// the precondition for MIS weights that sum to 1.
+// invariant: reflection-side mixture pdf at any L, the sum SampleBSDF divides by, so MIS weights sum to 1.
 public float BsdfPdfReflect(float3 V, float3 L, HitSurface s, SurfaceBRDF surf, LobeProbs lp)
 {
     if (dot(s.ns, L) <= 0.0) return 0.0;
@@ -75,8 +70,7 @@ public float BsdfPdfReflect(float3 V, float3 L, HitSurface s, SurfaceBRDF surf, 
     return pdf;
 }
 
-// Power heuristic (beta = 2), Veach. Guards the all-zero case so a degenerate pair weights to 1 on the
-// strategy that actually produced the sample rather than returning NaN.
+// Veach power heuristic (beta 2); a degenerate all-zero pair weights 1 instead of NaN.
 public float MisPowerWeight(float pdfThis, float pdfOther)
 {
     float a = pdfThis * pdfThis;
@@ -84,10 +78,8 @@ public float MisPowerWeight(float pdfThis, float pdfOther)
     return (a + b > 0.0) ? (a / (a + b)) : 1.0;
 }
 
-// BSDF importance sampling: pick clear-coat / (anisotropic) base-specular / dielectric-glass / diffuse lobe by the
-// LobeProbs split, sample it, weight by one-sample mixture MIS. Returns the next direction + whether it transmitted;
-// multiplies `tp` by f*cos/pdf. The glass lobe does its Fresnel reflect/refract split by renormalizing the
-// lobe-select draw, so every material consumes exactly 3 RandFromSeed draws.
+// invariant: one-sample mixture sampling of the LobeProbs split; every material consumes exactly 3 RandFromSeed
+// draws (glass reuses the lobe-select draw for its reflect/refract split). Multiplies tp by f*cos/pdf.
 public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, inout uint seed, out float3 newDir, inout float3 tp, out bool transmitted, out float outPdf)
 {
     transmitted = false;
@@ -98,8 +90,7 @@ public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, i
     float ccR   = lp.ccR;
     float ccA   = ccR * ccR;
 
-    // Isotropic frame for the coat + isotropic base;
-    // the anisotropic base samples in the rotated hit tangent frame instead.
+    // Isotropic frame for coat and isotropic base; the anisotropic base uses the rotated tangent frame.
     float3 t, bt; BranchlessONB(s.ns, t, bt);
     float  u  = RandFromSeed(seed);
     float  ua = RandFromSeed(seed);
@@ -130,8 +121,7 @@ public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, i
     }
     else if (u < pCoat + pSpec + pTrans)
     {
-        // Dielectric interface: sample a VNDF half-vector (isotropic glass lobe), then a Fresnel-weighted
-        // reflect/refract split reusing the lobe-select u renormalized over this branch (no extra RNG draw).
+        // VNDF half-vector, then a Fresnel reflect/refract split on the renormalized lobe-select u.
         float3 Vt = float3(dot(V, t), dot(V, bt), dot(V, s.ns));
         float3 Ht = SampleGGXVNDF(Vt, surf.roughness * surf.roughness, ua, ub);
         float3 H  = Ht.x * t + Ht.y * bt + Ht.z * s.ns;
@@ -143,15 +133,13 @@ public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, i
     else
     {
         float pdfIgnore;
-        // Subsurface: the diffuse transport is a random walk through the interior (SamplePath medium loop);
-        // enter/exit by a cosine transmit to the far side of the interface (-ns). Else a Lambert bounce.
+        // Subsurface enters the interior walk by a cosine transmit to -ns; otherwise a Lambert bounce.
         newDir = SampleCosHemisphere(sssActive ? -s.ns : s.ns, float2(ua, ub), pdfIgnore);
         if (sssActive) transmitted = true;
     }
 
     float NdotL = dot(s.ns, newDir);
-    // Subsurface diffuse transmit (unit-albedo cosine into the interior): the colour comes from the interior
-    // random walk, so f/pdf reduces to 1/pDiff. Bypasses the glass reflect/refract accounting below.
+    // Unit-albedo transmit into the walk, which supplies the colour: f/pdf = 1/pDiff.
     if (sssActive && transmitted) { tp *= lp.walkWeight / max(pDiff, 1.0e-4); outPdf = pDiff; return true; }
     if (!transmitted && NdotL <= 0.0) return false;   // reflection below the surface: terminate
     if ( transmitted && NdotL >= 0.0) return false;   // refraction must cross to the far side
@@ -184,8 +172,7 @@ public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, i
         pdf = pCoat * PdfSpec(s.ns, V, newDir, ccR)
             + pSpec * pdfSpec
             + (sssActive ? 0.0 : pDiff) * PdfDiffuse(s.ns, newDir);
-        // The glass lobe also generates reflections; fold its reflection density into the MIS sum so mixed
-        // glass reflection is unbiased.
+        // Glass also reflects: its reflection density joins the mixture sum.
         if (pTrans > 0.0)
         {
             float3 Hh = normalize(V + newDir);

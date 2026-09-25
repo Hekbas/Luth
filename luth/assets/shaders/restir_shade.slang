@@ -92,8 +92,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         if ((r.lightIndex & LIGHT_TYPE_TRI) != 0u && ubo.reflParams.x > 0.5)
             S *= smoothstep(ubo.reflParams.y, ubo.reflParams.z, rough);
 
-        // The spec lobe peaks sharply at grazing; cap its luminance before the denoiser
-        // smears the spike. Diffuse E is left to the boiling filter + final visibility.
+        // Cap the grazing spec spike before the denoiser smears it; diffuse is left to the boiling filter.
         S = ClampAndReport(CLAMP_DI_SPEC, S, Luminance(S), pc.diSpecClamp);
 
         // Demodulate the roughness/view response AFTER the clamp (clamp semantics unchanged); the

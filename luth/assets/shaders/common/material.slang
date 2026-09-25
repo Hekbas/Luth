@@ -228,15 +228,14 @@ public float3 ApplyNormalMap<F : ITexFetch>(GPUMaterialData m, float2 uv0, float
     return ApplyTangentNormal(tn, T, B, N);
 }
 
-// The finished shading normal, identical in every consumer after the (stock or graph) decode: the normal map, then a
-// graph-driven tangent normal overriding it, both through the interpolated or gathered frame. Without a usable
-// tangent neither applies (the RT tier reconstructs one per hit; raster meshes always carry one). The caller faces
-// the result (raster: SV_IsFrontFace; RT: the geometric side).
+// invariant: the finished shading normal every consumer uses (normal map, then graph override); the caller faces
+// it. Without a usable tangent neither applies. see arch/rendering-pipeline.md
 public float3 FinishShadingNormal<F : ITexFetch>(MaterialInputs mi, GPUMaterialData m, float2 uv0, float2 uv1,
                                                  float3 T, float3 B, float3 N, bool hasTangent, F fetch)
 {
     float3 n = normalize(N);
-    if (!hasTangent) return n;
+    // A degenerate mesh tangent arrives as NaN from the vertex stage; the comparison is false for NaN too.
+    if (!hasTangent || !(dot(T, T) > 1.0e-8)) return n;
     if ((m.flags & FLAG_HAS_NORMAL) != 0u)
         n = ApplyNormalMap<F>(m, uv0, uv1, T, B, N, fetch);
     if (any(mi.normal != float3(0.0, 0.0, 1.0)))
@@ -244,9 +243,7 @@ public float3 FinishShadingNormal<F : ITexFetch>(MaterialInputs mi, GPUMaterialD
     return n;
 }
 
-// Base reflectance the specular lobe starts from (brdf.slang SurfaceBRDF.F0): IOR-derived dielectric F0 x specular
-// weight, lerped to the base colour by metallic. The slim G-buffer stores it so the stochastic DI resolve weights
-// Fresnel with exactly the reflectance the forward pass shades with.
+// invariant: SurfaceBRDF.F0, stored by the slim G-buffer so DI weights Fresnel exactly as the forward pass shades.
 public float3 SurfaceF0(MaterialInputs mi)
 {
     float dm = mi.ior - 1.0, dp = mi.ior + 1.0;
@@ -289,6 +286,7 @@ public uint GtGeomStride(GtGeomEntry ge) { return (ge.vertexStride & 0x7FFFFFFFu
 // Surface geometry at a rayQuery COMMITTED hit, pre-normal-map (the wrapper perturbs ns afterward).
 public struct HitGeometry
 {
+    public float3 pos;         // world hit point from the triangle's own vertices (ray-origin precision)
     public float3 ng;          // geometric (face) normal, faced against the ray
     public float3 ns;          // smooth shading normal (inverse-transpose), pre-perturb
     public float3 T;           // world tangent, Gram-Schmidt vs ns (valid iff hasTangent)
@@ -305,6 +303,9 @@ public struct HitGeometry
 // anisotropy factors carry from the decode so the PathTrace reference shades them raster==RT.
 public struct HitSurface
 {
+    // invariant: rays leave from pos, not origin + t dir: HitRayOrigin's few-ulp offset assumes the barycentric
+    // point, and ro + t rd misses it by more than that at long t (self-hits, compounding fireflies).
+    public float3 pos;
     public float3 ns, ng;
     public float3 baseColor;
     public float3 emission;
@@ -359,6 +360,7 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
     float3 wp0 = mul(o2w, float4(p0, 1.0));
     float3 wp1 = mul(o2w, float4(p1, 1.0));
     float3 wp2 = mul(o2w, float4(p2, 1.0));
+    g.pos = wgt.x * wp0 + wgt.y * wp1 + wgt.z * wp2;
     g.ng = normalize(cross(wp1 - wp0, wp2 - wp0));
     if (dot(g.ng, rayDir) > 0.0) g.ng = -g.ng;
 
@@ -390,8 +392,7 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
           + wgt.y * float2(ge.vbuf[i1*sF + 8u], ge.vbuf[i1*sF + 9u])
           + wgt.z * float2(ge.vbuf[i2*sF + 8u], ge.vbuf[i2*sF + 9u]);
 
-    // Per-vertex color (floats 14-16) + alpha (float 17), barycentric.
-    // Color sits at float 14 in both the 18-float Vertex and 26-float SkinnedVertex layouts (shared prefix).
+    // Vertex colour floats 14-17, shared by the 18-float Vertex and 26-float SkinnedVertex layouts.
     float3 vc0 = float3(ge.vbuf[i0*sF + 14u], ge.vbuf[i0*sF + 15u], ge.vbuf[i0*sF + 16u]);
     float3 vc1 = float3(ge.vbuf[i1*sF + 14u], ge.vbuf[i1*sF + 15u], ge.vbuf[i1*sF + 16u]);
     float3 vc2 = float3(ge.vbuf[i2*sF + 14u], ge.vbuf[i2*sF + 15u], ge.vbuf[i2*sF + 16u]);
@@ -401,6 +402,16 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
 }
 
 // Barycentric UV for the cutout alpha test (TexCoord0@6 / TexCoord1@8): the slice the candidate loop needs.
+// Barycentric vertex alpha (float 17) at a candidate hit; multiplies cutout alpha like the raster fragment.
+public float HitVertexAlpha(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary)
+{
+    GtGeomEntry ge = geomTable[customIndex];
+    uint sF = GtGeomStride(ge);
+    uint i0 = ge.ibuf[primIndex*3u+0u], i1 = ge.ibuf[primIndex*3u+1u], i2 = ge.ibuf[primIndex*3u+2u];
+    float3 wgt = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
+    return wgt.x * ge.vbuf[i0*sF + 17u] + wgt.y * ge.vbuf[i1*sF + 17u] + wgt.z * ge.vbuf[i2*sF + 17u];
+}
+
 public float2 AlphaTestUV(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, uint uvSet)
 {
     GtGeomEntry ge = geomTable[customIndex];

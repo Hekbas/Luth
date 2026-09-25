@@ -563,7 +563,8 @@ namespace Luth
             MainThreadPump::Post([]() {
                 s_ReloadPending.store(false);   // clear first: a compile landing mid-reload re-posts a fresh batch
                 const char* kGraphConsumers[] = {
-                    "restir_gi_initial.slang", "restir_initial.slang", "rt_reflections.slang",
+                    "restir_gi_initial.slang", "restir_gi_spatial.slang", "restir_initial.slang", "restir_temporal.slang",
+                    "restir_spatial.slang", "rt_reflections.slang",
                     "rt_sun_shadows.slang", "path_trace.slang", "volumetric_inject_scatter.slang",
                     "pbr_transparent.slang", "pbr_oit_store.slang", "slim_gbuffer.slang"
                 };

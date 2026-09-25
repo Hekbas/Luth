@@ -137,12 +137,10 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
         Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sr.shadow;
     }
 
-    // Demodulated irradiance (DI, GI) is remodulated with the surface's own Lambert weight and layer scales: the
-    // same diffuse the analytic loop and the path tracer evaluate (diffuseW is view-only, so it factors out).
+    // Demodulated DI and GI take the surface's own diffuseW and layer scales (view-only, so they factor out).
     float3 diffRemod = albedo.rgb * (surf.diffuseW * surf.baseScale / GI_PI);
 
-    // Local lights: the demodulated ReSTIR DI image (every point, spot and emissive triangle), else the exhaustive
-    // shadowed cluster loop -- the reference the stochastic resolve is scored against.
+    // Local lights: the ReSTIR DI image, else the exhaustive shadowed cluster loop it is scored against.
     if (ubo.restirParams.x > 0.5)
         Lo += diIrradiance.Sample(screenUv).rgb * diffRemod;
     else
@@ -155,8 +153,7 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     if (ubo.restirParams.y > 0.5)
         Lo += giIrradiance.Sample(screenUv).rgb * diffRemod;
 
-    // ReSTIR-DI specular: restir_shade demodulated the Fresnel-weighted lobe by F0 * A + B (slim G-buffer F0 and
-    // roughness, the values this pass shades with); the surface's specAlbedo restores it with the ms factor.
+    // invariant: restir_shade demodulated DI specular by F0 A + B; specAlbedo restores it with the ms factor.
     if (ubo.restirParams.z > 0.0)
         Lo += diSpecular.Sample(screenUv).rgb * surf.specAlbedo * (surf.baseScale * ubo.restirParams.z);
 

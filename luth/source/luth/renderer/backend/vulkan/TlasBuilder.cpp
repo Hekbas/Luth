@@ -341,8 +341,7 @@ namespace Luth
             vkInst.instanceCustomIndex                    = static_cast<u32>(packed.size()) & 0x00FFFFFFu;
             vkInst.mask                                   = (transparent || transmits) ? kVisGlass : kVisSolid;
             vkInst.instanceShaderBindingTableRecordOffset = 0;
-            // Cutout and blended -> FORCE_NO_OPAQUE so rayQuery yields candidates for the shader's alpha / coverage
-            // test; everything else -> FORCE_OPAQUE to hardware-auto-confirm.
+            // Cutout and blended surface as candidates for the shader's coverage test; the rest auto-confirm.
             vkInst.flags                                  = (cutout || transparent)
                 ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
                 : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;

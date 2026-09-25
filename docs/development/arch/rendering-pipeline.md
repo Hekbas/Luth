@@ -7,7 +7,7 @@
 | 0 | GlobalUniforms + IBL irradiance + IBL prefiltered env + BRDF LUT + GTAO sampler + GTAO settings UBO + TLAS handle + full-res environment cube + clamped-energy stats SSBO (9 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 1 | b0: Bindless textures (16384 combined image-samplers) + b1: Canonical sampler array (32 slots, 4 reserved at the front: LinearRepeatAnisoMip / LinearClampAnisoMip / NearestRepeatNoMip / NearestClampNoMip) | b0 on upload-fence retire (UPDATE_AFTER_BIND, partially-bound; deferred via `UploadContext` pump per `texture-async-uploads` v2.8.14). b1 fixed-allocated for canonical samplers at startup; `BindSampler`/`UnbindSampler` LIFO over the remaining slots (UPDATE_AFTER_BIND, partially-bound). |
 | 2 | b0: Material SSBO (16384 entries) + b1: `gMatParams` graph-constant SSBO (16384 × `MAT_GRAPH_STRIDE` = 16 float4) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
-| 3 | LightSSBO (header + flexible PointLightData[], std430; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + shadow map sampler (4 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views — see `forward-plus` v3.0.2) |
+| 3 | LightSSBO (`lights.slang` layout: header + `LocalLightData[]` stable slots + `TriLightData[]` + alias table; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + shadow map sampler (4 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views — see `forward-plus` v3.0.2) |
 | 4 | `BoneMatrixBuffer` SSBO (per-entity skinning blocks) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 5 | `GPUObjectData` SSBO — per-draw transforms/IDs for indirect dispatch | Per render stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO | b0 parity-rewritten per frame (UAB, volComposite rule); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound — the sorted pipeline never statically uses them) |
@@ -34,7 +34,7 @@
 
 > **GPU perf pass + PathTrace gating (`engine-optimization`, v3.5.0).** ReSTIR DI/GI and RT reflections each trace + denoise at **half resolution** behind a default-off `halfResolution` toggle, then a shared `bilateral_upscale.comp` (depth/normal joint-bilateral) resolves back to full. The SVGF chain is scale-aware — it detects half-res from the channel's history-texture extent vs the full denoised image and remaps G-buffer reads via a `gbufferScale` + `dispatchW/H` push constant; the trace shaders carry the matching `GbufCoord`/`SvgfGuide` remap. DiSpecular rides the DI toggle. **Feature/mode gating happens at pass *registration*, not via dead-cull** — this corrects the PT note above ("the raster chain dead-pass-culls" is false): `CullDeadPasses` keeps any pass alive that has attachments **or writes an external (imported) resource**, and every ReSTIR/SVGF/GI/reflections/volumetric pass imports + writes its persistent reservoirs/history/atlases, so the cull can never drop them. So `BuildGraph` skips *registering* the realtime chain when PT is active (`ptEnabled` folds a TLAS-ready check so it implies `ptActive`; a cold boot renders one realtime frame to warm the TLAS); only Deform + cluster/light-assign + TLAS + PathTrace + post run in PT. The same rule gates DiSpec SVGF (on `RestirSettings::specular`) and the GTAO + bloom chains when off — safe with no layout bootstrap because the `VKTexture` ctor leaves un-written color targets in `SHADER_READ_ONLY`, so the consumer binding stays valid and ignores the stale content via its flag (`gtao.enabled`, `bloomStrength`); the bloom add is `bloomStrength`-guarded in `postprocess.frag` for NaN-safety.
 
-> **ReSTIR reuse visibility + post-spatial history (`rt-noise` E3).** Reverses C.1/C.3's pre-spatial history (a documented deviation; RTXDI/Bitterli pipeline shape): temporal now reads **last frame's SPATIAL output** as history, and the spatial pass ends with **one final-visibility rayQuery** on the selected sample — occluded ⇒ `W = 0`, `M` kept (occlusion is information; folded **multiplicatively** into `W`, never into the BASIC denominator, which would break the partition of unity). Because visibility folds in *before* the reservoir becomes history, occluded samples stop persisting for `mCap` frames (the audited shadow lag/leak). Buffer topology per channel collapses from 3 to 2: a single **scratch** reservoir (initial → temporal in-place, Set 2 b2, same-frame lifetime) and the **spatial/history** buffer (temporal reads it at b4, spatial overwrites it at b6 — b4/b6 alias the same per-view Garlic buffer; shade reads b6). The curr/prev ping-pong pair, `frameAbs&1` parity swap, and per-frame `WriteReservoirBindings` rewrite are gone — all Set 2 bindings are stable per-view (UAB kept on b2/b4 only for resize-time rewrites). RG shape: the history buffer is imported ONCE per frame in its true state (`StorageBufferWrite`), `ReadBuffer` in temporal, and the SAME handle threads into spatial's `WriteBuffer` so the solver emits the temporal-read → spatial-write WAR barrier (re-importing would alias distinct nodes). Both spatial passes adopt the initial pass's 5-set layout (Material + Bindless for the cutout alpha test; TLAS already in Set 0 b6; the initial pass's AS-build → COMPUTE barrier covers the later same-queue trace) and carry `geomTableBDA` in their PCs (DI spatial 112 B, GI spatial 104 B; both DI and GI pipelines share fixed 128 B ranges). The DI geometry self-carry (`_pad0-2` = raw depth + oct normal) moved from the temporal tail to the spatial tail; GI spatial already wrote `visPos`/`visNormalPacked`. Saves one reservoir buffer per channel per view (32 B/px DI, 64 B/px GI).
+> **ReSTIR reuse visibility + post-spatial history (`rt-noise` E3).** Reverses C.1/C.3's pre-spatial history (a documented deviation; RTXDI/Bitterli pipeline shape): temporal now reads **last frame's SPATIAL output** as history, and the spatial pass ends with **one final-visibility rayQuery** on the selected sample — occluded ⇒ `W = 0`, `M` kept. **Superseded by single-path-contracts:** BASIC weights with unshadowed domain targets were biased (they darkened the lit side of shadow edges); temporal and spatial reuse now use RTXDI ray-traced bias correction (each domain's target times its visibility of the winner), see "Single-path contracts" below. Because visibility folds in *before* the reservoir becomes history, occluded samples stop persisting for `mCap` frames (the audited shadow lag/leak). Buffer topology per channel collapses from 3 to 2: a single **scratch** reservoir (initial → temporal in-place, Set 2 b2, same-frame lifetime) and the **spatial/history** buffer (temporal reads it at b4, spatial overwrites it at b6 — b4/b6 alias the same per-view Garlic buffer; shade reads b6). The curr/prev ping-pong pair, `frameAbs&1` parity swap, and per-frame `WriteReservoirBindings` rewrite are gone — all Set 2 bindings are stable per-view (UAB kept on b2/b4 only for resize-time rewrites). RG shape: the history buffer is imported ONCE per frame in its true state (`StorageBufferWrite`), `ReadBuffer` in temporal, and the SAME handle threads into spatial's `WriteBuffer` so the solver emits the temporal-read → spatial-write WAR barrier (re-importing would alias distinct nodes). Both spatial passes adopt the initial pass's 5-set layout (Material + Bindless for the cutout alpha test; TLAS already in Set 0 b6; the initial pass's AS-build → COMPUTE barrier covers the later same-queue trace) and carry `geomTableBDA` in their PCs (DI spatial 112 B, GI spatial 104 B; both DI and GI pipelines share fixed 128 B ranges). The DI geometry self-carry (`_pad0-2` = raw depth + oct normal) moved from the temporal tail to the spatial tail; GI spatial already wrote `visPos`/`visNormalPacked`. Saves one reservoir buffer per channel per view (32 B/px DI, 64 B/px GI).
 
 > **Jitter-consistent ReSTIR reconstruction (`rt-noise` E6).** Every ReSTIR pass (DI/GI initial, temporal, spatial, shade) reconstructs the primary surface on the UN-jittered pixel centre: `DejitterReconUV(uv, jitterPx)` returns `uv - jitterPx / viewportSize` (`common/globals.slang`), applied before the `invViewProj` unprojection at all 11 recon sites. Rationale: the jittered depth stores whatever surface lands at the pixel centre under this frame's TAA jitter, a sub-pixel point that wobbles frame to frame; feeding that wobble into reservoir reuse, the DI/GI visibility-ray origins, and the GI bounce origin is what flickered heavily under TAA (stable with TAA off). Reconstructing on the fixed centre makes a static scene map to the same world point every frame, so temporal reuse accumulates. Current sites use `ubo.taaParams.zw`; the DI-temporal prev surface pairs `ubo.prevJitter.xy` with `prevInvViewProjection`. Both shade passes de-jitter too, or the demodulated `E = Li*NdotL*W` mismatches the domain its `W` was normalized on. Zero jitter (TAA off / PathTrace) is an exact passthrough. Deliberate deviation from RTXDI (which keeps the jittered recon and absorbs the wobble via de-jittered motion vectors + NRD + permutation sampling): Luth's motion vectors are already de-jittered and SVGF is weaker than NRD, so the wobble is removed at the source; this also aligns with NRD ReLAX, which requires non-jittered matrices.
 
@@ -422,11 +422,10 @@ Four RG patterns surfaced during recent renderer work — worth knowing before a
 > consumes NO opaque-depth-coupled screen-space input — sun shadow is a per-fragment alpha-tested
 > rayQuery (the `material.slang` seam; CSM branch in CSM mode), point lights via the cluster loop,
 > fog via the froxel atlas at the fragment's depth (`common/froxel.glsl`). **RT visibility is
-> per-ray-class via TLAS instance cull masks** (`GT_VIS_SOLID 0x01` / `GT_VIS_ALL 0x03` in
-> material.slang, mirrored by TlasBuilder): transparent instances pack with mask GLASS (0x02) +
-> FORCE_OPAQUE — shadow-class rays (sun/light visibility, fog shadows) cull to SOLID so glass never
-> blocks light, while world-class rays (GI bounce / reflections / PT) trace ALL and commit glass as
-> an unblended surface (emissive glass feeds the GI bounce, glass shows in reflections). Glass is
+> per-ray-class via TLAS instance cull masks** (`GT_VIS_SOLID 0x01` / `GT_VIS_NONSHADOWING 0x02` /
+> `GT_VIS_ALL 0x03` in material.slang, mirrored by TlasBuilder): instances that transmit or blend carry only
+> NON-SHADOWING, so shadow-class rays (SOLID) never see them; world-class rays trace ALL. Blended instances are
+> FORCE_NO_OPAQUE and pass a ray with probability = coverage (see "Single-path contracts"). Glass is
 > also dropped from the CSM shadow batches. Refractive RT transparency shipped in `dielectric-transmission`
 > (v3.12.0, glass BSDF + Beer-Lambert); colored/absorptive shadows stay a follow-up (shadow rays keep SOLID).
 > **New RG states:** `FragmentStorageRead/Write` (GENERAL + FRAGMENT stage; write carries
@@ -436,6 +435,40 @@ Four RG patterns surfaced during recent renderer work — worth knowing before a
 > state (`FragmentStorageRead`) — an `Undefined` import carries srcStage TOP and lets the clear race
 > the previous frame's resolve reads (WAR); the heads image is bootstrap-transitioned to GENERAL at
 > creation so the frame-0 claim holds.
+
+### Single-path contracts
+
+Normative since `single-path-contracts` (fidelity Phase 2). Every path (forward opaque and transparent, ReSTIR DI/GI,
+RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and visibility through these modules.
+
+- **BSDF** (`common/ggx.slang`, `common/brdf.slang`). One height-correlated Smith term everywhere; VNDF G2/G1 is its
+  sampler weight. The albedo table (Set 0 b3, `brdf_lut.slang`) is baked from `ggx` by VNDF sampling: A, B with
+  F0 * A + B the single-scatter albedo. Multiple scattering: Turquin `1 + F0 (1/E - 1)`, view-only. Layering by
+  view-side albedo scaling: Lambert x `diffuseW = (1 - metallic)(1 - E_dielectric)(1 - transmission)`, base x
+  `sheenScale`, everything under the coat x `coatScale`. `MakeSurfaceBRDF(..., V, ...)` computes these once; no
+  consumer recomposes lobes. A view below the shading normal gets no microfacet lobe (the VNDF pdf is zero there).
+  Supersedes the bit-identical fast-path invariants of `shading-models`.
+- **Sampling** (`common/bsdf_sampling.slang`). Lobe probabilities from the same albedos; `BsdfPdfReflect` is the exact
+  mixture `SampleBSDF` divides by. With subsurface the diffuse slot only enters the random walk.
+- **Lights** (`common/lights.slang`, C++ mirror `LightTypes.h`, checked by `MaterialLayoutGuard` at boot). One 64 B
+  `LocalLightData` for points and spots (radius > 0 = sphere light sampled by area; cast-shadow flag); stable slots
+  per entity (`LightGatherer`, 3-frame quarantine). Frostbite smooth range window. One power alias table over
+  locals and emissive triangles feeds every stochastic consumer (`DrawLight`).
+- **Visibility** (`common/visibility.slang`). The only shadow-ray builder: `Visible` from G-buffer points (epsilon
+  recipe, never below half the normal epsilon), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`).
+  Shadow rays see SOLID only: transmissive and blended surfaces never block light. Raster passes that trace read
+  the TLAS-ready render-graph token (`RtSubsystem::GetTlasToken`); the TLAS is always built.
+- **Ray coverage.** Blended (Transparent/Fade) instances pass world rays with probability = coverage, decoded like the
+  raster fragment's alpha (`BlendCoverage`). The path tracer gives an emitter reached through a glass refraction or
+  a skipped blended surface weight 0 when NEE can reach it, and NEE weight 1 when such a surface lies between.
+- **Hit shading** (`common/hit_shading.slang`). GI and reflection hits: full BSDF toward the vertex that sees them,
+  one light sample, the sun, and the sky only through one BSDF-sampled escape ray (`sky.slang`, Set 0 b7).
+- **Surface authority.** `FinishShadingNormal` (material.slang) is the one normal finish; the slim G-buffer runs the
+  graph decode, vertex colour and `SpecularAA` (Tokuyoshi in alpha^2, 2x kernel, 0.18 cap) and writes `SurfaceF0`
+  (RGBA8 sRGB) for DI.
+- **DI resolve.** `restir_shade` writes the Fresnel-weighted specular (slim F0) divided by F0 * A + B; the forward pass
+  multiplies by `specAlbedo` (adds the ms factor). Diffuse irradiance x `diffuseW * baseScale / pi`. DI denoisers carry
+  no firefly clamp (the path's one control is `diSpecClamp`). Verified by the `contracts` harness suite.
 
 ### Units and exposure
 
