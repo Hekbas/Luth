@@ -18,7 +18,8 @@ namespace Luth
         u32  temporalMCap = 20;          // history clamp multiplier (prev.M <= mCap * curr.M)
         f32  temporalDepthThreshold = 0.05f;
         f32  temporalNormalThreshold = 0.9f;
-        u32  spatialNeighbours = 5;
+        // Two: each costs a bias-correction ray, and 5 measurably biased the chained estimate (-1.3%).
+        u32  spatialNeighbours = 2;
         u32  spatialRadius = 16;
         f32  spatialDepthThreshold = 0.1f;
         f32  spatialNormalThreshold = 0.9f; // min dot(neighbourN, currN); was a hardcoded shader constant

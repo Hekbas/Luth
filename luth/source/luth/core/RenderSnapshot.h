@@ -92,6 +92,9 @@ namespace Luth
         Vec3 color{ 1.0f };
         f32  intensity = 1.0f;
         f32  range = 10.0f;
+        f32  radius = 0.0f;
+        u32  entity = 0;          // light identity for stable GPU slots (LightGatherer)
+        bool castShadows = true;
     };
 
     struct SpotLightSnapshot
@@ -103,6 +106,9 @@ namespace Luth
         f32  range = 10.0f;
         f32  innerConeAngleDeg = 25.0f;        // half-angles; gatherer converts to cosines
         f32  outerConeAngleDeg = 45.0f;
+        f32  radius = 0.0f;
+        u32  entity = 0;                       // light identity for stable GPU slots (LightGatherer)
+        bool castShadows = true;
     };
 
     // ---- Volumetric fog snapshots ----

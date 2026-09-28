@@ -71,6 +71,7 @@ namespace Luth::RG
         D24_Unorm_S8_Uint,
         R32_Uint,
         R16_Uint,     // Slim G-buffer material ID
+        RGBA8_Srgb,   // Slim G-buffer specular F0 (sRGB encode keeps precision at dielectric F0 ~0.04)
     };
 
     struct TextureDesc

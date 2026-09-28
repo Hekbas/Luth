@@ -15,6 +15,8 @@ struct VOut
     [[vk::location(5)]] float4 currClip;
     [[vk::location(6)]] float4 prevClip;
     [[vk::location(7)]] nointerpolation uint materialIndex;
+    [[vk::location(8)]] float4 color;
+    [[vk::location(9)]] float3 worldPos;
 };
 
 [shader("vertex")]
@@ -45,6 +47,9 @@ VOut main(uint vid : SV_VertexID, uint baseInstance : SV_StartInstanceLocation)
     o.T = T; o.B = Bt; o.N = N;
 
     o.materialIndex = obj.materialIndex;
+    o.color    = float4(obj.deformedBufCurr[b + 14u], obj.deformedBufCurr[b + 15u], obj.deformedBufCurr[b + 16u],
+                        obj.deformedBufCurr[b + 17u]);
+    o.worldPos = mul(obj.model, float4(dPos, 1.0)).xyz;
 
     o.currClip = mul(ubo.viewProjection,     mul(obj.model,     float4(dPos,     1.0)));
     o.prevClip = mul(ubo.prevViewProjection, mul(obj.prevModel, float4(dPosPrev, 1.0)));

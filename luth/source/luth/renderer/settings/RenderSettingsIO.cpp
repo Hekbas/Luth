@@ -173,6 +173,9 @@ namespace Luth
         constexpr const char* k_Emissive    = "emissiveLights";
         constexpr const char* k_RenderMode  = "renderMode";
         constexpr const char* k_Harness     = "harness";   // never saved; see HarnessRenderSettings
+        constexpr const char* k_Schema      = "schema";
+        // 2: DI reuse with 2 spatial neighbours and no DI denoiser firefly clamp (both measured biased before).
+        constexpr i32         k_SchemaVersion = 2;
 
         json ToJson(const RenderingSystem& rs)
         {
@@ -197,6 +200,7 @@ namespace Luth
             SaveSub(j, k_Emissive,     rs.GetEmissiveLightSettings());
             j[k_RenderMode] = static_cast<i32>(rs.GetRenderMode());
             SaveSub(j, k_Harness,      HarnessRenderSettings::Get());
+            j[k_Schema] = k_SchemaVersion;
             return j;
         }
 
@@ -247,6 +251,13 @@ namespace Luth
             if (j.contains(k_RenderMode))
                 rs.SetRenderMode(static_cast<RenderMode>(
                     j.value(k_RenderMode, static_cast<i32>(rs.GetRenderMode()))));
+            // Values a pre-2 file saved for these fields were the biased defaults, not choices: reset them.
+            if (j.value(k_Schema, 1) < 2)
+            {
+                rs.GetRestirSettings().spatialNeighbours = RestirSettings{}.spatialNeighbours;
+                rs.GetSvgfSettings().antiFireflySigma = 0.0f;
+                rs.GetSvgfDiSpecSettings().antiFireflySigma = 0.0f;
+            }
         }
     }
 

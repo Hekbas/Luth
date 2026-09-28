@@ -85,6 +85,7 @@ namespace Luth
         // Sequence state. Per-pixel luminance moments over the static window (frames before the first
         // event) give temporal noise; per-frame means give the event response.
         std::vector<f64> m_SeqMean, m_SeqM2;
+        std::vector<f64> m_SeqSumRgb;   // per-pixel RGB sum over the static window (--hdr = its time average)
         std::vector<f64> m_SeqFrameLum;
         u32  m_SeqFrame = 0, m_SeqStaticN = 0;
         bool m_SeqDone  = false;

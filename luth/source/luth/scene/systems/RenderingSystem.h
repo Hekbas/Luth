@@ -117,6 +117,8 @@ namespace Luth
         Vec4 skyParams;
         Vec4 sunDisk;
         Vec4 sunToward;
+        // Geometry-table address (lo, hi) for raster rays' alpha confirm; frame index seeds coverage hashes.
+        u32  geomTableLo = 0, geomTableHi = 0, frameIndex = 0, _geomPad1 = 0;
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the
@@ -178,6 +180,7 @@ namespace Luth
         RG::ResourceHandle roughness;  // R8:    perceptual roughness
         RG::ResourceHandle motion;     // RG16F: NDC delta (currNDC - prevNDC)
         RG::ResourceHandle materialID; // R16U:  bindless material slot
+        RG::ResourceHandle specularF0; // RGBA8 sRGB: SurfaceF0, the DI resolve's Fresnel reflectance
     };
 
     struct SelectionMaskOutput {
@@ -385,12 +388,13 @@ namespace Luth
         RestirSettings       m_RestirSettings;
         RestirGiSettings     m_RestirGiSettings;
         SlangParitySettings   m_SlangParitySettings;
-        SvgfSettings         m_SvgfSettings;
+        // DI denoisers: no firefly clamp (it removed ~half the direct light in an enclosed scene).
+        SvgfSettings         m_SvgfSettings{ .antiFireflySigma = 0.0f };
         // GI denoiser defaults: lower history cap + shorter temporal alpha + one more a-trous level.
         SvgfSettings         m_SvgfGiSettings{ .alphaColor = 0.3f, .alphaMoments = 0.3f, .historyCap = 16u, .atrousIterations = 6u };
         // Specular denoiser: fewer a-trous levels (preserve mirror sharpness), moderate temporal alpha.
         SvgfSettings         m_SvgfSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .atrousIterations = 3u };
-        SvgfSettings         m_SvgfDiSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .atrousIterations = 3u };  // ReSTIR-DI specular
+        SvgfSettings         m_SvgfDiSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .antiFireflySigma = 0.0f, .atrousIterations = 3u };  // ReSTIR-DI specular
         PathTraceSettings    m_PathTraceSettings;
         ReflectionsSettings  m_ReflectionsSettings;
         EmissiveLightSettings m_EmissiveLightSettings;

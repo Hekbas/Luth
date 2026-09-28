@@ -7,13 +7,13 @@ import material;
 import material_bindings_raster;  // GetMaterial + RasterFetch + RtConfirmAlphaCandidates (Set 1/2)
 import mat_graph_registry;        // EvalGraphVariant: stock decode (variant 0) or the project's graph override
 import pbr_lighting;              // ComputeShadowCSM / EvalClusteredLights / EvalIblAmbient / LoadDirLight + GI_PI
-import brdf;                      // EvalBRDFTimesNdotL
+import brdf;                      // SurfaceBRDF + EvalSurfBRDFTimesNdotL
 import restir_common;            // DirectionalLightData
 import froxel;
+import visibility;
 
-// Set 0 b6: TLAS (RtSubsystem keeps a persistent empty TLAS bound; this static read is never null).
+// Set 0 b6: TLAS via visibility (RtSubsystem keeps a persistent empty TLAS bound; a static read is never null).
 // Set 6 b0: resolved volumetric in-scatter atlas (b1/b2 are the OIT heads/nodes; pbr_oit_store only).
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 [[vk::binding(0, 6)]] Sampler3D volInScatter;
 // b3: pre-transparent scene copy (opaque + fog) for screen-space refraction; partially-bound (glass only).
 [[vk::binding(3, 6)]] Sampler2D refractionBackdrop;
@@ -28,21 +28,14 @@ public struct TransparentPC
 
 public static const uint TRANSPARENT_FLAG_FOG = 1u;
 
-// 1-spp alpha-tested sun-shadow ray at the transparent fragment's own position (the screen-space R8 mask
-// is opaque-depth-coupled, wrong for glass). Same epsilons as rt_sun_shadows.
+// Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
 float TraceSunShadow(float3 worldPos, float3 N)
 {
     if (ubo.shadowBias.x < 0.0) return 1.0;   // shadows globally disabled
-    DirectionalLightData dl = LoadDirLight();
-    float3 L     = normalize(-dl.direction);
-    float  NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) return 0.0;
-    float3 origin = worldPos + N * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.1)) + L * ubo.rtShadowParams.y;
-    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = L; ray.TMax = 10000.0;
-    RayQuery<RAY_FLAG_NONE> rq;
-    rq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-    RtConfirmAlphaCandidates(rq, pc.geomTable);
-    return (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
+    float3 L = normalize(-LoadDirLight().direction);
+    if (dot(N, L) <= 0.0) return 0.0;
+    RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    return Visible(alpha, worldPos, N, L, 1.0e30) ? 1.0 : 0.0;
 }
 
 // Full transparent radiance: sun + clustered point lights + IBL + emission, fogged at the fragment's
@@ -67,12 +60,10 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     mi.baseColor *= vertexColor;   // per-vertex color modulates albedo (matches the opaque path); white = no-op
     if (mi.baseColor.a < m.alphaCutoff) discard;
 
-    float3 nrm = ((m.flags & FLAG_HAS_NORMAL) != 0u)
-               ? ApplyNormalMap<RasterFetch>(m, uv0, uv1, T, B, N, rf)
-               : normalize(N);
-    if (any(mi.normal != float3(0.0, 0.0, 1.0)))
-        nrm = ApplyTangentNormal(mi.normal, T, B, N);
+    float3 nrm = FinishShadingNormal<RasterFetch>(mi, m, uv0, uv1, T, B, N, true, rf);
     if (!frontFacing) nrm = -nrm;
+    mi.roughness = SpecularAA(mi.roughness, nrm, ubo.specAaParams.xy);
+    if (mi.clearcoat > 0.0) mi.clearcoatRoughness = SpecularAA(mi.clearcoatRoughness, nrm, ubo.specAaParams.xy);
 
     // ShadeMode debug overrides for the material-channel modes (alpha 1.0). Screen-space / opaque-coupled
     // modes (AO, cascades, raw GI/DI/reflection, entityID) do not apply to transparent fragments: the
@@ -88,8 +79,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     float3 V  = normalize(ubo.cameraPos - worldPos);
     float3 Lo = float3(0.0);
 
-    // Shared BRDF surface (base + clear-coat + anisotropy); transparent skips the opaque spec-AA pass.
-    SurfaceBRDF surf = MakeSurfaceBRDF(nrm, T, B, true, mi.baseColor.rgb, mi.metallic, mi.roughness, mi.specular,
+    // Shared BRDF surface (base + clear-coat + anisotropy).
+    SurfaceBRDF surf = MakeSurfaceBRDF(nrm, T, B, true, V, mi.baseColor.rgb, mi.metallic, mi.roughness, mi.specular,
                                        mi.clearcoat, mi.clearcoatRoughness, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
@@ -100,7 +91,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     float3 dirRadiance = dl.color * dl.intensity;
     Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sunVis;
 
-    Lo += EvalClusteredLights(fragCoord, worldPos, V, surf, false);
+    RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    Lo += EvalClusteredLights(alpha, fragCoord, worldPos, V, surf);
 
     IblResult ibl = EvalIblAmbient(surf, V, mi.occlusion, ubo.iblIntensity, 1.0);
     float3 color = ibl.ambient + Lo + emission;

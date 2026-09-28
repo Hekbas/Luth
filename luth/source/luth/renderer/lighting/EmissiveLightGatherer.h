@@ -26,6 +26,9 @@ namespace Luth
         static u32 PendingTextureAverages();
 
     private:
-        u64 m_LastHash = 0;   // emissive-instance + point-power state hash; skip rebuild when unchanged
+        u64 m_LastHash = 0;   // emissive-instance state hash; skip the triangle rebuild when unchanged
     };
+
+    // Power alias table over every local light and emissive triangle (GatheredLights::alias / totalPower).
+    void BuildLightAliasTable(GatheredLights& lights);
 }

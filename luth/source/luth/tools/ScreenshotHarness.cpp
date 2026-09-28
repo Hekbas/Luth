@@ -3,6 +3,7 @@
 
 #include "luth/scene/Scene.h"
 #include "luth/scene/Components.h"
+#include "luth/scene/Entity.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
 #include "luth/renderer/RenderPipeline.h"
@@ -484,6 +485,11 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (!ReadHdr()) return false;
+        // After a sequence the capture is the static window's time average, so estimators can be scored for bias.
+        if (m_SeqStaticN > 0 && m_SeqSumRgb.size() == m_HdrLinear.size() / 4 * 3)
+            for (size_t i = 0; i < m_SeqSumRgb.size() / 3; ++i)
+                for (u32 c = 0; c < 3; ++c)
+                    m_HdrLinear[i * 4 + c] = static_cast<f32>(m_SeqSumRgb[i * 3 + c] / f64(m_SeqStaticN));
         if (m_Spec.hdrPath.empty()) return true;   // scoring only; no file was asked for
 
         const auto parent = m_Spec.hdrPath.parent_path();
@@ -596,6 +602,17 @@ namespace Luth
         else if (kind == "ev-down") hs.evOffset -= 3.0f;
         else if (kind == "sun-off") hs.sun = 0.0f;
         else if (kind == "sun-on")  hs.sun = 1.0f;
+        // disable:<tag> / enable:<tag> toggle tagged entities (light-slot stability scoring).
+        else if (kind.rfind("disable:", 0) == 0 || kind.rfind("enable:", 0) == 0)
+        {
+            const bool enable = kind[0] == 'e';
+            const std::string tag = kind.substr(kind.find(':') + 1);
+            u32 hits = 0;
+            if (Scene* scene = SystemRegistry::GetScene())
+                for (auto [e, t] : scene->Registry().view<Component::Tag>().each())
+                    if (t.Value == tag) { Entity(e, scene).SetActive(enable); ++hits; }
+            if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: sequence event '{}' matched no entity", kind);
+        }
         else LH_CORE_ERROR("ScreenshotHarness: unknown sequence event '{}'", kind);
         LH_CORE_INFO("ScreenshotHarness: sequence frame {}: {}", m_SeqFrame, kind);
     }
@@ -610,8 +627,12 @@ namespace Luth
 
         const u32 firstEvent = m_Spec.seqEvents.empty() ? m_Spec.seqFrames : m_Spec.seqEvents.front().first;
         const bool inStatic = m_SeqFrame <= firstEvent;
-        if (m_SeqMean.empty()) { m_SeqMean.assign(n, 0.0); m_SeqM2.assign(n, 0.0); }
+        if (m_SeqMean.empty()) { m_SeqMean.assign(n, 0.0); m_SeqM2.assign(n, 0.0); m_SeqSumRgb.assign(n * 3, 0.0); }
         if (inStatic) ++m_SeqStaticN;
+
+        if (inStatic)
+            for (size_t i = 0; i < n; ++i)
+                for (u32 c = 0; c < 3; ++c) m_SeqSumRgb[i * 3 + c] += m_HdrLinear[i * 4 + c];
 
         f64 sum = 0.0; u32 cnt = 0;
         for (size_t i = 0; i < n; ++i)

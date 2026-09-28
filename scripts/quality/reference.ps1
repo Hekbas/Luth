@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | temporal | scenes
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | temporal | scenes
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -38,8 +38,10 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $rows = New-Object System.Collections.ArrayList
 
+# LuthShot finds the engine root (and so the shaders it compiles) from its working directory: pin it to this
+# checkout, or a capture from another worktree's shell silently measures that worktree's shaders.
 function Invoke-Shot([string[]] $argv, [string] $log) {
-    $p = Start-Process $exe -ArgumentList $argv -Wait -PassThru -WindowStyle Hidden `
+    $p = Start-Process $exe -ArgumentList $argv -WorkingDirectory $repo -Wait -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     return $p.ExitCode
 }
@@ -285,6 +287,101 @@ if ($Suites -contains 'signal') {
         $worst = 0.0
         for ($f = 23; $f -le 30; $f++) { $worst = [math]::Max($worst, [math]::Abs($a.frames[$f] / $b.frames[$f] - 1)) }
         Add-Row 'signal' 'exposure step EV+3' 'max |step / steady - 1|, frames 3-10 after' ([math]::Round($worst, 5)) '<= 0.01' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.01))
+    }
+}
+
+# ---- Single-path contracts: every path evaluates the same BSDF, lights and visibility ----
+if ($Suites -contains 'contracts') {
+    $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
+    $rois = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_contract_rois.json') -Raw | ConvertFrom-Json
+    function Roi-Lum([string] $file, [string[]] $list) {
+        $j = (& python $hdrStats $file @list) | ConvertFrom-Json
+        return @($j.rois | ForEach-Object { $_ })
+    }
+
+    # Furnace spheres the raster cannot pass by construction (F0 = 0.5 metal, coat, sheen) plus the F0 = 1 ends,
+    # scored against the path tracer: disc mean, and ring means so a grazing-angle error cannot hide in the disc.
+    $roi = '0.5,0.5,0.415'
+    foreach ($name in 'qa_sphere_metal50_r50', 'qa_sphere_coat_r50', 'qa_sphere_sheen_r50', 'qa_sphere_metal_r10', 'qa_sphere_metal_r100') {
+        $base = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
+                  '--env', $uniformEnv, '--roi', $roi)
+        # --compare reads RGBE; the ring scoring reads the float .pfm twins.
+        $ref = "$Out\$name.pt.hdr"; $refF = "$Out\$name.pt.pfm"; $tst = "$Out\$name.raster.pfm"
+        $c1 = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $ref)) "$Out\$name.pt.log"
+        $c1 = [math]::Max($c1, (Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $refF)) "$Out\$name.ptf.log"))
+        # Raster with ReSTIR GI off: the split-sum path carries the environment, so this scores the BSDF itself; the
+        # half-res GI estimator's own bias is recorded by the fixtures suite's default-pipeline spheres.
+        $c2 = Invoke-Shot ($base + @('--set', 'restirGi.enabled=0', '--frames', '32', '--hdr', $tst, '--compare', $ref,
+                                     '--metrics', "$Out\$name.json")) "$Out\$name.raster.log"
+        $m = Read-Json "$Out\$name.json"
+        $discs = @('0.5,0.5,0.15', '0.5,0.5,0.30', '0.5,0.5,0.415')
+        $rr = Roi-Lum $refF $discs; $rt = Roi-Lum $tst $discs
+        $worst = 0.0
+        for ($k = 0; $k -lt 3; $k++) {
+            $inR = if ($k -eq 0) { 0.0 } else { $rr[$k - 1].meanLum * $rr[$k - 1].pixels }
+            $inT = if ($k -eq 0) { 0.0 } else { $rt[$k - 1].meanLum * $rt[$k - 1].pixels }
+            $nIn = if ($k -eq 0) { 0 } else { $rr[$k - 1].pixels }
+            $ringR = ($rr[$k].meanLum * $rr[$k].pixels - $inR) / ($rr[$k].pixels - $nIn)
+            $ringT = ($rt[$k].meanLum * $rt[$k].pixels - $inT) / ($rt[$k].pixels - $nIn)
+            $worst = [math]::Max($worst, [math]::Abs($ringT / $ringR - 1))
+        }
+        $code = [math]::Max($c1, $c2)
+        Add-Row 'contracts' $name 'raster/PT lumRatio' ([math]::Round($m.meanLumRatio, 4)) '1+/-0.02' (Status-For $code ([math]::Abs($m.meanLumRatio - 1) -le 0.02)) ("relMSE {0:N4}" -f $m.relMSE)
+        Add-Row 'contracts' $name 'worst ring raster/PT' ([math]::Round($worst, 4)) '<=0.03' (Status-For $code ($worst -le 0.03))
+    }
+
+    # DI estimator: ReSTIR DI time-averaged over 64 frames (full-res, no denoiser, no clamp, no boiling filter,
+    # no TAA) against the exhaustive shadowed cluster loop on the same pixels. Then the default pipeline's
+    # denoise/upsample bias, recorded against the same loop.
+    $diScene = Join-Path $sceneDir 'qa_di_lights.luth'
+    $diBase  = @($Project, '--scene', $diScene, '--width', '480', '--height', '360', '--set', 'renderMode=0',
+                 '--set', 'harness.sky=0', '--set', 'reflections.enabled=0', '--set', 'restirGi.enabled=0',
+                 '--set', 'postProcess.taaEnabled=0')
+    $raw = @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
+             '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0')
+    $loop = "$Out\qa_di_lights.loop.hdr"
+    $c1 = Invoke-Shot ($diBase + @('--set', 'restirDi.enabled=0', '--frames', '16', '--hdr', $loop)) "$Out\qa_di_lights.loop.log"
+    $c2 = Invoke-Shot ($diBase + $raw + @('--frames', '16', '--sequence', "$Out\qa_di_lights.seq.json", '--seq-frames', '64',
+                                         '--hdr', "$Out\qa_di_lights.est.pfm", '--compare', $loop, '--metrics', "$Out\qa_di_lights.est.json")) "$Out\qa_di_lights.est.log"
+    $c3 = Invoke-Shot ($diBase + @('--frames', '48', '--hdr', "$Out\qa_di_lights.default.pfm", '--compare', $loop,
+                                   '--metrics', "$Out\qa_di_lights.default.json")) "$Out\qa_di_lights.default.log"
+    $e = Read-Json "$Out\qa_di_lights.est.json"; $d = Read-Json "$Out\qa_di_lights.default.json"
+    if ($e) { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' ([math]::Round($e.meanLumRatio, 4)) '1+/-0.01' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($e.meanLumRatio - 1) -le 0.01)) ("relMSE {0:N4}" -f $e.relMSE) }
+    if ($d) { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' ([math]::Round($d.meanLumRatio, 4)) 'record' (Status-For ([math]::Max($c1, $c3)) $true) ("relMSE {0:N4}" -f $d.relMSE) }
+
+    # Spot shadows on every receiver class: the slab covers the whole cone, so floor, transparent quad and fog below
+    # it must go dark; each ROI is divided by the castShadows = false twin (which must itself be lit).
+    $spotLum = @{}
+    foreach ($v in 'qa_spot_shadow', 'qa_spot_noshadow') {
+        $f = "$Out\$v.pfm"
+        $c = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir "$v.luth"), '--width', '320', '--height', '240',
+                           '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'volumetric.rtShadows=1',
+                           '--frames', '48', '--hdr', $f) "$Out\$v.log"
+        $l = Roi-Lum $f @(($rois.spot.floor -join ','), ($rois.spot.quad -join ','), ($rois.spot.fog -join ','))
+        $spotLum[$v] = @{ code = $c; floor = $l[0].meanLum; quad = $l[1].meanLum; fog = $l[2].meanLum }
+    }
+    foreach ($r in 'floor', 'quad', 'fog') {
+        $lit = $spotLum['qa_spot_noshadow'][$r]; $sh = $spotLum['qa_spot_shadow'][$r]
+        $ratio = if ($lit -gt 0) { $sh / $lit } else { $null }
+        $code = [math]::Max($spotLum['qa_spot_shadow'].code, $spotLum['qa_spot_noshadow'].code)
+        Add-Row 'contracts' "spot shadow: $r" 'shadowed / unshadowed' ([math]::Round($ratio, 4)) '<=0.05' (Status-For $code ($lit -gt 1e-4 -and $ratio -le 0.05)) ("lit {0:N5}" -f $lit)
+    }
+
+    # Light-slot stability: PointA disabled at frame 20, re-enabled at 40; PointB's pool must not move beyond its
+    # own static noise. Raw estimator (no denoiser history to smear a wrong light over frames). Validation-clean
+    # is the run's exit code.
+    $b = $rois.slots.b -join ','
+    $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_light_slots.luth'), '--width', '320', '--height', '240',
+                       '--set', 'renderMode=0', '--set', 'harness.sky=0', '--roi', $b, '--frames', '32') + $raw + @(
+                       '--sequence', "$Out\qa_light_slots.seq.json", '--seq-frames', '60',
+                       '--seq-event', '20:disable:PointA', '--seq-event', '40:enable:PointA')) "$Out\qa_light_slots.log"
+    $seq = Read-Json "$Out\qa_light_slots.seq.json"
+    if ($seq) {
+        $f = @($seq.frames); $ref0 = ($f[10..19] | Measure-Object -Average).Average
+        $static = ($f[10..19] | ForEach-Object { [math]::Abs($_ / $ref0 - 1) } | Measure-Object -Maximum).Maximum
+        $after  = ($f[20..59] | ForEach-Object { [math]::Abs($_ / $ref0 - 1) } | Measure-Object -Maximum).Maximum
+        $tol = [math]::Max(0.01, 2.0 * $static)
+        Add-Row 'contracts' 'light slots: PointB across remove/add' 'max |frame/ref - 1|' ([math]::Round($after, 5)) ("<={0:N4}" -f $tol) (Status-For $c ($after -le $tol)) ("static {0:N5}" -f $static)
     }
 }
 

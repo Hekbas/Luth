@@ -396,6 +396,7 @@ namespace Luth
                 VK_FORMAT_R8_UNORM,       // SlimRoughness
                 VK_FORMAT_R16G16_SFLOAT,  // SlimMotion     (NDC delta)
                 VK_FORMAT_R16_UINT,       // SlimMaterialID
+                VK_FORMAT_R8G8B8A8_SRGB,  // SlimSpecularF0
             };
             cfg.depthFormat   = VK_FORMAT_D32_SFLOAT;
             cfg.depthTest     = true;
@@ -963,6 +964,7 @@ namespace Luth
             RG::ResourceHandle roughnessTex;
             RG::ResourceHandle motionTex;
             RG::ResourceHandle materialIDTex;
+            RG::ResourceHandle specularF0Tex;
             RG::ResourceHandle depthTex;
             RG::BufferHandle   indirectBuf;
         };
@@ -990,6 +992,7 @@ namespace Luth
                 data.roughnessTex  = importColor(view->targets->GetSlimRoughness(),  "SlimRoughness",  RG::TextureFormat::R8_Unorm);
                 data.motionTex     = importColor(view->targets->GetSlimMotion(),     "SlimMotion",     RG::TextureFormat::RG16_Float);
                 data.materialIDTex = importColor(view->targets->GetSlimMaterialID(), "SlimMaterialID", RG::TextureFormat::R16_Uint);
+                data.specularF0Tex = importColor(view->targets->GetSlimSpecularF0(), "SlimSpecularF0", RG::TextureFormat::RGBA8_Srgb);
 
                 // Clear values: encoded up-vector for normal, max roughness, zero motion, null matID.
                 VkClearValue normalClear{};     normalClear.color.float32[0] = 0.5f; normalClear.color.float32[1] = 0.5f;
@@ -1001,6 +1004,7 @@ namespace Luth
                 data.roughnessTex  = builder.Write(data.roughnessTex,  VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, roughnessClear);
                 data.motionTex     = builder.Write(data.motionTex,     VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, motionClear);
                 data.materialIDTex = builder.Write(data.materialIDTex, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, materialIDClear);
+                data.specularF0Tex = builder.Write(data.specularF0Tex, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, VkClearValue{});
 
                 // Depth: LOAD prepass depth, keep storing (downstream GTAO/Geometry passes still
                 // need it). EQUAL test in the pipeline; depthWrite=false -> SceneDepth contents
@@ -1012,6 +1016,7 @@ namespace Luth
                 output.roughness  = data.roughnessTex;
                 output.motion     = data.motionTex;
                 output.materialID = data.materialIDTex;
+                output.specularF0 = data.specularF0Tex;
             },
             [this](SlimGBufferData& data, RG::RenderPassContext& ctx)
             {
@@ -1207,6 +1212,9 @@ namespace Luth
         rg.AddPass<GeometryPassData>("GeometryPass",
             [&, sceneDepth](GeometryPassData& data, RG::RenderPassBuilder& builder)
             {
+                // Shadow rays from the exhaustive light loop (and any fragment ray query) read the TLAS.
+                if (m_Pipeline->GetRt().GetTlasToken().IsValid())
+                    builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 const auto* view = m_Pipeline->GetCurrentView();
                 RG::TextureDesc desc;
                 desc.name   = "SceneColor";

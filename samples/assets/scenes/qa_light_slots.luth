@@ -1,0 +1,173 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 1.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": -0.2630344058337938
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fb000000-0000-4000-9000-00000000006d",
+   "transform": {
+    "position": [
+     0.0,
+     4.0,
+     6.0
+    ],
+    "rotation": [
+     -30.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.01,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 55.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Floor",
+   "uuid": "fb000000-0000-4000-9000-00000000006e",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -90.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     6.0,
+     6.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-00000000001f",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "PointA",
+   "uuid": "fb000000-0000-4000-9000-00000000006f",
+   "transform": {
+    "position": [
+     -3.0,
+     0.8,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "pointLight": {
+    "color": [
+     1.0,
+     0.6,
+     0.3
+    ],
+    "intensity": 4.0,
+    "range": 2.5
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "PointB",
+   "uuid": "fb000000-0000-4000-9000-000000000070",
+   "transform": {
+    "position": [
+     3.0,
+     0.8,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "pointLight": {
+    "color": [
+     0.3,
+     0.6,
+     1.0
+    ],
+    "intensity": 4.0,
+    "range": 2.5
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "PointC",
+   "uuid": "fb000000-0000-4000-9000-000000000071",
+   "transform": {
+    "position": [
+     0.0,
+     0.8,
+     -2.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "pointLight": {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "intensity": 2.0,
+    "range": 2.5
+   }
+  }
+ ]
+}

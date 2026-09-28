@@ -17,6 +17,7 @@ namespace Luth
         m_SlimRoughness  = Texture::Create(width, height, TextureFormat::R8);
         m_SlimMotion     = Texture::Create(width, height, TextureFormat::RG16F);
         m_SlimMaterialID = Texture::Create(width, height, TextureFormat::R16_Uint);
+        m_SlimSpecularF0 = Texture::Create(width, height, TextureFormat::RGBA8_Srgb);
 
         // Named so a validation layout/format complaint identifies the target instead of a bare handle.
         m_SceneColor->SetDebugName("SceneColor");
@@ -29,6 +30,7 @@ namespace Luth
         m_SlimRoughness->SetDebugName("SlimRoughness");
         m_SlimMotion->SetDebugName("SlimMotion");
         m_SlimMaterialID->SetDebugName("SlimMaterialID");
+        m_SlimSpecularF0->SetDebugName("SlimSpecularF0");
     }
 
     void FrameTargets::Resize(u32 width, u32 height)

@@ -5,8 +5,9 @@ import globals;
 import material;
 import material_bindings_raster;   // RasterFetch (Set 1 bindless, Set 2 material SSBO)
 import pbr_lighting;               // ComputeShadowCSM / EvalClusteredLights / EvalIblAmbient + GI_PI
-import brdf;                       // EvalBRDFTimesNdotL
+import brdf;                       // SurfaceBRDF + EvalSurfBRDFTimesNdotL + the albedo table
 import restir_common;              // DirectionalLightData
+import visibility;                 // GlobalGeomTable (cutout alpha on cluster-loop shadow rays)
 
 // Set 0 b4/b5: GTAO buffer + settings (b1-b3 IBL via pbr_lighting; b0 globals).
 [[vk::binding(4, 0)]] Sampler2D gtaoTex;
@@ -47,18 +48,6 @@ public struct FOut
     [[vk::location(1)]] public uint   entityID : SV_Target1;
 };
 
-// Karis mobile EnvBRDFApprox with F0 = 1 (rho = A + B): remodulates the ReSTIR DI-spec signal that
-// restir_shade.slang demodulated by the same scalar; keep the two in lockstep.
-float DiSpecRho(float NoV, float rough)
-{
-    float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-    float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-    float4 r  = rough * c0 + c1;
-    float  a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
-    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    return ab.x + ab.y;
-}
-
 // RT sun-shadow visibility: samples the per-view R8 mask at screen UV (no cascade selection in RT mode).
 ShadowResult ComputeShadowRT(float2 uv)
 {
@@ -89,13 +78,8 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     // Cutout discard (Cutout: alphaCutoff > 0; Opaque: 0).
     if (mi.baseColor.a < m.alphaCutoff) discard;
 
-    // World shading normal: normal-mapped (two-sided flipped) or the interpolated vertex normal.
-    float3 N = ((m.flags & FLAG_HAS_NORMAL) != 0u)
-             ? ApplyNormalMap<RasterFetch>(m, i.uv0, i.uv1, i.T, i.B, i.N, rf)
-             : normalize(i.normal);
-    // A graph driving Output.normal overrides the map/vertex normal (tangent space; identity (0,0,1) = no-op).
-    if (any(mi.normal != float3(0.0, 0.0, 1.0)))
-        N = ApplyTangentNormal(mi.normal, i.T, i.B, i.N);
+    // The finished shading normal, the same function the slim G-buffer and the RT hit run (two-sided flipped).
+    float3 N = FinishShadingNormal<RasterFetch>(mi, m, i.uv0, i.uv1, i.T, i.B, i.N, true, rf);
     if (!frontFacing) N = -N;
 
     float4 albedo    = mi.baseColor;
@@ -103,16 +87,9 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     float  metallic  = mi.metallic;
     float  roughness = mi.roughness;
 
-    // Tokuyoshi 2019 geometric specular AA: screen-space normal curvature lifted into roughness (base + coat).
-    float ccRough = mi.clearcoatRoughness;
-    if (ubo.specAaParams.x != 0.0)
-    {
-        float3 dNdu = ddx(N); float3 dNdv = ddy(N);
-        float  sigma2   = ubo.specAaParams.y * ubo.specAaParams.y;
-        float  variance = sigma2 * (dot(dNdu, dNdu) + dot(dNdv, dNdv));
-        roughness = clamp(sqrt(roughness * roughness + variance), 0.04, 1.0);
-        if (mi.clearcoat > 0.0) ccRough = clamp(sqrt(ccRough * ccRough + variance), 0.04, 1.0);
-    }
+    // Geometric specular AA at the authority's roughness (the slim G-buffer runs the same function).
+    roughness = SpecularAA(roughness, N, ubo.specAaParams.xy);
+    float ccRough = (mi.clearcoat > 0.0) ? SpecularAA(mi.clearcoatRoughness, N, ubo.specAaParams.xy) : mi.clearcoatRoughness;
 
     // Shade-mode overrides.
     if (i.shadeMode == 1u)  { o.color = float4(albedo.rgb, 1.0);      return o; }   // Unlit
@@ -147,7 +124,7 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     float2 screenUv = fragCoord.xy / ubo.viewportSize;
 
     // Shared BRDF surface (base + clear-coat + anisotropy); T/B from the interpolated tangent frame.
-    SurfaceBRDF surf = MakeSurfaceBRDF(N, i.T, i.B, true, albedo.rgb, metallic, roughness, mi.specular,
+    SurfaceBRDF surf = MakeSurfaceBRDF(N, i.T, i.B, true, V, albedo.rgb, metallic, roughness, mi.specular,
                                        mi.clearcoat, ccRough, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, true, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
@@ -160,29 +137,25 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
         Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sr.shadow;
     }
 
-    // Punctual lights: demodulated ReSTIR DI image (points only), else the Forward+ cluster loop. Remodulate
-    // by diffuse albedo / PI (metals carry no Lambertian diffuse). Spots aren't in the DI reservoir, so when
-    // DI is on we still run the cluster loop for spots only; when off, the loop does points + spots.
+    // Demodulated DI and GI take the surface's own diffuseW and layer scales (view-only, so they factor out).
+    float3 diffRemod = albedo.rgb * (surf.diffuseW * surf.baseScale / GI_PI);
+
+    // Local lights: the ReSTIR DI image, else the exhaustive shadowed cluster loop it is scored against.
     if (ubo.restirParams.x > 0.5)
-    {
-        Lo += diIrradiance.Sample(screenUv).rgb * (albedo.rgb * (1.0 - metallic) / GI_PI);
-        Lo += EvalClusteredLights(fragCoord, i.worldPos, V, surf, true);
-    }
+        Lo += diIrradiance.Sample(screenUv).rgb * diffRemod;
     else
-        Lo += EvalClusteredLights(fragCoord, i.worldPos, V, surf, false);
+    {
+        RasterAlphaConfirm alpha; alpha.geomTable = GlobalGeomTable();
+        Lo += EvalClusteredLights(alpha, fragCoord, i.worldPos, V, surf);
+    }
 
     // ReSTIR GI: demodulated indirect diffuse, added on top (independent of the DI gate).
     if (ubo.restirParams.y > 0.5)
-        Lo += giIrradiance.Sample(screenUv).rgb * (albedo.rgb * (1.0 - metallic) / GI_PI);
+        Lo += giIrradiance.Sample(screenUv).rgb * diffRemod;
 
-    // ReSTIR-DI specular: demodulated F0-free lobe, remodulated by DiSpecRho (restir_shade divided it
-    // out so the denoiser never sees the roughness/view response) and the per-pixel F0.
+    // invariant: restir_shade demodulated DI specular by F0 A + B; specAlbedo restores it with the ms factor.
     if (ubo.restirParams.z > 0.0)
-    {
-        float3 F0  = lerp(float3(surf.dielectricF0), albedo.rgb, metallic);
-        float  NoV = max(dot(N, V), 1.0e-4);
-        Lo += diSpecular.Sample(screenUv).rgb * (DiSpecRho(NoV, roughness) * ubo.restirParams.z) * F0;
-    }
+        Lo += diSpecular.Sample(screenUv).rgb * surf.specAlbedo * (surf.baseScale * ubo.restirParams.z);
 
     // Per-pixel sky visibility, for free, from two things already in this shader: ReSTIR GI carries the
     // OCCLUDED sky irradiance and the IBL convolution is the UNOCCLUDED value of the same integral, so

@@ -157,6 +157,7 @@
 | v3.16.0 | `signal-correctness` | Fidelity Phase 1: colour textures decode from sRGB by role (`*_SRGB`, linear-light mips), photometric lights with per-view EV100 and pre-exposure at the emitters (histories rescaled, one firefly clamp per path with clamped-energy stats), one AgX display transform, scene-owned sky with the sun extracted once; v1 content converts at EV 14. Gates: grey patches 0.27%, x100 scale relMSE 6e-10, sun once -0.3% (PT). Closes #182 | 2026-12-09 |
 | v3.17.0 | `reflection-registry` | Runtime component registry (typed fields, JSON codec, ranges, flags, union gating) drives scene files (byte-stable goldens), undo/duplicate snapshots (inbound references restored, fresh UUIDs), a reflected inspector with one-undo field edits and registry copy/paste, and LuthShot `--set <entity>:<Component>.<field>`. Closes #184 | 2026-12-09 |
 | v3.18.0 | `editor-control-channel` | Opt-in localhost JSON-RPC channel in Luthien (`--control-port`, own socket thread, lock-free handoff, never blocks the main thread) wrapped by a stdlib MCP server (`tools/mcp/`, project `.mcp.json`): scene load/save, registry get/set (undoable), camera, LDR/HDR capture, logs, validation, GPU timers, shader reload, and UI introspection (panels, popups, dock layout, labelled items, click by label, window screenshot). Closes #185 | 2026-12-09 |
+| v3.19.0 | `single-path-contracts` | Fidelity Phase 2: one GGX with multiscatter and albedo layering on every path, one point/spot record (sphere lights, stable slots) and visibility module, stochastic blended coverage, slim G-buffer F0, unbiased DI reuse. Gates: PT metal furnace within 0.4% (was up to -63%), layers 0.2%, DI +0.8%. Closes #183| 2026-12-10 |
 
 ---
 
@@ -172,7 +173,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 |---|---|---|---|---|
 | 1 | `fidelity-baseline` ✅ | [#181](https://github.com/Hekbas/Luth/issues/181) | XL | v3.15.0: harness that sees shared errors (unbiased PT, closed-form fixtures, display/temporal metrics, validation gate) + cheap defect sweep |
 | 2 | `signal-correctness` ✅ | [#182](https://github.com/Hekbas/Luth/issues/182) | L | v3.16.0: sRGB decode by role, photometric units + pre-exposed EV100, one clamp per path, one AgX display transform, scene sky with one sun |
-| 3 | `single-path-contracts` | NEW | XL | One light record/module + visibility entry point, finished-surface function, energy-conserving BSDF on every path |
+| 3 | `single-path-contracts` ✅ | [#183](https://github.com/Hekbas/Luth/issues/183) | XL | v3.19.0: one BSDF with multiscatter on every path, one light record and visibility entry, stochastic ray coverage, finished surface + F0 in the slim G-buffer, unbiased DI |
 | 4 | `persistence-slice` | NEW | M | Scene-global resource class, per-view reset event, history validity |
 | 5 | `world-space-lighting` | NEW | XL | Radiance cache with feedback, environment importance sampling, rough-specular from the cache |
 | 6 | `denoise-reconstruct` | NEW | XL | Internal/output extents, NRD, temporal upscaler, auto exposure |

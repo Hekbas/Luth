@@ -4,6 +4,8 @@
 import material;
 import mat_graph_registry;   // EvalGraphVariant: engine default (stock) or the project's generated override
 import globals;              // ubo.time for graph context; every RT consumer binds Set 0 globals
+import visibility;           // IAlphaConfirm (the alpha policy RtAlphaConfirm implements)
+import restir_common;        // PcgHash
 
 [[vk::binding(0, 3)]] StructuredBuffer<GPUMaterialData> gMaterials;
 [[vk::binding(1, 3)]] StructuredBuffer<float4>          gMatParams;   // shares MaterialSystem's set (binding 1); same buffer raster sees at set 2
@@ -33,12 +35,9 @@ public struct RayFetch : ITexFetch
     public float3 TangentViewDir() { return tangentViewDir; }
 }
 
-// RT analog of EvalPbrSurface: gather geometry, decode channels (LOD 0), perturb + face the normal.
-public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint primIndex,
-                                  float2 bary, float3x4 o2w, float3 rayDir, float3 hitPos)
+// Graph context at a ray hit: the per-material param/texture bases and the surface frame graph nodes read.
+RayFetch MakeRayFetch(HitGeometry g, float3 rayDir, float3 hitPos)
 {
-    HitGeometry g = GatherHitGeometry(geomTable, customIndex, primIndex, bary, o2w, rayDir);
-    GPUMaterialData m = gMaterials[g.materialSlot];
     RayFetch rf;
     rf.paramBase = g.materialSlot * MAT_GRAPH_STRIDE;
     rf.texBase   = g.materialSlot * MAT_TEX_STRIDE;
@@ -47,21 +46,27 @@ public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint
     rf.time      = ubo.time;
     rf.ndotv     = saturate(dot(g.ns, -rayDir));
     rf.worldNormal = g.ns;
-    // Tangent-space view dir for parallax (same bitangent the normal map uses below); tangentless -> straight-on.
+    // Tangent-space view dir for parallax (same bitangent the normal map uses); tangentless -> straight-on.
     rf.tangentViewDir = g.hasTangent
         ? float3(dot(rf.viewDir, g.T), dot(rf.viewDir, cross(g.ns, g.T) * g.tSign), dot(rf.viewDir, g.ns))
         : float3(0.0, 0.0, 1.0);
+    return rf;
+}
+
+// RT analog of EvalPbrSurface: gather geometry, decode channels (LOD 0), perturb + face the normal.
+public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint primIndex,
+                                  float2 bary, float3x4 o2w, float3 rayDir, float3 hitPos)
+{
+    HitGeometry g = GatherHitGeometry(geomTable, customIndex, primIndex, bary, o2w, rayDir);
+    GPUMaterialData m = gMaterials[g.materialSlot];
+    RayFetch rf = MakeRayFetch(g, rayDir, hitPos);
     MaterialInputs mi = EvalGraphVariant<RayFetch>(GraphVariant(m.flags), m, g.uv0, g.uv1, rf);
 
-    float3 N = g.ns;
-    if ((m.flags & FLAG_HAS_NORMAL) != 0u && g.hasTangent)
-        N = ApplyNormalMap<RayFetch>(m, g.uv0, g.uv1, g.T, cross(g.ns, g.T) * g.tSign, g.ns, rf);
-    // Graphed normal overrides on tangented meshes; tangentless RT keeps g.ns (stock-map parity).
-    if (any(mi.normal != float3(0.0, 0.0, 1.0)) && g.hasTangent)
-        N = ApplyTangentNormal(mi.normal, g.T, cross(g.ns, g.T) * g.tSign, g.ns);
+    float3 N = FinishShadingNormal<RayFetch>(mi, m, g.uv0, g.uv1, g.T, cross(g.ns, g.T) * g.tSign, g.ns, g.hasTangent, rf);
     if (dot(N, g.ng) < 0.0) N = -N;   // face shading normal to the geometric side (RT analog of gl_FrontFacing)
 
     HitSurface s;
+    s.pos = g.pos;
     s.ns = N;  s.ng = g.ng;
     s.baseColor = mi.baseColor.rgb * g.color;   // per-vertex color modulation (raster==RT albedo parity)
     s.emission  = mi.emissive * ubo.exposureParams.x;   // nits -> pre-exposed, after any graph eval
@@ -83,13 +88,38 @@ public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint
     return s;
 }
 
-// Cutout alpha test at a rayQuery candidate hit: mirrors the diffuse-alpha decode at LOD 0.
-public bool AlphaTestCandidateHit(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary)
+// Blended or cutout coverage at a candidate hit, decoded like the raster fragment (graph variant x vertex alpha).
+public float BlendCoverage(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, float3x4 o2w,
+                           float3 rayDir, float3 hitPos)
+{
+    HitGeometry g = GatherHitGeometry(geomTable, customIndex, primIndex, bary, o2w, rayDir);
+    GPUMaterialData m = gMaterials[g.materialSlot];
+    MaterialInputs mi = EvalGraphVariant<RayFetch>(GraphVariant(m.flags), m, g.uv0, g.uv1, MakeRayFetch(g, rayDir, hitPos));
+    return saturate(mi.baseColor.a * g.colorAlpha);
+}
+
+// Per-ray, per-frame uniform for a coverage decision, so the average converges to the coverage.
+float CoverageRand(uint customIndex, uint primIndex, float2 bary)
+{
+    uint h = PcgHash(customIndex * 9781u ^ PcgHash(primIndex ^ (ubo.geomTable.z * 2654435761u)));
+    h = PcgHash(h ^ asuint(bary.x));
+    h = PcgHash(h ^ asuint(bary.y));
+    return float(h) * (1.0 / 4294967296.0);
+}
+
+// invariant: a cutout passes on its cutoff (raster discard parity, LOD 0), a blended surface with p = coverage.
+public bool CandidatePasses(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, float3x4 o2w,
+                            float3 rayOrigin, float3 rayDir, float t)
 {
     GtGeomEntry ge = geomTable[customIndex];
     GPUMaterialData m = gMaterials[ge.materialSlot];
+    if ((m.flags & FLAG_ALPHA_BLEND) != 0u)
+        return CoverageRand(customIndex, primIndex, bary)
+             < BlendCoverage(geomTable, customIndex, primIndex, bary, o2w, rayDir, rayOrigin + rayDir * t);
     if (m.alphaCutoff <= 0.0) return true;
-    float alpha = m.color.a;
+    if (GraphVariant(m.flags) != 0u)
+        return BlendCoverage(geomTable, customIndex, primIndex, bary, o2w, rayDir, rayOrigin + rayDir * t) >= m.alphaCutoff;
+    float alpha = m.color.a * HitVertexAlpha(geomTable, customIndex, primIndex, bary);
     if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
     {
         float2 uv = AlphaTestUV(geomTable, customIndex, primIndex, bary, (m.flags >> UV_SHIFT_DIFFUSE) & 3u);
@@ -98,13 +128,26 @@ public bool AlphaTestCandidateHit(GtGeomEntry* geomTable, uint customIndex, uint
     return alpha >= m.alphaCutoff;
 }
 
-// Drive a ray query to completion, confirming only alpha-passing cutout candidates (opaque instances are
-// hardware-auto-confirmed and never surface as candidates).
+// Whether a candidate belongs to a blended instance (callers that must know a coverage pass happened).
+public bool CandidateIsBlended(GtGeomEntry* geomTable, uint customIndex)
+{
+    return (gMaterials[geomTable[customIndex].materialSlot].flags & FLAG_ALPHA_BLEND) != 0u;
+}
+
+// Run a ray query to completion, confirming passing candidates (opaque instances never surface).
 public void RtConfirmAlphaCandidates(inout RayQuery<RAY_FLAG_NONE> q, GtGeomEntry* geomTable)
 {
     while (q.Proceed())
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
-            && AlphaTestCandidateHit(geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
-                                     q.CandidateTriangleBarycentrics()))
+            && CandidatePasses(geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
+                               q.CandidateTriangleBarycentrics(), q.CandidateObjectToWorld3x4(),
+                               q.WorldRayOrigin(), q.WorldRayDirection(), q.CandidateTriangleRayT()))
             q.CommitNonOpaqueTriangleHit();
+}
+
+// The RT tier's alpha policy for the shared visibility entry point (visibility.slang).
+public struct RtAlphaConfirm : IAlphaConfirm
+{
+    public GtGeomEntry* geomTable;
+    public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
 }

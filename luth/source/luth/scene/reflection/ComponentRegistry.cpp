@@ -248,7 +248,9 @@ namespace Luth::Reflect
                 TypeBuilder<PointLight>(c)
                     .Field<&PointLight::Color>("color", "Color", Default | Color)
                     .Field<&PointLight::Intensity>("intensity", "Intensity (cd)").Range(50.0f, 0.0f, 1.0e7f).LoadDefault(1.0f)
-                    .Field<&PointLight::Range>("range", "Range").Range(0.1f, 0.0f, 10000.0f);
+                    .Field<&PointLight::Range>("range", "Range").Range(0.1f, 0.0f, 10000.0f)
+                    .Field<&PointLight::Radius>("radius", "Radius (m)").Range(0.01f, 0.0f, 100.0f)
+                    .Field<&PointLight::CastShadows>("castShadows", "Cast Shadows");
             }
             {
                 auto& c = Add<SpotLight>(out, "SpotLight", "spotLight", "Spot Light");
@@ -257,7 +259,9 @@ namespace Luth::Reflect
                     .Field<&SpotLight::Intensity>("intensity", "Intensity (cd)").Range(50.0f, 0.0f, 1.0e7f).LoadDefault(1.0f)
                     .Field<&SpotLight::Range>("range", "Range").Range(0.1f, 0.0f, 10000.0f)
                     .Field<&SpotLight::InnerConeAngleDeg>("innerCone", "Inner Cone").Range(0.5f, 0.0f, 89.9f)
-                    .Field<&SpotLight::OuterConeAngleDeg>("outerCone", "Outer Cone").Range(0.5f, 0.0f, 89.9f);
+                    .Field<&SpotLight::OuterConeAngleDeg>("outerCone", "Outer Cone").Range(0.5f, 0.0f, 89.9f)
+                    .Field<&SpotLight::Radius>("radius", "Radius (m)").Range(0.01f, 0.0f, 100.0f)
+                    .Field<&SpotLight::CastShadows>("castShadows", "Cast Shadows");
             }
             {
                 auto& c = Add<FogVolume>(out, "FogVolume", "fogVolume", "Fog Volume");

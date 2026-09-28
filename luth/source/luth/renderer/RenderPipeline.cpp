@@ -186,13 +186,9 @@ namespace Luth
 
     bool RenderPipeline::NeedsTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams) const
     {
-        // Any RT consumer: RT shadows / ReSTIR DI/GI / PathTrace / reflections / volumetric RT fog shadows.
-        // The per-view fog toggle gates the volumetric term so a fog-off view does not build a TLAS the
-        // (then-unregistered) scatter pass would never read.
-        const bool runRtShadows = shadowParams.mode == ShadowingMode::RtShadows && shadowParams.castShadows;
-        return runRtShadows || m_Restir.IsEnabled() || m_RestirGi.IsEnabled()
-            || m_PathTrace.IsEnabled() || m_Reflections.IsEnabled()
-            || (view.camera.enableVolumetricFog && m_Volumetric.IsRtShadowsEnabled());
+        // Forward and transparent shadow rays trace even with RT off; a static scene hash-skips the rebuild.
+        (void)view; (void)shadowParams;
+        return true;
     }
 
     void RenderPipeline::PrepareFrameTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams)
@@ -438,7 +434,7 @@ namespace Luth
         // loop runs instead (the restirParams.x flag gates the consumption).
         RtRestirSubsystem::Outputs restirOut = ptEnabled
             ? RtRestirSubsystem::Outputs{}
-            : m_Restir.AddPasses(rg, prepassDepth, slimGB.normal, slimGB.motion, slimGB.roughness);
+            : m_Restir.AddPasses(rg, prepassDepth, slimGB.normal, slimGB.motion, slimGB.roughness, slimGB.specularF0);
         RG::ResourceHandle restirDIHandle = restirOut.di;
 
         // Denoise the demodulated DI (SVGF; swappable to NRD/RELAX). Transparent filter: consumes the

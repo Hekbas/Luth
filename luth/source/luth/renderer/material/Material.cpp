@@ -72,6 +72,8 @@ namespace Luth
 
         // bits 8-15: RT graph eval variant (0 = stock decode; raster uses a per-material shader instead).
         m_GPUData.flags |= (m_GraphVariant & 0xFFu) << 8;
+        // bit 24: blended coverage (rays test it stochastically; shadow rays never see the instance).
+        if (m_RenderMode == RenderMode::Transparent || m_RenderMode == RenderMode::Fade) m_GPUData.flags |= (1u << 24);
     }
 
     // v2: colour factors are linear and the emissive strength is luminance in nits (factor x strength); graph

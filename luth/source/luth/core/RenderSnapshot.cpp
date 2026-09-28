@@ -181,6 +181,9 @@ namespace Luth
                 dst->color     = pl.Color;
                 dst->intensity = pl.Intensity;
                 dst->range     = pl.Range;
+                dst->radius    = pl.Radius;
+                dst->castShadows = pl.CastShadows;
+                dst->entity    = static_cast<u32>(entity);
                 ++count;
             }
 
@@ -208,6 +211,9 @@ namespace Luth
                 dst->range              = sl.Range;
                 dst->innerConeAngleDeg  = sl.InnerConeAngleDeg;
                 dst->outerConeAngleDeg  = sl.OuterConeAngleDeg;
+                dst->radius             = sl.Radius;
+                dst->castShadows        = sl.CastShadows;
+                dst->entity             = static_cast<u32>(entity);
                 ++count;
             }
 

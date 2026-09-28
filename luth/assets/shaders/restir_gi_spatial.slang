@@ -10,9 +10,9 @@ import globals;
 import restir_common;        // OctDecode / PcgHash / RandFromSeed
 import restir_gi_common;     // GIReservoir + GiTargetFunction + Jacobian
 import material;
-import material_bindings_rt; // RtConfirmAlphaCandidates (Set 3 material, Set 4 bindless)
+import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import visibility;           // TLAS (Set 0 b6) + the shared shadow-ray entry
 
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 [[vk::binding(0, 2)]] Sampler2D u_SceneDepth;
 [[vk::binding(1, 2)]] Sampler2D u_SlimNormal;
 [[vk::binding(2, 2)]] StructuredBuffer<GIReservoir> inRes;        // temporal out
@@ -202,13 +202,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             float3 toS    = c.samplePos - worldPos;
             float  dist   = length(toS);
             float3 d      = toS / max(dist, 1e-4);
-            float  tMin   = ubo.rtShadowParams.y;
-            float3 origin = worldPos + N * (ubo.rtShadowParams.z * 0.5) + d * tMin;
-            RayDesc ray; ray.Origin = origin; ray.TMin = tMin; ray.Direction = d; ray.TMax = max(dist - 2.0 * tMin, tMin);
-            RayQuery<RAY_FLAG_NONE> rq;
-            rq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-            RtConfirmAlphaCandidates(rq, pc.geomTable);
-            if (rq.CommittedStatus() != COMMITTED_NOTHING) c.W = 0.0;
+            RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+            if (!Visible(alpha, worldPos, N, d, ShadowTMax(true, dist))) c.W = 0.0;   // x_s is a surface point
         }
     }
 

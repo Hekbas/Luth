@@ -1,14 +1,14 @@
-// ReSTIR DI initial candidate generation (Bitterli 2020). Per pixel: RIS over M uniformly-sampled point
-// lights (unshadowed combined diffuse+spec target), then ONE rayQuery shadow ray to the selected
-// light (visibility-in-target). Writes a per-pixel reservoir; restir_shade consumes it. AsyncCompute.
+// ReSTIR DI initial candidate generation (Bitterli 2020). Per pixel: RIS over M candidates drawn from the one
+// power table over every local light and emissive triangle (unshadowed combined diffuse+spec target), then ONE
+// shadow ray to the selected sample through the shared visibility entry. Writes a per-pixel reservoir;
+// restir_shade consumes it. AsyncCompute.
 // see arch/rendering-pipeline.md
 import globals;
-import restir_common;       // Reservoir + PCG/oct + PointLightRadiance
+import restir_common;       // Reservoir + PCG/oct + the light model
 import restir_di_target;    // RestirTargetPdf
 import material;
-import material_bindings_rt; // RtConfirmAlphaCandidates (Set 3 material, Set 4 bindless)
-
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
+import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import visibility;
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_SceneDepth;
 [[vk::binding(1, 2)]] Sampler2D u_SlimNormal;     // RG16F oct
@@ -47,10 +47,8 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     Reservoir r; ReservoirReset(r);
 
-    float depth      = u_SceneDepth.Load(int3(GbufCoord(pixel), 0)).r;
-    uint  pointCount = LightPointCount(g_Lights);
-    uint  triCount   = LightTriCount(g_Lights);
-    if (depth >= 1.0 || (pointCount + triCount) == 0u) { reservoirs[flatIdx] = r; return; }   // sky / no lights
+    float depth = u_SceneDepth.Load(int3(GbufCoord(pixel), 0)).r;
+    if (depth >= 1.0 || LightAliasCount(g_Lights) == 0u) { reservoirs[flatIdx] = r; return; }   // sky / no lights
 
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
@@ -63,57 +61,23 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint seed = PcgHash(flatIdx ^ pc.frameSeed);
     uint M    = max(pc.candidateCount, 1u);
 
-    // RIS candidates. With emissive triangles present, draw from the unified power-weighted alias table over
-    // [points | tris] (per-candidate invSourcePdf); else the legacy uniform point draw (zero regression on
-    // point-only scenes). Triangle candidates sample a point-on-light (barycentric uv quantized once).
+    // RIS candidates from the unified power table; locals and triangles carry a quantised sample uv.
     for (uint i = 0u; i < M; ++i)
     {
-        uint  lightIndex; uint uvPacked = 0u; float invSourcePdf;
-        if (triCount > 0u)
-        {
-            uint  numLights = pointCount + triCount;
-            uint  bucket    = min(uint(RandFromSeed(seed) * float(numLights)), numLights - 1u);
-            float u         = RandFromSeed(seed);
-            float pmf; uint sel = AliasSelect(g_Lights, bucket, u, pmf);
-            if (sel < pointCount)
-            {
-                lightIndex   = sel;                                    // point (bit31 = 0)
-                invSourcePdf = (pmf > 0.0) ? (1.0 / pmf) : 0.0;
-            }
-            else
-            {
-                uint  triLocal = sel - pointCount;
-                float su       = sqrt(RandFromSeed(seed));             // uniform-area barycentric warp
-                float u2       = RandFromSeed(seed);
-                uvPacked       = PackUV(float2(u2 * su, su * (1.0 - u2)));
-                lightIndex     = triLocal | LIGHT_TYPE_TRI;
-                invSourcePdf   = (pmf > 0.0) ? (LoadTriL(g_Lights, triLocal).area / pmf) : 0.0;   // area measure
-            }
-        }
-        else
-        {
-            lightIndex   = min(uint(RandFromSeed(seed) * float(pointCount)), pointCount - 1u);
-            invSourcePdf = float(pointCount);                          // uniform source pdf = 1/pointCount
-        }
-
+        uint lightIndex; uint uvPacked; float invSourcePdf;
+        DrawLightCandidate(g_Lights, seed, lightIndex, uvPacked, invSourcePdf);
         LightSample s = ReSampleLight(g_Lights, lightIndex, uvPacked, worldPos);
-        float pHat    = RestirTargetPdf(N, V, s.L, s.Li, rough);       // unshadowed diffuse+spec (albedo-free)
+        float pHat    = (invSourcePdf > 0.0) ? RestirTargetPdf(N, V, s.L, s.Li, rough) : 0.0;
         ReservoirUpdate(r, lightIndex, uvPacked, pHat, pHat * invSourcePdf, RandFromSeed(seed));
     }
     ReservoirFinalize(r);
 
-    // Visibility of the selected sample (point or triangle point-on-light): fold into W (occluded -> 0).
-    if (r.lightIndex != RESTIR_NO_LIGHT && r.W > 0.0)
+    // Visibility of the selected sample: fold into W (occluded -> 0). Lights that cast no shadow skip the ray.
+    if (r.lightIndex != RESTIR_NO_LIGHT && r.W > 0.0 && LightCastsShadow(g_Lights, r.lightIndex))
     {
         LightSample s = ReSampleLight(g_Lights, r.lightIndex, r.uvPacked, worldPos);
-        float  tMin   = ubo.rtShadowParams.y;
-        float3 origin = worldPos + N * (ubo.rtShadowParams.z * 0.5) + s.L * tMin;
-        RayDesc ray; ray.Origin = origin; ray.TMin = tMin; ray.Direction = s.L;
-        ray.TMax = ShadowTMax(r.lightIndex, s.dist, tMin, ubo.rtShadowParams.z);
-        RayQuery<RAY_FLAG_NONE> rq;
-        rq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-        RtConfirmAlphaCandidates(rq, pc.geomTable);
-        if (rq.CommittedStatus() != COMMITTED_NOTHING) r.W = 0.0;
+        RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+        if (!Visible(alpha, worldPos, N, s.L, ShadowTMax(LightSampleIsArea(g_Lights, r.lightIndex), s.dist))) r.W = 0.0;
     }
 
     reservoirs[flatIdx] = r;

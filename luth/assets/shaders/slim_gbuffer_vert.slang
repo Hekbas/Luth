@@ -10,6 +10,7 @@ struct VSIn
     [[vk::location(2)]] float2 uv0;
     [[vk::location(3)]] float2 uv1;
     [[vk::location(4)]] float4 tangent;
+    [[vk::location(5)]] float4 color;
 };
 
 struct VOut
@@ -23,6 +24,8 @@ struct VOut
     [[vk::location(5)]] float4 currClip;
     [[vk::location(6)]] float4 prevClip;
     [[vk::location(7)]] nointerpolation uint materialIndex;
+    [[vk::location(8)]] float4 color;
+    [[vk::location(9)]] float3 worldPos;
 };
 
 [shader("vertex")]
@@ -44,6 +47,8 @@ VOut main(VSIn vin, uint baseInstance : SV_StartInstanceLocation)
     o.T = T; o.B = Bt; o.N = N;
 
     o.materialIndex = obj.materialIndex;
+    o.color         = vin.color;
+    o.worldPos      = worldPos.xyz;
 
     o.currClip = mul(ubo.viewProjection,     worldPos);
     o.prevClip = mul(ubo.prevViewProjection, mul(obj.prevModel, modelPos));

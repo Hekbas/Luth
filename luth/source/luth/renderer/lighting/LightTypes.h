@@ -22,7 +22,7 @@ namespace Luth
         RtShadows = 1,
     };
 
-    // ---- Light data structs (mirrored in pbr.frag Set 3 LightSSBO) ----
+    // ---- Light records: mirror lights.slang (MaterialLayoutGuard checks field offsets at boot) ----
 
     struct DirectionalLightData {
         Vec3 direction;   // 12
@@ -31,32 +31,24 @@ namespace Luth
         float     _pad;        // 4
     };  // 32 bytes
 
-    struct PointLightData {
-        Vec3 position;    // 12
-        float     range;       // 4
-        Vec3 color;       // 12
-        float     intensity;   // 4
-    };  // 32 bytes
+    enum class LocalLightType : u32 { None = 0, Point = 1, Spot = 2 };
+    inline constexpr u32 k_LocalLightTypeMask    = 0x3u;
+    inline constexpr u32 k_LocalLightCastShadows = 0x4u;
 
-    // Three vec3 force three 16-B slots under std430; the 4th scalar (cosOuter) needs a fourth -> 64 B.
-    // First 48 B mirror PointLightData's vec3+float pairing; cosOuter + pad ride the last slot.
-    // Cone cosines (not angles) so the shader's smoothstep edge test is a bare dot-product compare.
-    struct SpotLightData {
-        Vec3 position;    // 0
-        float     range;       // 12
-        Vec3 direction;   // 16  (beam axis, normalized)
-        float     cosInner;    // 28
-        Vec3 color;       // 32
-        float     intensity;   // 44
-        float     cosOuter;    // 48
-        float     _pad[3];     // 52
+    // Every point and spot light, one record; slots are stable per light (LightGatherer).
+    struct LocalLightData {
+        Vec3 position;   f32 range;      //  0
+        Vec3 intensity;  u32 flags;      // 16  colour x luminous intensity (cd); flags = type | cast-shadow bit
+        Vec3 direction;  f32 cosOuter;   // 32  spot beam axis (normalized)
+        f32  cosInner;   f32 radius;     // 48  radius > 0 = sphere light
+        u32  stableId;   f32 _pad;       // 56
     };  // 64 bytes
 
     // Emissive triangle light in WORLD space. Sampled uniformly by area: a barycentric uv maps to
     // x_L = v0 + b1*e1 + b2*e2 (sqrt-warp of uv); emitter normal = normalize(cross(e1,e2)), area =
     // 0.5*length(cross(e1,e2)). avgLe = average emitted radiance (linear); textured emitters fold to
     // the material factor in v1. see arch/rendering-pipeline.md
-    struct TriangleLightData {
+    struct TriLightData {
         Vec3  v0;      //  0  world vertex 0
         float area;    // 12  world-space triangle area (CPU power weighting; shader derives from e1xe2)
         Vec3  e1;      // 16  world edge v1-v0
@@ -67,9 +59,7 @@ namespace Luth
         float _pad2;   // 60
     };  // 64 bytes
 
-    // Power-weighted alias-table entry over the UNIFIED [points | triangles] local-light list (Vose).
-    // Sample: pick i uniformly in [0,N); draw u in [0,1); take i when u < prob else `alias`. pmf is the
-    // selection probability of THIS entry's own light (power_i / totalPower) -> invSourcePdf = 1/pmf.
+    // Vose alias entry over [locals | triangles]; pmf is this entry's own light's power_i / totalPower.
     struct LightAliasEntry {
         float prob;    //  0  Vose keep-probability
         u32   alias;   //  4  fallback unified light index
@@ -81,11 +71,11 @@ namespace Luth
     // LightingSystem; the light vectors reuse capacity across frames so steady-state allocations stay flat.
     struct GatheredLights {
         DirectionalLightData           dirLight{};
-        std::vector<PointLightData>    points;
-        std::vector<SpotLightData>     spots;
-        std::vector<TriangleLightData> tris;    // emissive triangle lights (world-space); empty when off
-        std::vector<LightAliasEntry>   alias;   // power table over [points | tris]; empty when no tris
-        f32                            totalPower = 0.0f;   // sum of the alias weights; see LightSSBOHeader
+        std::vector<LocalLightData>    locals;  // stable slots; None entries are freed (or quarantined) slots
+        std::vector<TriLightData>      tris;    // emissive triangle lights (world-space); empty when off
+        std::vector<LightAliasEntry>   alias;   // power table over [locals | tris]; empty when no light has power
+        f32                            totalPower = 0.0f;   // sum of the alias weights; see LightBufferHeader
+        u32                            triEpoch = 0;        // bumped whenever tris[] is rebuilt (indices move)
         // Entities that contributed at least one triangle, sorted. The TLAS emitter bit follows this list,
         // not the material predicate: an instance whose triangles were all culled must keep its on-hit
         // emission in GI, or its energy reaches neither path.
@@ -104,28 +94,20 @@ namespace Luth
     inline constexpr u32 k_ClusterCount         = k_ClusterTilesX * k_ClusterTilesY * k_ClusterSlicesZ;  // 6912
     inline constexpr u32 k_MaxLightsPerCluster  = 128;
 
-    // Set 3 binding 0 layout: { LightSSBOHeader; PointLightData points[]; SpotLightData spots[];
-    //                           TriangleLightData tris[]; LightAliasEntry alias[pointCount+triCount]; }
-    // One contiguous tagged-heap region per frame: header at 0, points at 48, spots at 48 + pointCount*32,
-    // tris after spots, alias after tris. The emissive sections are APPENDED, so existing g_Lights readers
-    // (which stop at spots[]) see an unchanged prefix. std430: vec3 + float pairs fill 16B slots.
-    struct LightSSBOHeader {
-        DirectionalLightData dirLight;          // 32 B
-        u32                  pointLightCount;   //  4 (offset 32)
-        u32                  spotLightCount;    //  4 (offset 36)
-        u32                  triLightCount;     //  4 (offset 40) emissive triangle lights (0 = feature off)
-        // Sum of the alias table's power weights. A path tracer needs the light-sampling pdf of an
-        // emitter its BSDF ray HIT, to MIS-weight the on-hit emission against NEE. power_i is
-        // 2*pi*area_i*Lum(Le_i) and pmf_i = power_i/total, so pdf_area = pmf/area = 2*pi*Lum(Le)/total:
-        // the area cancels and the pdf follows from the hit's own emission plus this scalar, with no
-        // hit->light-index reverse lookup. 0 when no alias table exists.
-        f32                  totalLightPower;  //  4 (offset 44; points[] starts at offset 48)
+    // Set 3 binding 0 layout: { LightBufferHeader; LocalLightData locals[]; TriLightData tris[];
+    //                           LightAliasEntry alias[aliasCount]; }  one tagged-heap region per view per frame.
+    struct LightBufferHeader {
+        DirectionalLightData dirLight;      // 32 B
+        u32                  localCount;    //  4 (offset 32) slots in locals[], None slots included
+        u32                  triCount;      //  4 (offset 36) emissive triangle lights (0 = feature off)
+        // Sum of alias power weights (see lights.slang LightTotalPower); 0 when no table exists.
+        f32                  totalPower;    //  4 (offset 40)
+        u32                  aliasCount;    //  4 (offset 44) localCount + triCount, or 0 with no table
     };
-    static_assert(sizeof(LightSSBOHeader) == 48, "LightSSBOHeader std430 layout");
+    static_assert(sizeof(LightBufferHeader)    == 48, "LightBufferHeader std430 layout");
     static_assert(sizeof(DirectionalLightData) == 32, "DirectionalLightData std430 layout");
-    static_assert(sizeof(PointLightData)       == 32, "PointLightData std430 layout");
-    static_assert(sizeof(SpotLightData)        == 64, "SpotLightData std430 layout");
-    static_assert(sizeof(TriangleLightData)    == 64, "TriangleLightData std430 layout");
+    static_assert(sizeof(LocalLightData)       == 64, "LocalLightData std430 layout");
+    static_assert(sizeof(TriLightData)         == 64, "TriLightData std430 layout");
     static_assert(sizeof(LightAliasEntry)      == 16, "LightAliasEntry std430 layout");
 
     // Set 3 binding 1 element. uvec2 (offset, count) into the LightIndexSSBO range for one cluster.

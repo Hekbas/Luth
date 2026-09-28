@@ -76,6 +76,7 @@ namespace Luth
                     if (auto mat = AssetManager::GetAsset<Material>(inst.materialUUID))
                     {
                         h ^= static_cast<u64>(mat->GetRenderMode()); h *= 0x100000001b3ull;
+                        h ^= (mat->GetTransmission() > 0.0f) ? 1u : 0u; h *= 0x100000001b3ull;   // masks key on it
                         // Fold the emitter bit: an emissive on/off edit (or the feature toggle) must force
                         // a rebuild so the geometry-table bit re-masks in lockstep with the light gatherer.
                         const u64 emit = IsMarkedEmitter(markEmitters, emitters, inst.entity) ? 1u : 0u;
@@ -309,14 +310,15 @@ namespace Luth
             // device address is valid pre-build, so IsBuildRecorded (not address) is the readiness test.
             if (!r.blas || !r.blas->IsBuildRecorded()) continue;
 
-            // Resolve the material once: slot (geom table) + render mode -> visibility mask + opaque flag.
-            // Transparent/Fade pack with the GLASS mask only: shadow-class rays cull to SOLID (glass
-            // never blocks light), world-class rays (GI bounce / reflections / PT) trace SOLID|GLASS and
-            // auto-confirm glass as a surface: emissive glass feeds the GI bounce and shows in reflections
-            // (unblended approximation). Masks mirror common/material.slang's GT_VIS_*. HashInstances
-            // folds RenderMode, so a runtime mode flip re-masks via the rebuild. see arch/rendering-pipeline.md
+            // Resolve the material once: slot (geom table) + render mode + transmission -> mask + opaque flag.
+            // One policy for every ray: a surface that transmits (transmission > 0) or blends (Transparent/Fade)
+            // never blocks light, so it carries only the NON-SHADOWING mask that shadow rays (SOLID) cull; world
+            // rays (GI, reflections, PT) trace both. Blended instances surface as candidates and pass with
+            // probability = coverage (material_bindings_rt BlendCoverage); glass is a surface the PT refracts.
+            // Masks mirror common/material.slang's GT_VIS_*. see arch/rendering-pipeline.md
             constexpr u32 kVisSolid = 0x01;
             constexpr u32 kVisGlass = 0x02;
+            bool transmits = false;
             u32  matSlot     = 0;  // slot 0 = reserved white material
             bool cutout      = false;
             bool transparent = false;
@@ -328,6 +330,7 @@ namespace Luth
                 {
                     const Material::RenderMode mode = mat->GetRenderMode();
                     transparent = mode == Material::RenderMode::Transparent || mode == Material::RenderMode::Fade;
+                    transmits   = mat->GetTransmission() > 0.0f;
                     cutout      = mode == Material::RenderMode::Cutout;
                     isEmitter   = IsMarkedEmitter(markEmitters, emitters, inst.entity);
                 }
@@ -336,11 +339,10 @@ namespace Luth
             VkAccelerationStructureInstanceKHR vkInst{};
             vkInst.transform                              = ToVkTransform(inst.worldMatrix);
             vkInst.instanceCustomIndex                    = static_cast<u32>(packed.size()) & 0x00FFFFFFu;
-            vkInst.mask                                   = transparent ? kVisGlass : (kVisSolid | kVisGlass);
+            vkInst.mask                                   = (transparent || transmits) ? kVisGlass : kVisSolid;
             vkInst.instanceShaderBindingTableRecordOffset = 0;
-            // Cutout -> FORCE_NO_OPAQUE so rayQuery yields candidates for the shader alpha test; everything
-            // else (transparent included) -> FORCE_OPAQUE to hardware-auto-confirm.
-            vkInst.flags                                  = cutout
+            // Cutout and blended surface as candidates for the shader's coverage test; the rest auto-confirm.
+            vkInst.flags                                  = (cutout || transparent)
                 ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
                 : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
             vkInst.accelerationStructureReference         = r.blas->GetDeviceAddress();

@@ -41,9 +41,10 @@ public struct GlobalUniforms
     public float4x4 prevInvViewProjection;     // prev depth -> world; DI temporal BASIC reprojects the previous surface
     public float4   prevCameraPos;             // xyz = last frame's camera pos; DI temporal domain view vector
     public float4   exposureParams;            // x = preExposure (in every emitter), y = history rescale, z = exposure, w = EV100
-    public float4   skyParams;                 // x = cos(yaw), y = sin(yaw), z = cos(sun angular radius)
+    public float4   skyParams;                 // x = cos(yaw), y = sin(yaw), z = cos(sun angular radius), w = env cube bound
     public float4   sunDisk;                   // xyz = pre-exposed sun disk radiance (camera rays only), w = 1 if a sun exists
     public float4   sunToward;                 // xyz = unit direction toward the sun
+    public uint4    geomTable;                 // xy = RT geometry-table address (lo, hi), 0 before the first TLAS; z = frame
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;

@@ -1,10 +1,11 @@
-// Slim G-buffer fragment: oct normal (RG16F) + roughness (R8) + NDC motion (RG16F) + material ID (R16U).
-// Cutout alpha-tests the holes so RT shadow/reflection recon + GTAO sample the surface behind, not the card.
-// Reuses the bounded material decode (material_bindings_raster); no local GPUMaterialData duplicate.
-// see arch/rendering-pipeline.md
+// Slim G-buffer fragment: the surface authority for the screen-space RT passes. Runs the same decode the forward
+// pass shades with (graph variant via the registry, finished normal, vertex colour, geometric specular AA) and writes
+// oct normal (RG16F) + roughness (R8) + NDC motion (RG16F) + material ID (R16U) + specular F0 (RGBA8 sRGB). Cutout
+// alpha-tests the holes so RT shadow/reflection recon + GTAO sample the surface behind. see arch/rendering-pipeline.md
 import globals;
 import material;
-import material_bindings_raster;   // GetMaterial + RasterFetch (Set 1 bindless, Set 2 material SSBO)
+import material_bindings_raster;   // GetMaterial + RasterFetch + SpecularAA (Set 1 bindless, Set 2 material SSBO)
+import mat_graph_registry;         // EvalGraphVariant: stock decode (variant 0) or the project's graph override
 
 struct FIn
 {
@@ -16,6 +17,8 @@ struct FIn
     [[vk::location(5)]] float4 currClip;
     [[vk::location(6)]] float4 prevClip;
     [[vk::location(7)]] nointerpolation uint materialIndex;
+    [[vk::location(8)]] float4 color;      // per-vertex colour (linear RGBA)
+    [[vk::location(9)]] float3 worldPos;   // graph context (WorldPos / ViewDir nodes)
 };
 
 struct FOut
@@ -24,6 +27,7 @@ struct FOut
     [[vk::location(1)]] float  roughness  : SV_Target1;   // R8
     [[vk::location(2)]] float2 motion     : SV_Target2;   // RG16F NDC delta
     [[vk::location(3)]] uint   materialID : SV_Target3;   // R16U
+    [[vk::location(4)]] float4 specularF0 : SV_Target4;   // RGBA8 sRGB: SurfaceF0 (rgb)
 };
 
 // Karis 2014 octahedral encode -> [0,1] for RG16F.
@@ -40,32 +44,27 @@ FOut main(FIn i, bool frontFacing : SV_IsFrontFace)
     FOut o;
     GPUMaterialData m = GetMaterial(i.materialIndex);
     RasterFetch rf;
+    rf.paramBase   = i.materialIndex * MAT_GRAPH_STRIDE;
+    rf.texBase     = i.materialIndex * MAT_TEX_STRIDE;
+    float3 viewDir = normalize(ubo.cameraPos - i.worldPos);
+    rf.worldPos    = i.worldPos;
+    rf.viewDir     = viewDir;
+    rf.time        = ubo.time;
+    rf.ndotv       = saturate(dot(normalize(i.N), viewDir));
+    rf.worldNormal = normalize(i.N);
+    rf.tangentViewDir = float3(dot(viewDir, i.T), dot(viewDir, i.B), dot(viewDir, normalize(i.N)));
+    MaterialInputs mi = EvalGraphVariant<RasterFetch>(GraphVariant(m.flags), m, i.uv0, i.uv1, rf);
+    mi.baseColor *= i.color;   // vertex colour, as the forward pass applies it
 
-    // Cutout alpha test (opaque carries alphaCutoff == 0 and never discards).
-    float cutoutAlpha = m.color.a;
-    if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
-        cutoutAlpha *= rf.Sample(m.diffuseIndex, SelectUV(m.flags, UV_SHIFT_DIFFUSE, i.uv0, i.uv1)).a;
-    if (cutoutAlpha < m.alphaCutoff) discard;
+    // Cutout alpha test (opaque carries alphaCutoff == 0 and never discards): the forward pass's exact test.
+    if (mi.baseColor.a < m.alphaCutoff) discard;
 
-    // World shading normal: normal-mapped via TBN, else the interpolated vertex normal.
-    float3 N;
-    if ((m.flags & FLAG_HAS_NORMAL) != 0u)
-    {
-        float3 tn = DecodeTangentNormal(rf.Sample(m.normalIndex, SelectUV(m.flags, UV_SHIFT_NORMAL, i.uv0, i.uv1)).rgb);
-        N = ApplyTangentNormal(tn, i.T, i.B, i.N);
-    }
-    else
-    {
-        N = normalize(i.N);
-    }
+    float3 N = FinishShadingNormal<RasterFetch>(mi, m, i.uv0, i.uv1, i.T, i.B, i.N, true, rf);
     if (!frontFacing) N = -N;   // two-sided (cull-None cutout foliage)
     o.normal = OctEncode(N);
 
-    // glTF roughness in the metalRough G channel.
-    float roughness = m.roughness;
-    if ((m.flags & FLAG_HAS_METALROUGH) != 0u)
-        roughness = rf.Sample(m.metalRoughIndex, SelectUV(m.flags, UV_SHIFT_METALROUGH, i.uv0, i.uv1)).g;
-    o.roughness = clamp(roughness, 0.04, 1.0);
+    o.roughness  = SpecularAA(mi.roughness, N, ubo.specAaParams.xy);
+    o.specularF0 = float4(SurfaceF0(mi), 1.0);
 
     // Motion in NDC: source-side de-jittered so the attachment carries pure scene displacement.
     float2 jitterCurr = ubo.taaParams.zw  * 2.0 / ubo.viewportSize;

@@ -3,11 +3,11 @@
 // Occluded = the ray commits an alpha-passing hit before the sun; escapes = lit.
 import globals;
 import material;
-import material_bindings_rt;
+import material_bindings_rt;   // RtAlphaConfirm
+import visibility;             // TLAS (Set 0 b6) + the shared shadow-ray entry
+import lights;
 
-// Set 0 b6: TLAS (b0 = GlobalUniforms via globals). Set 1 b0: LightSSBO, only dirLight.direction read,
-// byte-loaded to dodge std430 struct-layout drift. Set 2: scene depth + slim normal + R8 mask output.
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
+// Set 1 b0: the light buffer (only the sun read). Set 2: scene depth + slim normal + R8 mask output.
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_SceneDepth;
 [[vk::binding(1, 2)]] Sampler2D u_SlimNormal;     // RG16F oct (Karis 2014)
@@ -50,23 +50,9 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float3 N = OctDecode(u_SlimNormal.SampleLevel(uv, 0.0).rg);
 
-    // LightSSBO .direction = light forward; negate to trace toward the sun.
-    float3 L     = normalize(-asfloat(g_Lights.Load3(0)));
-    float  NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) { outShadowMask[uint2(pixel)] = 0.0; return; }   // backface; self-shadowed
+    float3 L = normalize(-LoadDirLight(g_Lights).direction);
+    if (dot(N, L) <= 0.0) { outShadowMask[uint2(pixel)] = 0.0; return; }   // backface; self-shadowed
 
-    // Wächter & Binder 2019 origin biasing (RT Gems Ch. 6): normal offset widens at grazing angles, light
-    // pre-bias adds a constant margin along the ray so tMin can stay 0.
-    float3 origin = worldPos
-                  + N * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.1))
-                  + L * ubo.rtShadowParams.y;
-
-    // Drop the opaque flag so FORCE_NO_OPAQUE cutout instances surface as candidates; the loop confirms only
-    // alpha-passing hits. ACCEPT_FIRST_HIT_AND_END_SEARCH -> the first confirmed hit ends traversal.
-    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = L; ray.TMax = 10000.0;
-    RayQuery<RAY_FLAG_NONE> rq;
-    rq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-    RtConfirmAlphaCandidates(rq, pc.geomTable);
-
-    outShadowMask[uint2(pixel)] = (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    outShadowMask[uint2(pixel)] = Visible(alpha, worldPos, N, L, 1.0e30) ? 1.0 : 0.0;
 }

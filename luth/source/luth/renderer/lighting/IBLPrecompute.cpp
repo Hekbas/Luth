@@ -66,6 +66,73 @@ namespace Luth
     }
 
 
+    // Directional-albedo table (512x512, RG16F). Every shading path reads it (MakeSurfaceBRDF), so it is baked
+    // whether or not an environment map loaded.
+    static std::shared_ptr<VKTexture> BakeBrdfLut(VkDevice device)
+    {
+        LH_PROFILE_SCOPE("BRDFLut");
+        VkDescriptorPool iblPool = CreateIBLDescriptorPool(device, 1);
+        const u32 lutSize = 512;
+        auto lut = std::make_shared<VKTexture>(lutSize, lutSize, TextureFormat::RG16F, 1, 0, 1,
+            VK_IMAGE_USAGE_STORAGE_BIT);
+
+        auto sh = ShaderLibrary::LoadEngine("shaders/brdf_lut.slang");
+        auto spv = sh ? sh->GetSpirV() : std::vector<u32>{};
+
+        VkDescriptorSetLayoutBinding layoutBinding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+
+        VkDescriptorSetLayoutCreateInfo layoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        layoutCI.bindingCount = 1;
+        layoutCI.pBindings = &layoutBinding;
+        VkDescriptorSetLayout descLayout;
+        vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &descLayout);
+
+        VkDescriptorSet descSet = AllocateIBLSet(device, iblPool, descLayout, "IBL.BRDFLut");
+
+        auto vkLut = lut;
+
+        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
+            TransitionImage(cmd, vkLut->GetImage(),
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                0, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 1, 1);
+        });
+
+        VkDescriptorImageInfo lutInfo{};
+        lutInfo.imageView = vkLut->GetImageView();
+        lutInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+        VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        write.dstSet = descSet;
+        write.dstBinding = 0;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        write.descriptorCount = 1;
+        write.pImageInfo = &lutInfo;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+        {
+            VKComputePipeline lutPipeline(spv, { descLayout });
+            VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
+                lutPipeline.Bind(cmd);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    lutPipeline.GetLayout(), 0, 1, &descSet, 0, nullptr);
+                vkCmdDispatch(cmd, (lutSize + 15) / 16, (lutSize + 15) / 16, 1);
+            });
+        }
+
+        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
+            TransitionImage(cmd, vkLut->GetImage(),
+                VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 1, 1);
+        });
+
+        vkDestroyDescriptorSetLayout(device, descLayout, nullptr);
+        vkDestroyDescriptorPool(device, iblPool, nullptr);
+        return lut;
+    }
+
+
     // ---- IBL::Precompute ----
 
     namespace IBL
@@ -113,18 +180,17 @@ namespace Luth
                     VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1);
                 result.prefilteredMap = std::make_shared<VKTexture>(1, 1, TextureFormat::RGBA16F, 6,
                     VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1);
-                result.brdfLut = std::make_shared<VKTexture>(1, 1, TextureFormat::RG16F, 1, 0, 1);
                 result.environmentMap = result.prefilteredMap;
             }
             else
             {
                 LH_LOG(Renderer, info, "IBL: Loaded HDR environment {}x{} from '{}'", hdrW, hdrH, hdrPath.string());
 
-                // Local pool sized for the 8 sets used below: equirect (1), irradiance (1),
-                // prefilter mips (5), BRDF LUT (1). Destroyed at the end of this branch; all
+                // Local pool sized for the 7 sets used below: equirect (1), irradiance (1),
+                // prefilter mips (5). Destroyed at the end of this branch; all
                 // consuming dispatches run synchronously via ImmediateSubmit, so GPU work is
                 // complete by then.
-                VkDescriptorPool iblPool = CreateIBLDescriptorPool(device, 8);
+                VkDescriptorPool iblPool = CreateIBLDescriptorPool(device, 7);
 
                 // ---- 2. Upload HDR as 2D staging texture ----
                 auto hdrStaging = std::make_shared<VKTexture>((u32)hdrW, (u32)hdrH, TextureFormat::RGBA32F,
@@ -506,70 +572,10 @@ namespace Luth
                     vkDestroyDescriptorSetLayout(device, descLayout, nullptr);
                 }
 
-                // ---- 7. BRDF LUT (512x512, RG16F) ----
-                {
-                    LH_PROFILE_SCOPE("BRDFLut");
-                    const u32 lutSize = 512;
-                    result.brdfLut = std::make_shared<VKTexture>(lutSize, lutSize, TextureFormat::RG16F, 1, 0, 1,
-                        VK_IMAGE_USAGE_STORAGE_BIT);
-
-                    auto sh = ShaderLibrary::LoadEngine("shaders/brdf_lut.slang");
-                    auto spv = sh ? sh->GetSpirV() : std::vector<u32>{};
-
-                    VkDescriptorSetLayoutBinding layoutBinding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
-
-                    VkDescriptorSetLayoutCreateInfo layoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-                    layoutCI.bindingCount = 1;
-                    layoutCI.pBindings = &layoutBinding;
-                    VkDescriptorSetLayout descLayout;
-                    vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &descLayout);
-
-                    VkDescriptorSet descSet = AllocateIBLSet(device, iblPool, descLayout, "IBL.BRDFLut");
-
-                    auto vkLut = std::static_pointer_cast<VKTexture>(result.brdfLut);
-
-                    VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
-                        TransitionImage(cmd, vkLut->GetImage(),
-                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                            0, VK_ACCESS_SHADER_WRITE_BIT,
-                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 1, 1);
-                    });
-
-                    VkDescriptorImageInfo lutInfo{};
-                    lutInfo.imageView = vkLut->GetImageView();
-                    lutInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-
-                    VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-                    write.dstSet = descSet;
-                    write.dstBinding = 0;
-                    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                    write.descriptorCount = 1;
-                    write.pImageInfo = &lutInfo;
-                    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-
-                    {
-                        VKComputePipeline lutPipeline(spv, { descLayout });
-                        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
-                            lutPipeline.Bind(cmd);
-                            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                lutPipeline.GetLayout(), 0, 1, &descSet, 0, nullptr);
-                            vkCmdDispatch(cmd, (lutSize + 15) / 16, (lutSize + 15) / 16, 1);
-                        });
-                    }
-
-                    VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
-                        TransitionImage(cmd, vkLut->GetImage(),
-                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 1, 1);
-                    });
-
-                    vkDestroyDescriptorSetLayout(device, descLayout, nullptr);
-                }
-
                 result.environmentMap = envCubemap;
                 vkDestroyDescriptorPool(device, iblPool, nullptr);
             }
+            result.brdfLut = BakeBrdfLut(device);
 
             // ---- 8. IBL sampler ----
             {

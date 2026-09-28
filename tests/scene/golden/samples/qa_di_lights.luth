@@ -1,0 +1,505 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.009999999776482582,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 55.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    3.0,
+                    7.0
+                ],
+                "rotation": [
+                    -22.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000052"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-00000000001f",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Floor",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    6.0,
+                    6.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000053"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000020",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Wall",
+            "transform": {
+                "position": [
+                    0.0,
+                    2.5,
+                    -3.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    6.0,
+                    2.5,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000054"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000021",
+                "meshIndex": 0,
+                "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+            },
+            "parent": "",
+            "tag": "Box1",
+            "transform": {
+                "position": [
+                    -1.5,
+                    0.6000000238418579,
+                    -0.5
+                ],
+                "rotation": [
+                    0.0,
+                    30.0,
+                    0.0
+                ],
+                "scale": [
+                    0.5,
+                    0.6000000238418579,
+                    0.5
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000055"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-000000000020",
+                "meshIndex": 0,
+                "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+            },
+            "parent": "",
+            "tag": "Box2",
+            "transform": {
+                "position": [
+                    1.2000000476837158,
+                    1.0,
+                    0.5
+                ],
+                "rotation": [
+                    0.0,
+                    -20.0,
+                    0.0
+                ],
+                "scale": [
+                    0.4000000059604645,
+                    1.0,
+                    0.4000000059604645
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000056"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-00000000001f",
+                "meshIndex": 0,
+                "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+            },
+            "parent": "",
+            "tag": "Box3",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.30000001192092896,
+                    1.7999999523162842
+                ],
+                "rotation": [
+                    0.0,
+                    10.0,
+                    0.0
+                ],
+                "scale": [
+                    1.2000000476837158,
+                    0.30000001192092896,
+                    0.30000001192092896
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000057"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    0.5,
+                    0.20000000298023224
+                ],
+                "intensity": 6.0,
+                "radius": 0.0,
+                "range": 12.0
+            },
+            "tag": "Point0",
+            "transform": {
+                "position": [
+                    -2.5,
+                    1.0,
+                    1.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000058"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    0.30000001192092896,
+                    0.6000000238418579,
+                    1.0
+                ],
+                "intensity": 5.0,
+                "radius": 0.0,
+                "range": 12.0
+            },
+            "tag": "Point1",
+            "transform": {
+                "position": [
+                    2.5999999046325684,
+                    0.800000011920929,
+                    -1.5
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000059"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    0.8999999761581421
+                ],
+                "intensity": 8.0,
+                "radius": 0.0,
+                "range": 12.0
+            },
+            "tag": "Point2",
+            "transform": {
+                "position": [
+                    0.0,
+                    2.200000047683716,
+                    -1.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000005a"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    0.4000000059604645,
+                    1.0,
+                    0.4000000059604645
+                ],
+                "intensity": 3.0,
+                "radius": 0.0,
+                "range": 12.0
+            },
+            "tag": "Point3",
+            "transform": {
+                "position": [
+                    -0.800000011920929,
+                    0.5,
+                    2.5999999046325684
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000005b"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    0.30000001192092896,
+                    0.6000000238418579
+                ],
+                "intensity": 6.0,
+                "radius": 0.0,
+                "range": 12.0
+            },
+            "tag": "Point4",
+            "transform": {
+                "position": [
+                    3.0,
+                    2.5,
+                    2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000005c"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    0.800000011920929,
+                    0.800000011920929,
+                    1.0
+                ],
+                "intensity": 7.0,
+                "radius": 0.0,
+                "range": 12.0
+            },
+            "tag": "Point5",
+            "transform": {
+                "position": [
+                    -3.0,
+                    3.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000005d"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "spotLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    0.8999999761581421,
+                    0.699999988079071
+                ],
+                "innerCone": 18.0,
+                "intensity": 20.0,
+                "outerCone": 32.0,
+                "radius": 0.0,
+                "range": 15.0
+            },
+            "tag": "Spot0",
+            "transform": {
+                "position": [
+                    1.5,
+                    3.5,
+                    2.5
+                ],
+                "rotation": [
+                    -70.0,
+                    20.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000005e"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "spotLight": {
+                "castShadows": true,
+                "color": [
+                    0.6000000238418579,
+                    0.800000011920929,
+                    1.0
+                ],
+                "innerCone": 18.0,
+                "intensity": 20.0,
+                "outerCone": 32.0,
+                "radius": 0.0,
+                "range": 15.0
+            },
+            "tag": "Spot1",
+            "transform": {
+                "position": [
+                    -2.0,
+                    3.0,
+                    2.0
+                ],
+                "rotation": [
+                    -55.0,
+                    -30.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000005f"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "spotLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "innerCone": 18.0,
+                "intensity": 20.0,
+                "outerCone": 32.0,
+                "radius": 0.0,
+                "range": 15.0
+            },
+            "tag": "Spot2",
+            "transform": {
+                "position": [
+                    0.5,
+                    4.0,
+                    -0.5
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000060"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 1.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

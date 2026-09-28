@@ -12,9 +12,9 @@ import globals;
 import restir_common;
 import restir_di_target;    // RestirTargetPdf
 import material;
-import material_bindings_rt; // RtConfirmAlphaCandidates (Set 3 material, Set 4 bindless)
+import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import visibility;
 
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure topLevelAS;
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_Depth;
 [[vk::binding(1, 2)]] Sampler2D u_Normal;
@@ -176,14 +176,18 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             domCount += 1u;
         }
 
-        // RTXDI BASIC: W = wSum * selPi / (selTgt * piSum). piSum re-evaluates the WINNER's light at every
-        // contributing domain (x its M), so a domain whose target vanishes at the winner drops out of the
-        // denominator instead of darkening the estimate. No accepted neighbour -> passthrough (canonical.W).
+        // invariant: RTXDI ray-traced bias correction, W = wSum selPi / (selTgt piSum), piSum = the winner's target
+        // times each domain's visibility of it (times M). A blind domain drops out instead of diluting it.
         float Wout = 0.0;
         if (c.lightIndex != RESTIR_NO_LIGHT && c.M > 0u)
         {
             LightSample ss = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
             float  selTgt  = RestirTargetPdf(N, V, ss.L, ss.Li, rough);
+            const bool casts = LightCastsShadow(g_Lights, c.lightIndex);
+            const bool area  = LightSampleIsArea(g_Lights, c.lightIndex);
+            RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+            // The canonical domain's visibility, folded into W before this becomes history (M kept).
+            const float vCanon = (!casts || Visible(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist))) ? 1.0 : 0.0;
             float  piSum  = 0.0;
             float  selPi  = 0.0;
             for (uint d = 0u; d < domCount; ++d)
@@ -191,26 +195,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
                 LightSample sd = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, domPos[d]);
                 float3 Vd  = normalize(ubo.cameraPos - domPos[d]);
                 float  ps  = RestirTargetPdf(domN[d], Vd, sd.L, sd.Li, domRough[d]);
+                if (ps > 0.0 && casts)
+                    ps *= (d == 0u) ? vCanon
+                        : (Visible(alpha, domPos[d], domN[d], sd.L, ShadowTMax(area, sd.dist)) ? 1.0 : 0.0);
                 piSum += ps * float(domM[d]);
                 if (int(d) == selDomain) selPi = ps;
             }
-            Wout = (selTgt > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (selTgt * piSum)) : 0.0;
-
-            // Final visibility of the selected sample, folded MULTIPLICATIVELY into W before this reservoir
-            // becomes next frame's history (never into the BASIC denominator: that breaks the partition of
-            // unity). M is kept: occlusion is information, not invalidation; history self-cleans next frame.
-            // Same ray recipe as restir_initial (ss.L / ss.dist from ReSampleLight above).
-            if (Wout > 0.0)
-            {
-                float  tMin   = ubo.rtShadowParams.y;
-                float3 origin = worldPos + N * (ubo.rtShadowParams.z * 0.5) + ss.L * tMin;
-                RayDesc ray; ray.Origin = origin; ray.TMin = tMin; ray.Direction = ss.L;
-                ray.TMax = ShadowTMax(c.lightIndex, ss.dist, tMin, ubo.rtShadowParams.z);
-                RayQuery<RAY_FLAG_NONE> rq;
-                rq.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
-                RtConfirmAlphaCandidates(rq, pc.geomTable);
-                if (rq.CommittedStatus() != COMMITTED_NOTHING) Wout = 0.0;
-            }
+            Wout = (selTgt > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (selTgt * piSum)) * vCanon : 0.0;
         }
         c.W = Wout;
     }

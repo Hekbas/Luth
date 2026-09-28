@@ -38,6 +38,7 @@ namespace Luth
             LH_GU(pathTraceParams), LH_GU(reflParams), LH_GU(invViewProjection),
             LH_GU(prevInvViewProjection), LH_GU(prevCameraPos), LH_GU(exposureParams),
             LH_GU(skyParams), LH_GU(sunDisk), LH_GU(sunToward),
+            MaterialLayoutGuard::CppField{ "geomTable", offsetof(GlobalUniforms, geomTableLo) },
         };
         #undef LH_GU
         MaterialLayoutGuard::Validate(FileSystem::EngineAssetsPath("shaders/common/globals.slang"),
@@ -238,7 +239,9 @@ namespace Luth
         // the size of the region it came from.
         const f32 sunRadius = (snap.directionalLight.count == 0 && snap.skySun.found)
                             ? Math::Clamp(snap.skySun.angularRadius, 0.002f, 0.09f) : 0.00465f;
-        ubo.skyParams = Vec4(std::cos(yaw), std::sin(yaw), std::cos(sunRadius), 0.0f);
+        // w = 1 once the environment cube (Set 0 b7, partially bound) is written: sky.slang reads it only then.
+        ubo.skyParams = Vec4(std::cos(yaw), std::sin(yaw), std::cos(sunRadius),
+                             m_Pipeline->GetLighting().IsIBLReady() ? 1.0f : 0.0f);
         ubo.sunDisk   = Vec4(0.0f);
         ubo.sunToward = Vec4(0.0f, 1.0f, 0.0f, 0.0f);
         if (snap.directionalLight.present)
@@ -250,6 +253,12 @@ namespace Luth
             if (maxc > 60000.0f) disk *= 60000.0f / maxc;   // display only; keeps SceneColor and TAA finite in fp16
             ubo.sunDisk   = Vec4(disk, 1.0f);
             ubo.sunToward = Vec4(Math::Normalize(-dl.direction), 0.0f);
+        }
+        {
+            const u64 gt = static_cast<u64>(m_Pipeline->GetRt().GetGeometryTableBDA());
+            ubo.geomTableLo = static_cast<u32>(gt);
+            ubo.geomTableHi = static_cast<u32>(gt >> 32);
+            ubo.frameIndex  = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
         }
         ubo.debugVisualizeCascades = shadowParams.debugVisualizeCascades ? 1.0f : 0.0f;
         ubo.cascadeBlendWidth      = shadowParams.cascadeBlendWidth;

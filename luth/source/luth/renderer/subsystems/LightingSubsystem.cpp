@@ -8,6 +8,8 @@
 #include "luth/scene/systems/SystemRegistry.h"
 #include "luth/renderer/material/MaterialSystem.h"
 #include "luth/renderer/material/Material.h"
+#include "luth/renderer/material/MaterialLayoutGuard.h"
+#include "luth/resources/FileSystem.h"
 #include "luth/renderer/resources/BoneMatrixBuffer.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/renderer/lighting/IBLPrecompute.h"
@@ -28,6 +30,32 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         m_Pipeline = &pipeline;
         VkDevice device = VulkanContext::Get().GetDevice();
+
+        // invariant: every consumer reads the light buffer through lights.slang; check its records at boot.
+        {
+            using G = MaterialLayoutGuard::CppField;
+            const fs::path lightsSlang = FileSystem::EngineAssetsPath("shaders/common/lights.slang");
+            static constexpr G kLocal[] = {
+                { "position", offsetof(LocalLightData, position) }, { "range", offsetof(LocalLightData, range) },
+                { "intensity", offsetof(LocalLightData, intensity) }, { "flags", offsetof(LocalLightData, flags) },
+                { "direction", offsetof(LocalLightData, direction) }, { "cosOuter", offsetof(LocalLightData, cosOuter) },
+                { "cosInner", offsetof(LocalLightData, cosInner) }, { "radius", offsetof(LocalLightData, radius) },
+                { "stableId", offsetof(LocalLightData, stableId) },
+            };
+            static constexpr G kTri[] = {
+                { "v0", offsetof(TriLightData, v0) }, { "area", offsetof(TriLightData, area) },
+                { "e1", offsetof(TriLightData, e1) }, { "e2", offsetof(TriLightData, e2) },
+                { "avgLe", offsetof(TriLightData, avgLe) },
+            };
+            static constexpr G kHeader[] = {
+                { "dirLight", offsetof(LightBufferHeader, dirLight) }, { "localCount", offsetof(LightBufferHeader, localCount) },
+                { "triCount", offsetof(LightBufferHeader, triCount) }, { "totalPower", offsetof(LightBufferHeader, totalPower) },
+                { "aliasCount", offsetof(LightBufferHeader, aliasCount) },
+            };
+            MaterialLayoutGuard::Validate(lightsSlang, "LocalLightData", kLocal, sizeof(LocalLightData));
+            MaterialLayoutGuard::Validate(lightsSlang, "TriLightData", kTri, sizeof(TriLightData));
+            MaterialLayoutGuard::Validate(lightsSlang, "LightBufferHeader", kHeader, sizeof(LightBufferHeader));
+        }
 
         auto loadSpv = [](const char* relPath) -> std::vector<u32> {
             auto sh = ShaderLibrary::LoadEngine(relPath);
@@ -122,7 +150,7 @@ namespace Luth
             layoutCI.pBindings    = bindings;
             vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &m_LightAssignSetLayout);
 
-            // Push constant: mat4 view + u32 pointLightCount + u32 spotLightCount + u32 maxLightsPerCluster + u32 _pad = 80 B.
+            // Push constant: mat4 view + u32 localLightCount + u32 _pad + u32 maxLightsPerCluster + u32 _pad = 80 B.
             VkPushConstantRange pcRange{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 80 };
 
             m_LightAssignSpv = loadSpv("shaders/light_assign.slang");
@@ -504,40 +532,33 @@ namespace Luth
         jobCtx->GpuCache.CurrentTag = frameAbs;
 
         auto& heap = Memory::GPUTaggedPageAllocator::Get();
-        const u64 pointBytes = lights.points.size() * sizeof(PointLightData);
-        const u64 spotBytes  = lights.spots.size()  * sizeof(SpotLightData);
-        const u64 triBytes   = lights.tris.size()   * sizeof(TriangleLightData);
+        const u64 localBytes = lights.locals.size() * sizeof(LocalLightData);
+        const u64 triBytes   = lights.tris.size()   * sizeof(TriLightData);
         const u64 aliasBytes = lights.alias.size()  * sizeof(LightAliasEntry);
-        const u64 ssboSize   = sizeof(LightSSBOHeader) + pointBytes + spotBytes + triBytes + aliasBytes;
+        const u64 ssboSize   = sizeof(LightBufferHeader) + localBytes + triBytes + aliasBytes;
         region = heap.Allocate(jobCtx->GpuCache, ssboSize, 16);
         if (!region.buffer) return {};
 
-        // Header at 0; points[]@48; spots[] after points; tris[] after spots; alias[] after tris. The
-        // emissive sections are appended so g_Lights readers that stop at spots[] see an unchanged prefix.
+        // Header at 0; locals[]@48; tris[] after locals; alias[] after tris (lights.slang reads this layout).
         // Pre-exposure happens here, per view, on the copy: the gathered lights are shared by every view and
         // cached by the emissive gatherer, and every GPU reader (raster, ReSTIR, RT, PT, fog) reads this
         // buffer. Power and radiance scale together so the alias pdf (power / total) is unchanged.
         const ViewResources* vr = m_Pipeline->GetCurrentViewResources();
         const f32 pre = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
-        const f32 scale = pre;
 
-        auto* header = static_cast<LightSSBOHeader*>(region.mappedPtr);
-        header->dirLight        = lights.dirLight;
-        header->dirLight.intensity *= scale;
-        header->pointLightCount = static_cast<u32>(lights.points.size());
-        header->spotLightCount  = static_cast<u32>(lights.spots.size());
-        // Publish triangles only with their alias table present; a count without the table would let DI
-        // draw an out-of-range light.
-        header->triLightCount   = lights.alias.empty() ? 0u : static_cast<u32>(lights.tris.size());
-        header->totalLightPower = lights.alias.empty() ? 0.0f : lights.totalPower * scale;
-        auto* base = static_cast<u8*>(region.mappedPtr) + sizeof(LightSSBOHeader);
-        auto* points = reinterpret_cast<PointLightData*>(base);
-        for (size_t i = 0; i < lights.points.size(); ++i) { points[i] = lights.points[i]; points[i].intensity *= scale; }
-        auto* spots = reinterpret_cast<SpotLightData*>(base + pointBytes);
-        for (size_t i = 0; i < lights.spots.size(); ++i)  { spots[i] = lights.spots[i]; spots[i].intensity *= scale; }
-        auto* tris = reinterpret_cast<TriangleLightData*>(base + pointBytes + spotBytes);
-        for (size_t i = 0; i < lights.tris.size(); ++i)   { tris[i] = lights.tris[i]; tris[i].avgLe *= scale; }
-        if (!lights.alias.empty())  std::memcpy(base + pointBytes + spotBytes + triBytes, lights.alias.data(), aliasBytes);
+        auto* header = static_cast<LightBufferHeader*>(region.mappedPtr);
+        header->dirLight            = lights.dirLight;
+        header->dirLight.intensity *= pre;
+        header->localCount          = static_cast<u32>(lights.locals.size());
+        header->triCount            = static_cast<u32>(lights.tris.size());
+        header->totalPower          = lights.alias.empty() ? 0.0f : lights.totalPower * pre;
+        header->aliasCount          = static_cast<u32>(lights.alias.size());
+        auto* base   = static_cast<u8*>(region.mappedPtr) + sizeof(LightBufferHeader);
+        auto* locals = reinterpret_cast<LocalLightData*>(base);
+        for (size_t i = 0; i < lights.locals.size(); ++i) { locals[i] = lights.locals[i]; locals[i].intensity *= pre; }
+        auto* tris = reinterpret_cast<TriLightData*>(base + localBytes);
+        for (size_t i = 0; i < lights.tris.size(); ++i)   { tris[i] = lights.tris[i]; tris[i].avgLe *= pre; }
+        if (!lights.alias.empty()) std::memcpy(base + localBytes + triBytes, lights.alias.data(), aliasBytes);
         heap.FlushRegion(region);
         m_LastLightSSBORegion = region;
         return region;
@@ -639,7 +660,7 @@ namespace Luth
         maskSamplerInfo.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         vkCreateSampler(device, &maskSamplerInfo, nullptr, &m_SunShadowMaskSampler);
 
-        // Set 3 layout: b0 = LightSSBO (header + flexible PointLightData[]), b1 = ClusterGridSSBO,
+        // Set 3 layout: b0 = LightSSBO (lights.slang buffer), b1 = ClusterGridSSBO,
         // b2 = LightIndexSSBO, b3 = cascade shadow sampler (sampler2DArrayShadow, PCF), b4 = RT
         // sun shadow mask (sampler2D R8, populated when ShadowingMode::RtShadows is active), b5 =
         // ReSTIR DI demodulated irradiance (sampler2D RGBA16F, sampled when restirParams.x > 0.5),
@@ -649,7 +670,7 @@ namespace Luth
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[0].descriptorCount = 1;
         // COMPUTE added so the ReSTIR DI passes (restir_initial/shade.comp) + rt_sun_shadows.comp can
-        // read dirLight.direction / points[] / pointLightCount when this layout binds as their Set 1.
+        // read the light buffer (lights.slang) when this layout binds as their Set 1.
         // Cluster grid + light index (b1, b2) intentionally stay fragment-only; neither ReSTIR nor the
         // shadow pass iterates clusters.
         bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -1234,13 +1255,9 @@ namespace Luth
         auto* pipeline = m_LightAssignPipeline.get();
         FrameDebugger* debugger = &m_Pipeline->GetSystem().GetFrameDebugger();
         // Snapshot light counts at graph-build time; LightingSystem::GetLights() is final by now.
-        u32 capturedPointCount = 0;
-        u32 capturedSpotCount  = 0;
+        u32 capturedLocalCount = 0;
         if (auto* lightingSys = SystemRegistry::GetSystem<LightingSystem>())
-        {
-            capturedPointCount = static_cast<u32>(lightingSys->GetLights().points.size());
-            capturedSpotCount  = static_cast<u32>(lightingSys->GetLights().spots.size());
-        }
+            capturedLocalCount = static_cast<u32>(lightingSys->GetLights().locals.size());
 
         rg.AddComputePass<LightAssignData>("LightAssign", RG::QueueFamily::AsyncCompute,
             [&](LightAssignData& d, RG::RenderPassBuilder& builder)
@@ -1249,7 +1266,7 @@ namespace Luth
                 d.grid  = builder.WriteBuffer(cb.grid);
                 d.index = builder.WriteBuffer(out.index);
             },
-            [this, pipeline, debugger, capturedPointCount, capturedSpotCount](LightAssignData&, RG::RenderPassContext& ctx)
+            [this, pipeline, debugger, capturedLocalCount](LightAssignData&, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 if (debugger)
@@ -1272,14 +1289,13 @@ namespace Luth
                 const auto* view = m_Pipeline->GetCurrentView();
                 struct LightAssignPC {
                     Mat4 view;
-                    u32  pointLightCount;
-                    u32  spotLightCount;
+                    u32  localLightCount;
+                    u32  _pad1;
                     u32  maxLightsPerCluster;
                     u32  _pad0;
                 } pc{};
                 pc.view                = view->camera.view;
-                pc.pointLightCount     = capturedPointCount;
-                pc.spotLightCount      = capturedSpotCount;
+                pc.localLightCount     = capturedLocalCount;
                 pc.maxLightsPerCluster = k_MaxLightsPerCluster;
                 vkCmdPushConstants(cmd, pipeline->GetLayout(),
                     VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(LightAssignPC), &pc);

@@ -1,0 +1,74 @@
+// The one visibility entry point: every shadow ray in the engine (sun mask, ReSTIR DI/GI, reflections, transparent,
+// fog, path tracer) is built and traced here, so a light is occluded by the same geometry, alpha tests and origin
+// offsets whichever path asks. The alpha confirm is a policy object because raster and RT bind the material
+// tables at different sets. see arch/rendering-pipeline.md
+import globals;    // ubo.rtShadowParams: y = origin epsilon along the ray, z = normal epsilon (from the sun component)
+import material;   // GT_VIS_SOLID (TLAS instance masks; shadow rays never stop at transmissive instances)
+
+// Set 0 b6: the TLAS. RtSubsystem keeps a persistent empty TLAS bound, so a static read is never null.
+[[vk::binding(6, 0)]] public RaytracingAccelerationStructure topLevelAS;
+
+public interface IAlphaConfirm
+{
+    // Drive the query to completion, committing only alpha-passing cutout candidates.
+    void Confirm(inout RayQuery<RAY_FLAG_NONE> q);
+}
+
+// The RT geometry table (device address in the global uniforms), for passes without their own push constant.
+public GtGeomEntry* GlobalGeomTable() { return (GtGeomEntry*)((uint64_t(ubo.geomTable.y) << 32) | uint64_t(ubo.geomTable.x)); }
+
+// invariant: G-buffer reconstruction error dominates (de-jittered centre, jittered depth), so the normal offset
+// never drops below half the epsilon and widens toward grazing. see arch/rendering-pipeline.md
+public float3 SurfaceRayOrigin(float3 x, float3 n, float3 dir)
+{
+    float NdotL = abs(dot(n, dir));
+    return x + n * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.5)) + dir * ubo.rtShadowParams.y;
+}
+
+// Exact-hit origin, RT Gems ch. 6 offset_ray (no scene-scale epsilon); ng must face the side the ray leaves into.
+public float3 HitRayOrigin(float3 p, float3 ng)
+{
+    const float origin = 1.0 / 32.0, floatScale = 1.0 / 65536.0, intScale = 256.0;
+    int3   ofi = int3(intScale * ng);
+    float3 pi  = float3(asfloat(asint(p.x) + ((p.x < 0.0) ? -ofi.x : ofi.x)),
+                        asfloat(asint(p.y) + ((p.y < 0.0) ? -ofi.y : ofi.y)),
+                        asfloat(asint(p.z) + ((p.z < 0.0) ? -ofi.z : ofi.z)));
+    return float3(abs(p.x) < origin ? p.x + floatScale * ng.x : pi.x,
+                  abs(p.y) < origin ? p.y + floatScale * ng.y : pi.y,
+                  abs(p.z) < origin ? p.z + floatScale * ng.z : pi.z);
+}
+
+// True iff nothing SOLID blocks origin + t dir for t < tMax (origin from SurfaceRayOrigin or HitRayOrigin).
+public bool VisibleFrom<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
+{
+    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir; ray.TMax = max(tMax, 0.0);
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_SOLID, ray);
+    alpha.Confirm(q);
+    return q.CommittedStatus() == COMMITTED_NOTHING;
+}
+
+// Visibility from a G-buffer point (n = the normal the point was reconstructed with).
+public bool Visible<A : IAlphaConfirm>(A alpha, float3 x, float3 n, float3 dir, float tMax)
+{
+    return VisibleFrom(alpha, SurfaceRayOrigin(x, n, dir), dir, tMax);
+}
+
+// Visibility from an exact ray hit (ng = geometric normal, either orientation).
+public bool VisibleFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, float3 dir, float tMax)
+{
+    return VisibleFrom(alpha, HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
+}
+
+// Shadow-ray tMax: stop short of an area sample's own surface and of a delta light's position.
+public float ShadowTMax(bool areaSample, float dist)
+{
+    float extra = areaSample ? ubo.rtShadowParams.z : 0.0;
+    return max(dist - extra - 2.0 * ubo.rtShadowParams.y, ubo.rtShadowParams.y);
+}
+
+// The same from an exact ray hit, whose origin sits ulps off the surface: a relative back-off suffices.
+public float ShadowTMaxFromHit(bool areaSample, float dist)
+{
+    return areaSample ? dist * 0.999 : dist;
+}

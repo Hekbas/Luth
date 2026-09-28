@@ -53,7 +53,8 @@ namespace Luth
     //   bits 8-15  : node-graph eval variant (0 = stock decode; RT megakernel dispatch)
     //   bits 16-23 : UV index per map (2 bits each: DIFFUSE@16, NORMAL@18,
     //                METALROUGH@20, OCCLUSION@22)
-    //   bits 24-31 : reserved
+    //   bit  24    : ALPHA_BLEND (Transparent/Fade: stochastic ray coverage)
+    //   bits 25-31 : reserved
     struct GPUMaterialData
     {
         Vec4 color = { 1.0f, 1.0f, 1.0f, 1.0f };

@@ -38,7 +38,8 @@ namespace Luth
         // reprojection; slimRoughness feeds the combined diffuse+spec RIS target + the specular shade.
         struct Outputs { RG::ResourceHandle di; RG::ResourceHandle spec; };
         Outputs AddPasses(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth, RG::ResourceHandle slimNormal,
-                          RG::ResourceHandle slimMotion, RG::ResourceHandle slimRoughness);
+                          RG::ResourceHandle slimMotion, RG::ResourceHandle slimRoughness,
+                          RG::ResourceHandle slimSpecularF0);   // the shade pass's Fresnel reflectance
 
         // Half-res DI bilateral upscale (shared bilateral_upscale.slang). Reads the half-res denoised DI
         // (svgfDiHalf / svgfDiSpecHalf) + full-res depth/normal, writes the full svgfDenoised /

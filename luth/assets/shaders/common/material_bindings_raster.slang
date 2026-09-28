@@ -2,6 +2,7 @@
 // policy + the cutout alpha test for the transparent path's per-fragment shadow ray. Pairs with
 // material.slang. Hand-pinned sets (slang#8063). see arch/rendering-pipeline.md
 import material;
+import visibility;   // IAlphaConfirm (the alpha policy RasterAlphaConfirm implements)
 
 [[vk::binding(0, 1)]] Sampler2D                         gTextures[];
 [[vk::binding(0, 2)]] StructuredBuffer<GPUMaterialData> gMaterials;
@@ -40,7 +41,7 @@ public bool AlphaTestCandidateHit(GtGeomEntry* geomTable, uint customIndex, uint
     GtGeomEntry ge = geomTable[customIndex];
     GPUMaterialData m = gMaterials[ge.materialSlot];
     if (m.alphaCutoff <= 0.0) return true;
-    float alpha = m.color.a;
+    float alpha = m.color.a * HitVertexAlpha(geomTable, customIndex, primIndex, bary);
     if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
     {
         float2 uv = AlphaTestUV(geomTable, customIndex, primIndex, bary, (m.flags >> UV_SHIFT_DIFFUSE) & 3u);
@@ -56,4 +57,23 @@ public void RtConfirmAlphaCandidates(inout RayQuery<RAY_FLAG_NONE> q, GtGeomEntr
             && AlphaTestCandidateHit(geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
                                      q.CandidateTriangleBarycentrics()))
             q.CommitNonOpaqueTriangleHit();
+}
+
+// The raster tier's alpha policy for the shared visibility entry point (visibility.slang).
+public struct RasterAlphaConfirm : IAlphaConfirm
+{
+    public GtGeomEntry* geomTable;
+    public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
+}
+
+// invariant: Tokuyoshi-Kaplanyan 2019 specular AA (alpha^2, 2x kernel, 0.18 cap) applied by every raster consumer,
+// so the traced lobe, the DI target and the shaded lobe agree. specAaParams: x enabled, y sigma.
+public float SpecularAA(float roughness, float3 N, float2 params)
+{
+    if (params.x == 0.0) return roughness;
+    float3 dndu = ddx(N), dndv = ddy(N);
+    float  variance = params.y * params.y * (dot(dndu, dndu) + dot(dndv, dndv));
+    float  kernel   = min(2.0 * variance, 0.18);
+    float  a2       = saturate(roughness * roughness * roughness * roughness + kernel);
+    return clamp(sqrt(sqrt(a2)), 0.04, 1.0);
 }

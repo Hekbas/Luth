@@ -5,8 +5,11 @@
 // by the spatial pass), so validation needs no separate previous-frame G-buffer. Reads + writes the
 // scratch reservoir in-place. Runs between initial and spatial. AsyncCompute. see arch/rendering-pipeline.md
 import globals;
-import restir_common;       // Reservoir + merge/PCG/oct + PointLightRadiance
+import restir_common;       // Reservoir + merge/PCG/oct + the light model
 import restir_di_target;    // RestirTargetPdf
+import material;
+import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
+import visibility;           // bias-correction rays
 
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_CurrDepth;
@@ -26,9 +29,18 @@ struct PC
     int      gbufferScale;     // 1 = full-res; 2 = half-res DI (G-buffer reads remap to full)
     int      dispatchW;
     int      dispatchH;
-    uint     historyValid;     // 0 when the light set changed: history may name a different light
+    uint     historyValid;     // bit 0: history usable; bit 1: its triangle indices are still current
+    GtGeomEntry* geomTable;    // bias-correction visibility rays (cutout alpha test)
 };
 [[vk::push_constant]] PC pc;
+
+// A reuse domain's visibility of a sample: part of its MIS target, so a blind domain stops claiming it.
+float DomainVisibility(float3 pos, float3 n, uint lightIndex, LightSample s)
+{
+    if (!LightCastsShadow(g_Lights, lightIndex)) return 1.0;
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    return Visible(alpha, pos, n, s.L, ShadowTMax(LightSampleIsArea(g_Lights, lightIndex), s.dist)) ? 1.0 : 0.0;
+}
 
 int2 GbufCoord(int2 p)
 {
@@ -77,11 +89,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         // NO_LIGHT prev is still a valid BASIC domain (it owes its M to piSum), so the light-index test is
         // kept separate below: gate domain inclusion on confidence, not on the realized sample (RTXDI).
         float currLin = LinearizeDepth(depth);
-        geomValid = pc.historyValid != 0u && pr.M > 0u
+        geomValid = (pc.historyValid & 1u) != 0u && pr.M > 0u
                  && abs(currLin - LinearizeDepth(pr.histDepth)) < pc.depthThreshold * currLin
                  && dot(OctDecode(UnpackOctN(pr.histOctN)), N) > pc.normalThreshold;
     }
-    bool lightValid = geomValid && pr.lightIndex != RESTIR_NO_LIGHT && LightIndexValid(g_Lights, pr.lightIndex);
+    bool lightValid = geomValid && pr.lightIndex != RESTIR_NO_LIGHT && LightIndexValid(g_Lights, pr.lightIndex)
+                   && (((pr.lightIndex & LIGHT_TYPE_TRI) == 0u) || (pc.historyValid & 2u) != 0u);
 
     uint seed = PassSeed(flatIdx, pc.frameSeed, 1u);
 
@@ -130,15 +143,18 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (c.lightIndex != RESTIR_NO_LIGHT && c.M > 0u)
     {
         LightSample sc = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
-        float  psCurr  = RestirTargetPdf(N, V, sc.L, sc.Li, rough);   // selTgt (winner at canonical)
-        float  piSum  = psCurr * float(r.M);
-        float  selPi  = (selDomain == 0) ? psCurr : 0.0;
+        float  psCurr  = RestirTargetPdf(N, V, sc.L, sc.Li, rough);   // selTgt (winner at canonical, unshadowed)
+        // Balance heuristic over target x visibility per domain; the final ray is cast in spatial.
+        float  piCurr  = (psCurr > 0.0) ? psCurr * DomainVisibility(worldPos, N, c.lightIndex, sc) : 0.0;
+        float  piSum   = piCurr * float(r.M);
+        float  selPi   = (selDomain == 0) ? piCurr : 0.0;
         if (geomValid)
         {
             LightSample sp2 = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, prevPos);
             float  psPrev   = RestirTargetPdf(prevN, prevV, sp2.L, sp2.Li, rough);   // winner at prev surface
-            piSum += psPrev * float(Mprev);
-            if (selDomain == 1) selPi = psPrev;
+            float  piPrev   = (psPrev > 0.0) ? psPrev * DomainVisibility(prevPos, prevN, c.lightIndex, sp2) : 0.0;
+            piSum += piPrev * float(Mprev);
+            if (selDomain == 1) selPi = piPrev;
         }
         Wout = (psCurr > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (psCurr * piSum)) : 0.0;
     }
