@@ -517,6 +517,60 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   the matching EV shift, relMSE <= 1e-4), an EV step that must not transient, and the sun counted once
   against a closed form (with a PT negative control that counts it twice).
 
+### Persistence: scene-global resources and history validity
+
+Two lifetime classes beyond the per-frame tagged heap, both needed by the radiance cache (`world-space-lighting`).
+
+**Scene-global resources** (`luth/renderer/SceneResources.h`, one per `RenderPipeline`). Named device-local buffers
+that outlive views and frames and are shared by every view. Allocation is `AllocateLargeTaggedDeviceLocal` under a
+`ReservedTagRange` (`0xFFFE0000+`); growing deferred-destroys the old buffer through `FreeTagAndDestroy`. Rules:
+
+- **Setup window.** `RenderPipeline::BeginFrame` runs once per render frame before any view records; `Ensure`
+  (allocate or grow) is legal only there, so every view of a frame sees the same buffer.
+- **Scene change.** `Scene::ClearPreservingAssets` bumps the scene's content epoch (load, new scene, play stop);
+  the render snapshot carries it. A new epoch marks every scene-global buffer for clearing; the first `Import` of
+  the frame records a zero fill (`SceneClear:<name>`) ahead of any reader.
+- **Queue.** Scene-global buffers are accessed from AsyncCompute passes only. That queue's per-view submits are
+  ordered across views and frames (each view's compute waits its graphics-A, which completes after the previous
+  view's graphics-B, which waits the previous view's compute); graphics-A reads would not be, because the
+  inter-view wait sits at EARLY_FRAGMENT_TESTS.
+- **Barriers.** `Import` claims `StorageBufferWrite`, so the first access in every graph gets its own barrier; the
+  render graph has no buffer final state and needs none (buffers carry no layout, and semaphores carry memory
+  dependencies across submits).
+- **Frame scope.** `ClaimFrameUpdate` returns true once per render frame: a once-per-frame update (the cache's)
+  runs in whichever view records first; per-view contributions reach it through the buffer itself.
+- **Units.** Contents are absolute, never a view's pre-exposure (views differ in exposure).
+- The harness tenant `harness.sceneProbe` stamps the frame number into a ring; the `history` suite reads it back.
+
+**Per-view history** (`luth/renderer/ViewHistory.h`, `ViewResources::history`). One reset event per render of a
+view, resolved by `RenderPipeline::BeginViewHistory` before the view's UBO write. Reasons: `Created` (new
+`ViewResources`, which includes every resize), `Realloc` (history images recreated in place by a quality or
+half-res toggle), `Scene` (content epoch), `Cut` (`CameraParams::historyReset`: the editor's programmatic camera
+placement and frame-selected, harness jumps), `Settings` (signature of history-shaping settings: render and shade
+mode, feature and half-res toggles, denoiser toggles, fog quality; continuous tuning is excluded so a slider drag
+never resets), `Request` (`Scene::RequestHistoryReset`, carried by the snapshot, for gameplay). There is no
+automatic teleport detection: editor navigation moves the camera far and fast without being a cut, so cuts are
+explicit, as in UE's `bCameraCut`.
+
+- **Validity.** `Valid(channel)` is true when no reset happened this render and the channel wrote its history on the
+  view's previous render; `Written(channel)` records this render's write. Both run while the graph is set up.
+  Channels: TAA, fog, ReSTIR DI, ReSTIR GI, SVGF DI / DI specular / GI / reflections, path tracer. `End` reports a
+  channel that wrote without asking (logged once): the contract is checked, not hoped for.
+- **Ping-pong.** History pairs select by the view's render parity (`history.Parity()`), not the global frame index,
+  so a view the frame debugger renders every sixth frame reads its own last render.
+- **On reset.** `GlobalSubsystem::UpdateUBO` snaps the previous view-projection (jittered and not), camera position,
+  near/far, jitter and pre-exposure to the current frame (zero camera motion, rescale 1). Consumers receive
+  validity in their push constants: TAA returns the current frame, SVGF reprojects reject every tap, ReSTIR DI/GI
+  skip temporal reuse, the fog resolve takes the fresh voxel, the path tracer restarts its accumulation.
+- **Carriers.** A camera cut rides `CameraParams` (main thread, same render as the camera change); scene changes
+  and `Request` ride the snapshot (same render as the content). An event and its reset share a carrier.
+- **Light slots.** `LightSlotTable` resets on a new content epoch (entity ids recycle; every view resets with it).
+- **Gates** (`reference.ps1 -Suites history`): a cut, relight, scene switch, in-place realloc or resize must produce,
+  from the reset frame on, exactly the frames a reset at the destination produces (two-run equivalence on the
+  post-TAA image); a control without the reset, and one per channel keeping its history, must fail; moves, light
+  switches and EV steps must not reset; the scene-global probe survives cuts and resizes and restarts on a scene
+  change. Results: `docs/development/quality/persistence-slice.md`.
+
 ### Cross-pass numerical contracts
 
 Pass splits where one pass precomputes a value the next pass integrates must publish their numerical contract somewhere both shaders reference. RG state tracking only catches *layout* drift; it does nothing about *math* drift (units, missing factors, double-application). The pattern that bit us:

@@ -140,6 +140,8 @@ namespace Luth
         std::span<const FogVolumeSnapshot>  fogVolumes;
         DirectionalLightSnapshot            directionalLight;
         SceneEnvironment                    environment;
+        u64                                 sceneEpoch = 0;          // Scene::GetContentEpoch at capture
+        u64                                 historyResetEpoch = 0;   // Scene::GetHistoryResetEpoch at capture
         ExtractedSun                        skySun;   // the baked sky's sun; used when no DirectionalLight exists
         std::span<const char* const>        tagsByEntity;   // debug-only; empty when frame-debugger not capturing
 

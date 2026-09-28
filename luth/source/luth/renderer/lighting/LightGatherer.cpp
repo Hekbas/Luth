@@ -50,6 +50,8 @@ namespace Luth
         // harness.denseLightSlots / slotQuarantine break the table on purpose: the light-slot gate's negative controls.
         const u64 frame = Renderer::GetFrameData() ? Renderer::GetFrameData()->GetRenderFrameIndex() : 0;
         if (iso.denseLightSlots && m_DenseFrame != frame) { m_Slots.Reset(); m_DenseFrame = frame; }
+        // New scene content: entity ids recycle, and every view resets its history with this snapshot.
+        if (snapshot.sceneEpoch != m_SceneEpoch) { m_Slots.Reset(); m_SceneEpoch = snapshot.sceneEpoch; }
         m_Slots.SetQuarantine(iso.slotQuarantine >= 0 ? u64(iso.slotQuarantine) : k_SlotQuarantineFrames);
         for (const auto& pl : snapshot.pointLights) m_Slots.Acquire(pl.entity, LocalLightType::Point, frame);
         for (const auto& sl : snapshot.spotLights)  m_Slots.Acquire(sl.entity, LocalLightType::Spot, frame);

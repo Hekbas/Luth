@@ -576,10 +576,12 @@ namespace Luth
                     if (m_SelectedEntity && m_SelectedEntity.IsValid()) {
                         if (shiftHeld) {
                             m_EditorCamera.SetLockedEntity(m_SelectedEntity);
+                            m_EditorCamera.MarkCut();
                         } else {
                             m_EditorCamera.ClearLockedEntity();
                             Vec3 newFocus = m_SelectedEntity.GetComponent<Transform>().Position;
                             m_EditorCamera.SetFocalPoint(newFocus);
+                            m_EditorCamera.MarkCut();
                         }
                     }
                 }

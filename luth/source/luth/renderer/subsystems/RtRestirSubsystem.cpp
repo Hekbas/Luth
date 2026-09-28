@@ -564,7 +564,10 @@ namespace Luth
             const bool fresh  = preflightVr->restirLastFrame != ~u64(0)
                              && frame - preflightVr->restirLastFrame <= LightGatherer::k_SlotQuarantineFrames - 1;
             const u64 sig     = u64(gl.triEpoch);
-            tpc.historyValid  = (fresh ? 1u : 0u) | ((fresh && sig == preflightVr->restirLightSig) ? 2u : 0u);
+            // The view's reset (ViewHistory) gates both bits: the slot quarantine alone cannot see a cut or a reset.
+            const bool viewValid = preflightVr->history.Valid(HistoryChannel::RestirDi);
+            tpc.historyValid  = ((fresh && viewValid) ? 1u : 0u) | ((fresh && viewValid && sig == preflightVr->restirLightSig) ? 2u : 0u);
+            preflightVr->history.Written(HistoryChannel::RestirDi);
             preflightVr->restirLightSig  = sig;
             preflightVr->restirLastFrame = frame;
         }

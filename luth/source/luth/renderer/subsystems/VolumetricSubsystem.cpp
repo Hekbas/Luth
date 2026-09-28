@@ -39,7 +39,8 @@ namespace Luth
         struct ResolvePC
         {
             Mat4 invView;             // 64 B: current frame's view-space -> world reconstruction.
-            u32  volDimX, volDimY, volDimZ, _pad;  // 16 B: atlas dims.
+            u32  volDimX, volDimY, volDimZ;
+            u32  historyValid;        // 0: the view reset this render (ViewHistory); take the fresh voxel
         };
     }
 
@@ -1011,7 +1012,7 @@ namespace Luth
         if (!vr.volInScatterHistA || !vr.volInScatterHistB) return;
 
         const u32 slot    = frameAbs % MAX_FRAMES_IN_FLIGHT;
-        const bool parity = (frameAbs & 1u) != 0u;
+        const bool parity = vr.history.Parity() != 0u;
         if (vr.volResolveDescSet[slot] == VK_NULL_HANDLE) return;
 
         // parity=0: read HistA as prev, write HistB as curr. parity=1: swap.
@@ -1106,7 +1107,7 @@ namespace Luth
         if (!vr.volInScatterHistA || !vr.volInScatterHistB) return;
 
         const u32 slot    = frameAbs % MAX_FRAMES_IN_FLIGHT;
-        const bool parity = (frameAbs & 1u) != 0u;
+        const bool parity = vr.history.Parity() != 0u;
         if (vr.volCompositeDescSet[slot] == VK_NULL_HANDLE) return;
 
         // Sample the resolve pass's curr-frame output (same parity rule as resolve's b2 write).
@@ -1278,13 +1279,16 @@ namespace Luth
             RG::ResourceHandle resolved;  // writes blended-with-prev result
         };
         RG::ResourceHandle outputHandle;
+        ViewResources* hvr = m_Pipeline->GetCurrentViewResources();
+        const u32 historyValid = hvr && hvr->history.Valid(HistoryChannel::Fog) ? 1u : 0u;
+        if (hvr) hvr->history.Written(HistoryChannel::Fog);
 
         rg.AddComputePass<ResolveData>("VolumetricResolve", RG::QueueFamily::AsyncCompute,
             [&, this, scratchInScatter](ResolveData& data, RG::RenderPassBuilder& builder)
             {
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
                 const u32 frameAbs = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
-                const bool parity  = (frameAbs & 1u) != 0u;
+                const bool parity  = vr->history.Parity() != 0u;
 
                 // Scratch comes from integrate's output: same ResourceNode, so no re-import hazard.
                 data.scratch = builder.ReadStorageImage(scratchInScatter);
@@ -1306,7 +1310,7 @@ namespace Luth
                 data.resolved = builder.WriteStorageImage(data.resolved);
                 outputHandle = data.resolved;
             },
-            [this](ResolveData& /*data*/, RG::RenderPassContext& ctx)
+            [this, historyValid](ResolveData& /*data*/, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -1336,6 +1340,7 @@ namespace Luth
                 ResolvePC pc{};
                 pc.invView = Math::Inverse(m_Pipeline->GetCurrentView()->camera.view);
                 pc.volDimX = vr->volDimX; pc.volDimY = vr->volDimY; pc.volDimZ = vr->volDimZ;
+                pc.historyValid = historyValid;
                 vkCmdPushConstants(cmd, m_ResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ResolvePC), &pc);
 
@@ -1594,7 +1599,7 @@ namespace Luth
         if (!vr.volInScatterHistA || !vr.volInScatterHistB) return;
 
         const u32 slot    = frameAbs % MAX_FRAMES_IN_FLIGHT;
-        const bool parity = (frameAbs & 1u) != 0u;
+        const bool parity = vr.history.Parity() != 0u;
         if (vr.volVizDescSet[slot] == VK_NULL_HANDLE) return;
 
         // Same parity rule as composite: sample the resolved atlas this frame.

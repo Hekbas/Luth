@@ -17,6 +17,9 @@ namespace Luth
         float nearZ          = 0.1f;
         float farZ           = 1000.0f;
         bool  enableVolumetricFog = true;
+        // Camera cut: this camera does not continue the view's previous render (teleport, programmatic placement,
+        // harness jump), so the view's histories reset this render. Navigation never sets it. see ViewHistory.h
+        bool  historyReset = false;
         std::vector<Entity> selectedEntities;
 
         // Selection-outline + editor-grid params, plumbed through EditorSettings. Runtime-only build leaves defaults intact.

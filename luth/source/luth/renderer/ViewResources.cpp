@@ -82,6 +82,7 @@ namespace Luth
             const u32 halfW = std::max(newW / 2, 1u);
             const u32 halfH = std::max(newH / 2, 1u);
             RecreateViewTextures(vr, newW, newH, halfW, halfH);
+            vr.history.Request(HistoryReset::Realloc);   // fresh, uncleared images behind every history
             m_PostProcess.WriteView(vr, targets);
             m_PostProcess.WriteBloomView(vr);
             m_PostProcess.WriteTaaResolveView(vr, targets);
@@ -468,7 +469,7 @@ namespace Luth
         // touches them. Re-allocate here, sized w*h.
         if (vr.restirReservoirTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirReservoirTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirReservoirTag); m_Restir.ReleaseReservoirTag(vr.restirReservoirTag);
             vr.restirReservoir = {};
         }
         vr.restirReservoirTag = m_Restir.NextReservoirTag();
@@ -489,7 +490,7 @@ namespace Luth
         // frame's history. One reserved tag, freed on resize/destroy.
         if (vr.restirSpatialTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirSpatialTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirSpatialTag); m_Restir.ReleaseReservoirTag(vr.restirSpatialTag);
             vr.restirSpatial = {};
         }
         vr.restirSpatialTag = m_Restir.NextReservoirTag();
@@ -500,7 +501,7 @@ namespace Luth
         // a world-space path vertex). Tags from the GI subsystem's disjoint 0xFFFF8000 range.
         if (vr.restirGiReservoirTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiReservoirTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiReservoirTag); m_RestirGi.ReleaseReservoirTag(vr.restirGiReservoirTag);
             vr.restirGiReservoir = {};
         }
         vr.restirGiReservoirTag = m_RestirGi.NextReservoirTag();
@@ -510,7 +511,7 @@ namespace Luth
         // ReSTIR GI spatial-output / temporal-history buffer, 64 B/pixel (same topology as DI's).
         if (vr.restirGiSpatialTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiSpatialTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiSpatialTag); m_RestirGi.ReleaseReservoirTag(vr.restirGiSpatialTag);
             vr.restirGiSpatial = {};
         }
         vr.restirGiSpatialTag = m_RestirGi.NextReservoirTag();
@@ -528,7 +529,7 @@ namespace Luth
         // with a reserved tag (reservoir lifecycle: freed only here on realloc, or on view release).
         if (vr.oitNodesTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.oitNodesTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.oitNodesTag); m_Transparency.ReleaseNodePoolTag(vr.oitNodesTag);
             vr.oitNodes = {};
         }
         const u32 oitBudget = m_System.GetTransparencySettings().avgLayersBudget;
@@ -807,14 +808,14 @@ namespace Luth
         // OIT node-pool reserved tag: same deferred-destroy path as the reservoir tags below.
         if (vr.oitNodesTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.oitNodesTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.oitNodesTag); m_Transparency.ReleaseNodePoolTag(vr.oitNodesTag);
             vr.oitNodesTag = 0;
             vr.oitNodes = {};
         }
 
         if (vr.clampStatsTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.clampStatsTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.clampStatsTag); m_Restir.ReleaseReservoirTag(vr.clampStatsTag);
             vr.clampStatsTag = 0;
             vr.clampStats = {};
         }
@@ -823,13 +824,13 @@ namespace Luth
         // recycled (they're resize-sized); the high tags keep them out of the per-frame FreeTag(N-2) sweep.
         if (vr.restirReservoirTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirReservoirTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirReservoirTag); m_Restir.ReleaseReservoirTag(vr.restirReservoirTag);
             vr.restirReservoirTag = 0;
             vr.restirReservoir = {};
         }
         if (vr.restirSpatialTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirSpatialTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirSpatialTag); m_Restir.ReleaseReservoirTag(vr.restirSpatialTag);
             vr.restirSpatialTag = 0;
             vr.restirSpatial = {};
         }
@@ -837,13 +838,13 @@ namespace Luth
         // ReSTIR GI reserved-range tags: same deferred-destroy path as the DI tags above.
         if (vr.restirGiReservoirTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiReservoirTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiReservoirTag); m_RestirGi.ReleaseReservoirTag(vr.restirGiReservoirTag);
             vr.restirGiReservoirTag = 0;
             vr.restirGiReservoir = {};
         }
         if (vr.restirGiSpatialTag != 0)
         {
-            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiSpatialTag);
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(vr.restirGiSpatialTag); m_RestirGi.ReleaseReservoirTag(vr.restirGiSpatialTag);
             vr.restirGiSpatialTag = 0;
             vr.restirGiSpatial = {};
         }

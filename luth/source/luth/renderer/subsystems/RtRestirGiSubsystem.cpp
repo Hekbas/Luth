@@ -39,8 +39,7 @@ namespace Luth
         };
         static_assert(sizeof(GiPC) == 104, "GiPC must match restir_gi_shade.slang push_constant (initial reads the 96 B prefix)");
 
-        // Temporal-pass push constants: same 80 B footprint as GiPC (one shared pcRange), different
-        // fields. mCap + maxReservoirAge bit-packed so invViewProj + 4 scalars fit 80 B.
+        // Temporal-pass push constants inside the shared fixed pcRange (96 B of 128); mCap + maxReservoirAge packed.
         struct GiTemporalPC {
             Mat4 invViewProj;
             u32  mCapMaxAge;        // mCap (low 16) | maxReservoirAge (high 16)
@@ -50,8 +49,9 @@ namespace Luth
             i32  gbufferScale;
             i32  dispatchW;
             i32  dispatchH;
+            u32  historyValid;      // 0: the view reset this render (ViewHistory); no temporal merge
         };
-        static_assert(sizeof(GiTemporalPC) == 92, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
+        static_assert(sizeof(GiTemporalPC) == 96, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
 
         // Spatial-pass push constants (shared pcRange). neighbours+radius bit-packed; geomTableBDA
         // feeds the final-visibility trace's alpha test.
@@ -550,6 +550,8 @@ namespace Luth
         tpc.gbufferScale    = giScale;
         tpc.dispatchW       = giW2;
         tpc.dispatchH       = giH2;
+        tpc.historyValid    = preflightVr->history.Valid(HistoryChannel::RestirGi) ? 1u : 0u;
+        preflightVr->history.Written(HistoryChannel::RestirGi);
 
         GiSpatialPC spc{};
         spc.invViewProj      = invVP;

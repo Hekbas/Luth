@@ -27,5 +27,6 @@ namespace Luth
     private:
         LightSlotTable m_Slots;
         u64            m_DenseFrame = ~u64(0);   // harness.denseLightSlots: last frame the table was rebuilt
+        u64            m_SceneEpoch = ~u64(0);   // content epoch the slots belong to
     };
 }

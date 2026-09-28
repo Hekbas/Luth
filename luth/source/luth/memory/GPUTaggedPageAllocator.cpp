@@ -226,7 +226,8 @@ namespace Luth::Memory
         // Pure SSBO (no UNIFORM/VERTEX/INDIRECT); TRANSFER_DST for the one-time zero-clear; BDA for heap parity.
         info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                    | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
-                   | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                   | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                   | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;   // readback of persistent buffers (harness, debug)
         // Reservoirs cross graphics (G-buffer reads) <-> async-compute (resampling); CONCURRENT matches the heap.
         VulkanContext::Get().ApplyConcurrentSharing(info);
 

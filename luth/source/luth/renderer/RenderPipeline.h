@@ -4,6 +4,8 @@
 #include "luth/core/UUID.h"
 #include "luth/renderer/CameraParams.h"
 #include "luth/renderer/QueueRecorders.h"
+#include "luth/renderer/SceneResources.h"
+#include "luth/renderer/ViewHistory.h"
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/renderer/rendergraph/RenderGraphSnapshot.h"
 #include "luth/renderer/lighting/LightTypes.h"
@@ -85,6 +87,11 @@ namespace Luth
         u64 id     = 0;
         u32 width  = 0;
         u32 height = 0;
+
+        // Reset event + per-consumer validity for every history below. see arch/rendering-pipeline.md "Persistence"
+        ViewHistory history;
+        // The HDR image the post chain read this render (TAA output, or scene colour when TAA did not run).
+        std::shared_ptr<Texture> postInput;
 
         // Per-view so a second view neither steals this view's N-2 slot nor maps its timings onto a graph of
         // a different shape. Created on first record; shared_ptr only so the release can defer Shutdown.
@@ -223,7 +230,8 @@ namespace Luth
         // Per-view previous-frame view-projection; feeds ubo.prevViewProjection for motion vectors.
         // GlobalSubsystem::m_CachedViewProj is shared across views, so multi-view rendering (Scene +
         // Game panel) cross-contaminates the prev-VP. Per-view storage keeps each view's prev-VP
-        // independent. Identity-initialized, so frame 0 has nonsense motion; settles by frame 1.
+        // independent. A history reset (ViewHistory) snaps it to the current frame, so the first render of a view has
+        // zero camera motion.
         Mat4 prevViewProj{ 1.0f };
         // Per-view previous-frame camera position; feeds ubo.prevCameraPos for DI temporal BASIC's
         // view-dependent spec target. Per-view for the same multi-view reason as prevViewProj.
@@ -244,8 +252,8 @@ namespace Luth
         u32 volQualityCached = ~0u;
 
         // TAA history (Karis14 YCoCg-clip recipe). Viewport-sized RGBA16F, persistent across frames,
-        // ping-pong via frameAbs parity matching volInScatterHistA/B shape. Bootstrap-cleared at
-        // resize so frame 0 history read is well-defined. currentJitter / prevJitter are NDC-space
+        // ping-pong by the view's render parity (ViewHistory) matching volInScatterHistA/B shape; never read
+        // after a reset, so fresh images need no clear. currentJitter / prevJitter are NDC-space
         // sub-pixel offsets stored on the view because GlobalSubsystem is shared across views.
         Vec2 currentJitter{ 0.0f, 0.0f };
         Vec2 prevJitter{ 0.0f, 0.0f };
@@ -309,11 +317,11 @@ namespace Luth
         std::shared_ptr<Texture> svgfDenoised;
         VkDescriptorSet svgfPassthroughDescSet = VK_NULL_HANDLE;
 
-        // SVGF temporal history: RGBA16F storage images kept in GENERAL, ping-pong by frame parity
+        // SVGF temporal history: RGBA16F storage images kept in GENERAL, ping-pong by the view's render parity
         // (curr = [p], prev = [p^1]). colorHist = integrated color (rgb) + variance (a); moments =
         // (mu1, mu2, histLen); geom = (linearZ, octN.x, octN.y) for the disocclusion test.
-        // Bootstrap-cleared so frame 0's prev read is well-defined. The two reproject sets are pre-built
-        // per parity (set[p] reads [p^1], writes [p]); AddPasses binds svgfReprojectDescSet[frameAbs & 1].
+        // Bootstrap-cleared; a reset rejects every history tap. The two reproject sets are pre-built per parity
+        // (set[p] reads [p^1], writes [p]); AddPasses binds svgfReprojectDescSet[history.Parity()].
         std::shared_ptr<Texture> svgfColorHist[2];
         std::shared_ptr<Texture> svgfMoments[2];
         std::shared_ptr<Texture> svgfGeom[2];
@@ -460,6 +468,14 @@ namespace Luth
         // on this Pipeline for the remainder of the view (Execute + CaptureSnapshot read them through
         // m_FrameCascades / m_FrameShadowParams).
         void UpdateGlobalUniforms(const CameraParams& camera, const CascadeData& cascades, const DirectionalLightShadowParams& shadowParams);
+
+        // Frame scope, once per render frame before any view records: scene change, scene-global allocations.
+        void BeginFrame(const RenderSnapshot& snapshot);
+        // Resolves the view's history reset for this render. After PrepareForTargets, before UpdateGlobalUniforms.
+        void BeginViewHistory(const RenderView& view, const RenderSnapshot& snapshot);
+        void EndViewHistory();
+        SceneResources&       GetSceneResources()       { return m_SceneResources; }
+        const SceneResources& GetSceneResources() const { return m_SceneResources; }
         // Whether this view's graph builds the TLAS (any RT consumer on). One definition for both callers.
         bool NeedsTlas(const RenderView& view, const DirectionalLightShadowParams& shadowParams) const;
         // Prepares this frame's TLAS when the view needs it. Call before UpdateGlobalUniforms.
@@ -568,6 +584,17 @@ namespace Luth
         void AllocateViewResources(ViewResources& vr, FrameTargets& targets);
         void RecreateViewTextures(ViewResources& vr, u32 fullW, u32 fullH, u32 halfW, u32 halfH);
         void DestroyViewResources(ViewResources& vr);
+
+        u64 HistorySettingsSignature(const RenderView& view) const;
+        void AddSceneProbePass(RG::RenderGraph& rg);
+
+        SceneResources m_SceneResources;
+        SceneBufferId  m_ProbeBuffer = k_InvalidSceneBuffer;   // harness.sceneProbe tenant
+    public:
+        static constexpr u32 k_SceneProbeWords = 1024;   // ring of frame stamps, longer than any harness run
+        SceneBufferId GetSceneProbeBuffer() const { return m_ProbeBuffer; }
+    private:
+        u32            m_HistoryContractLogged = 0;
 
         // ---- Subsystems (own their domain state + lifecycle + passes) ----
         GlobalSubsystem         m_Global;

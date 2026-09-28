@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luth/core/types/LuthTypes.h"
+#include "luth/memory/ReservedTagRange.h"
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/renderer/backend/vulkan/VulkanComputePipeline.h"
 #include "luth/renderer/backend/vulkan/VulkanPipeline.h"
@@ -60,7 +61,8 @@ namespace Luth
 
         // Per-view persistent reservoir buffer tag: Garlic large-tagged, freed only on resize. Reserved
         // high range DISJOINT from DI's 0xFFFF0000; both subsystems mint into the same heap.
-        u32 NextReservoirTag() { return m_NextTag++; }
+        u32  NextReservoirTag() { return m_Tags.Mint(); }
+        void ReleaseReservoirTag(u32 t) { m_Tags.Release(t); }
 
         // Backed by RestirGiSettings::enabled on the RenderingSystem (the editor toggles the setting).
         // GlobalSubsystem reads IsEnabled() to gate restirParams.y. Out-of-line: needs the
@@ -93,6 +95,6 @@ namespace Luth
         std::vector<u32>            m_FullscreenVertSpv;
         std::vector<u32>            m_ReservoirVizFragSpv;
 
-        u32  m_NextTag = 0xFFFF8000u;  // reserved range for persistent reservoir allocations (disjoint from DI)
+        Memory::ReservedTagRange m_Tags{ 0xFFFF8000u, 0x4000u };   // disjoint from DI
     };
 }

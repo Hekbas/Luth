@@ -237,7 +237,10 @@ namespace Luth
         // restarts the running mean. accumulate=off forces a single-frame (noisy) preview every frame.
         const bool accumulate = s.accumulate;
         const u64  sceneHash   = ComputeResetHash();
-        const bool reset = (vr->ptResetHash != sceneHash) || !accumulate;
+        // The view's reset (cut, scene change, ...) restarts the reference too, as does any render without PT.
+        const bool viewValid = vr->history.Valid(HistoryChannel::PathTrace);
+        vr->history.Written(HistoryChannel::PathTrace);
+        const bool reset = (vr->ptResetHash != sceneHash) || !accumulate || !viewValid;
         vr->ptResetHash = sceneHash;
         if (reset)
         {

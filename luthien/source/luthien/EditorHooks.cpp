@@ -59,6 +59,7 @@ namespace
                 out.position   = cam.GetPosition();
                 out.nearZ      = cam.GetNearClip();
                 out.farZ       = cam.GetFarClip();
+                out.historyReset = cam.ConsumeCut();
             }
             const auto& s = Editor::GetSettings();
             out.selectedEntities = EditorSelection::GetSelectedEntities();

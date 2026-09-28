@@ -38,6 +38,7 @@ namespace Luth
 
     void Scene::ClearPreservingAssets()
     {
+        ++m_ContentEpoch;
         m_RootEntities.clear();
 
         // Destroy every entity individually. Keeps the registry's pool / sparse-set structures intact

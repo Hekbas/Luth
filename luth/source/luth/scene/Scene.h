@@ -59,6 +59,13 @@ namespace Luth
         const SceneEnvironment& GetEnvironment() const { return m_Environment; }
 
         u32 GetHierarchyVersion() const { return m_HierarchyVersion; }
+
+        // Content epoch: bumps whenever the entity set is replaced wholesale (load, new, play stop). The render
+        // snapshot carries it, so every view and scene-global resource resets with the frame that shows the new
+        // content. RequestHistoryReset bumps a second epoch for a gameplay camera cut. see arch/rendering-pipeline.md
+        u64  GetContentEpoch() const { return m_ContentEpoch; }
+        u64  GetHistoryResetEpoch() const { return m_HistoryResetEpoch; }
+        void RequestHistoryReset() { ++m_HistoryResetEpoch; }
         void IncrementHierarchyVersion() { m_HierarchyVersion++; }
 
         // Asset lifetime: keeps shared_ptrs alive so Trim() won't evict in-use assets
@@ -80,6 +87,8 @@ namespace Luth
         entt::registry m_Registry;
         std::vector<Entity> m_RootEntities;
         u32 m_HierarchyVersion = 0;
+        u64 m_ContentEpoch = 0;
+        u64 m_HistoryResetEpoch = 0;
         SceneEnvironment m_Environment;
         std::unordered_map<UUID, std::shared_ptr<Asset>, UUIDHash> m_HeldAssets;
         

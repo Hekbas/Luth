@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luth/core/types/LuthTypes.h"
+#include "luth/memory/ReservedTagRange.h"
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/renderer/pipeline/PipelineManager.h"
 
@@ -39,7 +40,8 @@ namespace Luth
 
         // Reserved Garlic tag range for per-view OIT node pools: disjoint from ReSTIR DI
         // (0xFFFF0000+) and GI (0xFFFF8000+); outside the per-frame FreeTag(N-2) sweep.
-        u32 NextNodePoolTag() { return m_NextNodePoolTag++; }
+        u32  NextNodePoolTag() { return m_NodePoolTags.Mint(); }
+        void ReleaseNodePoolTag(u32 t) { m_NodePoolTags.Release(t); }
 
         // Contributes the transparent pass(es) after the volumetric composite. sceneColor/entityID/
         // sceneDepth are GeometryPass-chain handles (same nodes; never re-imported); fogResolved is
@@ -110,6 +112,6 @@ namespace Luth
 
         std::unique_ptr<VKPipeline> m_ResolvePipeline;
 
-        u32 m_NextNodePoolTag = 0xFFFFC000u;
+        Memory::ReservedTagRange m_NodePoolTags{ 0xFFFFC000u, 0x4000u };
     };
 }

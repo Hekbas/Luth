@@ -316,7 +316,8 @@ namespace Luth
         bool IsGridVisible() const  { return m_GridVisible; }
 
         // Camera / editor state (set by App each frame before Update)
-        void SetCameraParams(const CameraParams& params) { m_CameraParams = params; }
+        // A cut latches until the scene view renders, so a frame the frozen frame debugger skips cannot drop it.
+        void SetCameraParams(const CameraParams& params) { m_CameraParams = params; m_PendingCut |= params.historyReset; }
 
         // Snapshot the renderer reads this frame. Set by Update before passes record; consumed by passes
         // (Frame Debugger tag lookups, etc.) via the RenderPipeline friend access. Lifetime is one frame.
@@ -363,6 +364,7 @@ namespace Luth
 
         // Camera / editor state set each frame by App.
         CameraParams m_CameraParams;
+        bool         m_PendingCut = false;
 
         // Extra views queued by editor panels; drained each Update.
         std::vector<RenderView> m_QueuedViews;
