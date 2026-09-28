@@ -20,6 +20,8 @@
 #include "luth/tools/ImageMetrics.h"
 #include "luth/renderer/lighting/EmissiveLightGatherer.h"
 #include "luth/renderer/settings/HarnessRenderSettings.h"
+#include "luth/renderer/lighting/LightGatherer.h"
+#include "luth/scene/systems/LightingSystem.h"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -650,6 +652,7 @@ namespace Luth
             }
         }
         m_SeqFrameLum.push_back(cnt ? sum / f64(cnt) : 0.0);
+        AuditLightSlots();
 
         for (const auto& [frame, kind] : m_Spec.seqEvents)
             if (frame == m_SeqFrame) ApplySequenceEvent(kind);
@@ -657,6 +660,33 @@ namespace Luth
         if (++m_SeqFrame < m_Spec.seqFrames) return true;
         m_SeqDone = true;
         return WriteSequence();
+    }
+
+    void ScreenshotHarness::AuditLightSlots()
+    {
+        auto* lighting = SystemRegistry::GetSystem<LightingSystem>();
+        if (!lighting) return;
+        const auto& locals = lighting->GetLights().locals;
+        if (m_SlotSeen.size() < locals.size()) m_SlotSeen.resize(locals.size());
+        const i64 step = i64(m_SeqFrame);
+        for (size_t i = 0; i < m_SlotSeen.size(); ++i)
+        {
+            SlotSeen& s = m_SlotSeen[i];
+            const bool live = i < locals.size()
+                           && (locals[i].flags & k_LocalLightTypeMask) != static_cast<u32>(LocalLightType::None);
+            if (!live)
+            {
+                if (s.entity != ~0u && s.lastStep == step - 1) s.freedStep = step;
+                continue;
+            }
+            const u32 e = locals[i].stableId;
+            if (s.entity != ~0u && s.entity != e)
+            {
+                if (s.lastStep == step - 1) ++m_SlotRenames;
+                else if (s.freedStep >= 0 && step - s.freedStep < i64(LightGatherer::k_SlotQuarantineFrames)) ++m_SlotEarlyReuse;
+            }
+            s.entity = e; s.lastStep = step;
+        }
     }
 
     bool ScreenshotHarness::WriteSequence()
@@ -684,6 +714,7 @@ namespace Luth
         j["frames"]      = m_SeqFrameLum;
         j["staticWindow"] = m_SeqStaticN;
         j["temporalCoV"] = { { "mean", covMean }, { "p95", covP95 }, { "pixels", cov.size() } };
+        j["lightSlots"]  = { { "renames", m_SlotRenames }, { "earlyReuse", m_SlotEarlyReuse } };
 
         nlohmann::json events = nlohmann::json::array();
         for (size_t e = 0; e < m_Spec.seqEvents.size(); ++e)

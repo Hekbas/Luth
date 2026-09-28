@@ -367,21 +367,33 @@ if ($Suites -contains 'contracts') {
         Add-Row 'contracts' "spot shadow: $r" 'shadowed / unshadowed' ([math]::Round($ratio, 4)) '<=0.05' (Status-For $code ($lit -gt 1e-4 -and $ratio -le 0.05)) ("lit {0:N5}" -f $lit)
     }
 
-    # Light-slot stability: PointA disabled at frame 20, re-enabled at 40; PointB's pool must not move beyond its
-    # own static noise. Raw estimator (no denoiser history to smear a wrong light over frames). Validation-clean
-    # is the run's exit code.
+    # Light-slot stability: a 4x4 grid of short-range lights, Grid00 removed at frame 20 and re-added at 40. The gate
+    # audits the engine's real slot assignment every frame: no slot may change light while occupied, nor take a new
+    # light inside the quarantine. Under ReSTIR's bias-corrected reuse a renamed slot is unbiased (identity shift on
+    # the light index) and only drops the pool's history, a transient the per-frame image noise cannot separate
+    # reliably, so the image is recorded, not gated. Spare is enabled the frame after Grid00
+    # leaves. Negative controls, each must be caught: harness.denseLightSlots re-indexes every frame (renames) and
+    # harness.slotQuarantine=0 hands Grid00's slot to Spare at once (early reuse). Validation-clean is the exit code.
     $b = $rois.slots.b -join ','
-    $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_light_slots.luth'), '--width', '320', '--height', '240',
-                       '--set', 'renderMode=0', '--set', 'harness.sky=0', '--roi', $b, '--frames', '32') + $raw + @(
-                       '--sequence', "$Out\qa_light_slots.seq.json", '--seq-frames', '60',
-                       '--seq-event', '20:disable:PointA', '--seq-event', '40:enable:PointA')) "$Out\qa_light_slots.log"
-    $seq = Read-Json "$Out\qa_light_slots.seq.json"
-    if ($seq) {
+    $slotArgs = @($Project, '--scene', (Join-Path $sceneDir 'qa_light_slots.luth'), '--width', '320', '--height', '240',
+                  '--set', 'renderMode=0', '--set', 'harness.sky=0', '--roi', $b, '--frames', '32') + $raw + @(
+                  '--seq-frames', '60', '--seq-event', '20:disable:Grid00', '--seq-event', '21:enable:Spare',
+                  '--seq-event', '40:enable:Grid00')
+    foreach ($v in @(@{ Tag = 'stable'; Extra = @() }, @{ Tag = 'dense'; Extra = @('--set', 'harness.denseLightSlots=1') },
+                     @{ Tag = 'noquarantine'; Extra = @('--set', 'harness.slotQuarantine=0') })) {
+        $c = Invoke-Shot ($slotArgs + $v.Extra + @('--sequence', "$Out\qa_light_slots.$($v.Tag).seq.json")) "$Out\qa_light_slots.$($v.Tag).log"
+        $seq = Read-Json "$Out\qa_light_slots.$($v.Tag).seq.json"
+        if (-not $seq) { continue }
+        $bad = $seq.lightSlots.renames + $seq.lightSlots.earlyReuse
         $f = @($seq.frames); $ref0 = ($f[10..19] | Measure-Object -Average).Average
         $static = ($f[10..19] | ForEach-Object { [math]::Abs($_ / $ref0 - 1) } | Measure-Object -Maximum).Maximum
         $after  = ($f[20..59] | ForEach-Object { [math]::Abs($_ / $ref0 - 1) } | Measure-Object -Maximum).Maximum
-        $tol = [math]::Max(0.01, 2.0 * $static)
-        Add-Row 'contracts' 'light slots: PointB across remove/add' 'max |frame/ref - 1|' ([math]::Round($after, 5)) ("<={0:N4}" -f $tol) (Status-For $c ($after -le $tol)) ("static {0:N5}" -f $static)
+        $note = "renames {0}, early reuse {1}; Grid15 pool max dev {2:N4} (static {3:N4})" -f $seq.lightSlots.renames, $seq.lightSlots.earlyReuse, $after, $static
+        if ($v.Tag -eq 'stable') {
+            Add-Row 'contracts' 'light slots: remove/add Grid00' 'slot renames + early reuses' $bad '0' (Status-For $c ($bad -eq 0)) $note
+        } else {
+            Add-Row 'contracts' "light slots: negative control ($($v.Tag))" 'slot renames + early reuses' $bad '>0 (caught)' (Status-For $c ($bad -gt 0)) $note
+        }
     }
 }
 

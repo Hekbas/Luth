@@ -635,8 +635,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_InitialPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_InitialPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RestirPC), &pc);
+                PushFixedRange<k_RestirPCSize>(cmd, m_InitialPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, pc);
 
                 const u32 groupX = (static_cast<u32>(pc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(pc.dispatchH) + 7) / 8;
@@ -692,8 +691,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_TemporalPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_TemporalPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RestirTemporalPC), &tpc);
+                PushFixedRange<k_RestirPCSize>(cmd, m_TemporalPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, tpc);
 
                 const u32 groupX = (static_cast<u32>(tpc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(tpc.dispatchH) + 7) / 8;
@@ -743,8 +741,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_SpatialPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_SpatialPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RestirSpatialPC), &spc);
+                PushFixedRange<k_RestirPCSize>(cmd, m_SpatialPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, spc);
 
                 const u32 groupX = (static_cast<u32>(spc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(spc.dispatchH) + 7) / 8;
@@ -815,8 +812,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_ShadePipeline->GetLayout(), 0, 3, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_ShadePipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RestirPC), &pc);
+                PushFixedRange<k_RestirPCSize>(cmd, m_ShadePipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, pc);
 
                 const u32 groupX = (static_cast<u32>(pc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(pc.dispatchH) + 7) / 8;

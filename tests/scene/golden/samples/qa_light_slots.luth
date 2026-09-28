@@ -16,11 +16,11 @@
             "transform": {
                 "position": [
                     0.0,
-                    4.0,
-                    6.0
+                    7.0,
+                    4.5
                 ],
                 "rotation": [
-                    -30.0,
+                    -58.0,
                     0.0,
                     0.0
                 ],
@@ -68,19 +68,19 @@
                 "castShadows": true,
                 "color": [
                     1.0,
-                    0.6000000238418579,
-                    0.30000001192092896
+                    1.0,
+                    1.0
                 ],
-                "intensity": 4.0,
+                "intensity": 1.0,
                 "radius": 0.0,
-                "range": 2.5
+                "range": 0.8999999761581421
             },
-            "tag": "PointA",
+            "tag": "Grid00",
             "transform": {
                 "position": [
-                    -3.0,
-                    0.800000011920929,
-                    0.0
+                    -2.25,
+                    0.4000000059604645,
+                    -2.25
                 ],
                 "rotation": [
                     0.0,
@@ -101,20 +101,20 @@
             "pointLight": {
                 "castShadows": true,
                 "color": [
-                    0.30000001192092896,
-                    0.6000000238418579,
+                    1.0,
+                    1.0,
                     1.0
                 ],
-                "intensity": 4.0,
+                "intensity": 1.0,
                 "radius": 0.0,
-                "range": 2.5
+                "range": 0.8999999761581421
             },
-            "tag": "PointB",
+            "tag": "Grid01",
             "transform": {
                 "position": [
-                    3.0,
-                    0.800000011920929,
-                    0.0
+                    -0.75,
+                    0.4000000059604645,
+                    -2.25
                 ],
                 "rotation": [
                     0.0,
@@ -139,16 +139,16 @@
                     1.0,
                     1.0
                 ],
-                "intensity": 2.0,
+                "intensity": 1.0,
                 "radius": 0.0,
-                "range": 2.5
+                "range": 0.8999999761581421
             },
-            "tag": "PointC",
+            "tag": "Grid02",
             "transform": {
                 "position": [
-                    0.0,
-                    0.800000011920929,
-                    -2.0
+                    0.75,
+                    0.4000000059604645,
+                    -2.25
                 ],
                 "rotation": [
                     0.0,
@@ -162,6 +162,482 @@
                 ]
             },
             "uuid": "fb000000-0000-4000-9000-000000000071"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid03",
+            "transform": {
+                "position": [
+                    2.25,
+                    0.4000000059604645,
+                    -2.25
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000072"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid04",
+            "transform": {
+                "position": [
+                    -2.25,
+                    0.4000000059604645,
+                    -0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000073"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid05",
+            "transform": {
+                "position": [
+                    -0.75,
+                    0.4000000059604645,
+                    -0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000074"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid06",
+            "transform": {
+                "position": [
+                    0.75,
+                    0.4000000059604645,
+                    -0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000075"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid07",
+            "transform": {
+                "position": [
+                    2.25,
+                    0.4000000059604645,
+                    -0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000076"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid08",
+            "transform": {
+                "position": [
+                    -2.25,
+                    0.4000000059604645,
+                    0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000077"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid09",
+            "transform": {
+                "position": [
+                    -0.75,
+                    0.4000000059604645,
+                    0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000078"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid10",
+            "transform": {
+                "position": [
+                    0.75,
+                    0.4000000059604645,
+                    0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000000079"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid11",
+            "transform": {
+                "position": [
+                    2.25,
+                    0.4000000059604645,
+                    0.75
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000007a"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid12",
+            "transform": {
+                "position": [
+                    -2.25,
+                    0.4000000059604645,
+                    2.25
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000007b"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid13",
+            "transform": {
+                "position": [
+                    -0.75,
+                    0.4000000059604645,
+                    2.25
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000007c"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid14",
+            "transform": {
+                "position": [
+                    0.75,
+                    0.4000000059604645,
+                    2.25
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000007d"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Grid15",
+            "transform": {
+                "position": [
+                    2.25,
+                    0.4000000059604645,
+                    2.25
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000007e"
+        },
+        {
+            "active": false,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    0.800000011920929,
+                    0.6000000238418579
+                ],
+                "intensity": 1.0,
+                "radius": 0.0,
+                "range": 0.8999999761581421
+            },
+            "tag": "Spare",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.4000000059604645,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-00000000007f"
         }
     ],
     "environment": {

@@ -7,24 +7,6 @@
 
 namespace Luth
 {
-    u32 LightGatherer::FindSlot(u32 entity, LocalLightType type) const
-    {
-        for (u32 i = 0; i < static_cast<u32>(m_Slots.size()); ++i)
-            if (m_Slots[i].used && m_Slots[i].entity == entity && m_Slots[i].type == type) return i;
-        return ~0u;
-    }
-
-    u32 LightGatherer::AcquireSlot(u32 entity, LocalLightType type, u64 frame)
-    {
-        if (const u32 found = FindSlot(entity, type); found != ~0u) return found;
-        u32 slot = static_cast<u32>(m_Slots.size());
-        for (u32 i = 0; i < static_cast<u32>(m_Slots.size()); ++i)
-            if (!m_Slots[i].used && frame >= m_Slots[i].freedFrame + k_SlotQuarantineFrames) { slot = i; break; }
-        if (slot == m_Slots.size()) m_Slots.emplace_back();
-        m_Slots[slot] = Slot{ entity, type, true, 0, frame };
-        return slot;
-    }
-
     void LightGatherer::Gather(const RenderSnapshot& snapshot,
                                GatheredLights& outLights,
                                DirectionalLightShadowParams& outShadow)
@@ -65,22 +47,20 @@ namespace Luth
         }
 
         // Stable slots: every live (entity, type) keeps its slot; lights gone this frame free theirs (quarantined).
+        // harness.denseLightSlots / slotQuarantine break the table on purpose: the light-slot gate's negative controls.
         const u64 frame = Renderer::GetFrameData() ? Renderer::GetFrameData()->GetRenderFrameIndex() : 0;
-        for (const auto& pl : snapshot.pointLights) m_Slots[AcquireSlot(pl.entity, LocalLightType::Point, frame)].seenFrame = frame;
-        for (const auto& sl : snapshot.spotLights)  m_Slots[AcquireSlot(sl.entity, LocalLightType::Spot, frame)].seenFrame = frame;
-        for (u32 i = 0; i < static_cast<u32>(m_Slots.size()); ++i)
-        {
-            Slot& s = m_Slots[i];
-            if (s.used && s.seenFrame != frame)
-                s = Slot{ 0, LocalLightType::None, false, frame, 0 };
-        }
+        if (iso.denseLightSlots && m_DenseFrame != frame) { m_Slots.Reset(); m_DenseFrame = frame; }
+        m_Slots.SetQuarantine(iso.slotQuarantine >= 0 ? u64(iso.slotQuarantine) : k_SlotQuarantineFrames);
+        for (const auto& pl : snapshot.pointLights) m_Slots.Acquire(pl.entity, LocalLightType::Point, frame);
+        for (const auto& sl : snapshot.spotLights)  m_Slots.Acquire(sl.entity, LocalLightType::Spot, frame);
+        m_Slots.Retire(frame);
 
-        outLights.locals.assign(m_Slots.size(), LocalLightData{});   // None everywhere until filled below
-        for (u32 i = 0; i < static_cast<u32>(m_Slots.size()); ++i) outLights.locals[i].stableId = i;
+        outLights.locals.assign(m_Slots.Size(), LocalLightData{});   // None everywhere until filled below
+        for (u32 i = 0; i < m_Slots.Size(); ++i) outLights.locals[i].stableId = i;
 
         for (const auto& pl : snapshot.pointLights)
         {
-            const u32 slot = FindSlot(pl.entity, LocalLightType::Point);
+            const u32 slot = m_Slots.Find(pl.entity, LocalLightType::Point);
             LocalLightData& d = outLights.locals[slot];
             d.position  = pl.position;
             d.range     = pl.range;
@@ -97,7 +77,7 @@ namespace Luth
             // inner <= outer and cosInner > cosOuter: smoothstep edges must not invert or collide.
             const f32 outerDeg = Math::Clamp(sl.outerConeAngleDeg, 0.0f, 89.9f);
             const f32 innerDeg = Math::Clamp(sl.innerConeAngleDeg, 0.0f, outerDeg);
-            const u32 slot = FindSlot(sl.entity, LocalLightType::Spot);
+            const u32 slot = m_Slots.Find(sl.entity, LocalLightType::Spot);
             LocalLightData& d = outLights.locals[slot];
             d.position  = sl.position;
             d.range     = sl.range;

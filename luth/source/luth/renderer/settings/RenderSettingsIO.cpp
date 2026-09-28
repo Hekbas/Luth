@@ -135,7 +135,7 @@ namespace Luth
 
         template<typename J> void Visit(J& j, HarnessRenderSettings& s)
         {
-            F(sun); F(local); F(emissive); F(sky); F(scale); F(evOffset); F(inject);
+            F(sun); F(local); F(emissive); F(sky); F(scale); F(evOffset); F(inject); F(denseLightSlots); F(slotQuarantine);
         }
 
 #undef F

@@ -330,8 +330,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_PtPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_PtPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PtPC), &pc);
+                PushFixedRange<k_PtPCSize>(cmd, m_PtPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, pc);
 
                 const u32 groupX = (v->width + 7) / 8;
                 const u32 groupY = (v->height + 7) / 8;

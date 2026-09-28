@@ -88,6 +88,14 @@ namespace Luth
         std::vector<f64> m_SeqSumRgb;   // per-pixel RGB sum over the static window (--hdr = its time average)
         std::vector<f64> m_SeqFrameLum;
         u32  m_SeqFrame = 0, m_SeqStaticN = 0;
+
+        // Light-slot audit over the sequence: a slot that changes light while occupied (rename) or takes a new
+        // light within the quarantine after its old one left (early reuse) breaks the identity ReSTIR history
+        // keys on. Read from the gathered light records, i.e. the engine's real assignment.
+        struct SlotSeen { u32 entity = ~0u; i64 lastStep = -1; i64 freedStep = -1; };
+        std::vector<SlotSeen> m_SlotSeen;
+        u32  m_SlotRenames = 0, m_SlotEarlyReuse = 0;
+        void AuditLightSlots();
         bool m_SeqDone  = false;
 
 

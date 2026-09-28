@@ -793,13 +793,16 @@ namespace Luth
             apc.phiRough     = specChannel ? s.phiRough : 0.0f;
 
             struct AtrousData {
-                RG::ResourceHandle in, out, den;
+                RG::ResourceHandle in, out, den, rough;
             };
             rg.AddComputePass<AtrousData>(
                 PassName(2),
                 RG::QueueFamily::AsyncCompute,
                 [&, this](AtrousData& data, RG::RenderPassBuilder& builder) {
                     data.in = builder.ReadStorageImageGeneral(hA[inPar]);  // STORAGE imageLoad; keep GENERAL
+                    // b5 slim roughness is bound for every channel, so every channel declares it: otherwise a
+                    // diffuse channel running before any other roughness reader samples a COLOR_ATTACHMENT image.
+                    if (in.roughness.IsValid()) data.rough = builder.ReadStorageImage(in.roughness);
 
                     ViewResources* vr = m_Pipeline->GetCurrentViewResources();
                     ChannelRefs c = Resolve(m_Channel, *vr);

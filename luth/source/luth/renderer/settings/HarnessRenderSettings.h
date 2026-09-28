@@ -33,6 +33,11 @@ namespace Luth
         // scored on a known input. 0 off, 1 uniform field, 2 neutral grey ramp, 3 saturated ramp.
         i32 inject = 0;
 
+        // Negative controls for the light-slot gate. denseLightSlots rebuilds the slot table every frame (removing a
+        // light renames every later one); slotQuarantine >= 0 overrides the freed-slot quarantine (0 = reuse at once).
+        bool denseLightSlots = false;
+        i32  slotQuarantine  = -1;
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }
