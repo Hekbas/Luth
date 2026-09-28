@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -395,6 +395,133 @@ if ($Suites -contains 'contracts') {
             Add-Row 'contracts' "light slots: negative control ($($v.Tag))" 'slot renames + early reuses' $bad '>0 (caught)' (Status-For $c ($bad -gt 0)) $note
         }
     }
+}
+
+# ---- History: per-view reset event, history validity, scene-global resources ----
+# Two-run equivalence: a transition (cut, relight, scene switch, realloc, resize) must produce, from the reset frame
+# on, exactly the frames a reset at the destination produces. Run A transitions at frame 10; run B sits at the
+# destination and resets at 10 through the same carrier, so frames after the reset share scene, seeds and frames
+# since reset, and any history that survived the reset (a ghost of A's state) makes them differ. Scored on the image
+# the post chain reads (after TAA). Each negative control keeps history through the reset (all channels, or one via
+# harness.historyIgnore) and must fail by a wide margin.
+if ($Suites -contains 'history') {
+    $hDir = Join-Path $Out 'history'
+    $seqCompare = Join-Path $PSScriptRoot 'seq_compare.py'
+    $sceneA = Join-Path $sceneDir 'qa_history_a.luth'
+    $sceneB = Join-Path $sceneDir 'qa_history_b.luth'
+    $camY   = '2.6,1.4,3.2,-1.0,0.6,-1.5,55'
+    $relight = @('--seq-event', '10:set:Key:Transform.position=[1.9,1.2,1.2]', '--seq-event', '10:set:Key:PointLight.color=[0.25,0.5,1.0]',
+                 '--seq-event', '10:set:Fill:Transform.position=[-2.0,2.6,-2.0]', '--seq-event', '10:set:Fill:PointLight.color=[0.6,1.0,0.6]',
+                 '--seq-event', '10:reset-scene')
+    $eqGate = 1e-6; $ctlGate = 1e-5
+
+    function Run-History([string] $tag, [string] $scene, [string[]] $extra, [int] $w = 320, [int] $h = 240) {
+        $dir = Join-Path $hDir $tag
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $argv = @($Project, '--scene', $scene, '--width', "$w", '--height', "$h", '--frames', '32', '--seq-frames', '22',
+                  '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '8', '--set', 'renderMode=0',
+                  '--sequence', "$dir\seq.json") + $extra
+        $code = Invoke-Shot $argv "$dir\run.log"
+        return @{ code = $code; dir = $dir; seq = (Read-Json "$dir\seq.json") }
+    }
+    function First-Reset($run) {
+        if (-not $run.seq) { return -1 }
+        $r = @($run.seq.resets)
+        for ($i = 10; $i -lt $r.Count; $i++) { if ($r[$i] -ne 0) { return $i } }
+        return -1
+    }
+    function Max-RelMse($a, $b, [int] $first) {
+        $j = (& python $seqCompare $a.dir $b.dir $first 10) | ConvertFrom-Json
+        if (-not $j -or $j.relMSE.Count -eq 0) { return $null }
+        return ($j.relMSE | Measure-Object -Maximum).Maximum
+    }
+
+    # Run-to-run floor: the same run twice.
+    $b1 = Run-History 'relight.B'  $sceneB @('--seq-event', '10:reset-scene')
+    $b2 = Run-History 'relight.B2' $sceneB @('--seq-event', '10:reset-scene')
+    $floor = Max-RelMse $b2 $b1 11
+    Add-Row 'history' 'run-to-run floor' 'max relMSE, frames 11-20' $floor 'record' (Status-For ([math]::Max($b1.code, $b2.code)) ($floor -ne $null))
+
+    $cases = @(
+        @{ Name = 'camera cut';   A = @($sceneA, @('--seq-event', "10:cut:$camY"));            B = @($sceneA, @('--camera', $camY, '--seq-event', '10:reset')) },
+        @{ Name = 'relight';      A = @($sceneA, $relight);                                     B = $null },
+        @{ Name = 'scene switch'; A = @($sceneA, @('--seq-event', "10:scene:$sceneB"));         B = @($sceneB, @('--seq-event', "10:scene:$sceneB")) },
+        @{ Name = 'GI half-res toggle (in-place realloc)'; A = @($sceneA, @('--set', 'restirGi.halfResolution=1', '--seq-event', '10:set:restirGi.halfResolution=0'));
+           B = @($sceneA, @('--set', 'restirGi.halfResolution=0', '--seq-event', '10:reset')) },
+        @{ Name = 'fog relight';  A = @($sceneA, ($relight + @('--fog', 'on')));                B = @($sceneB, @('--seq-event', '10:reset-scene', '--fog', 'on')) }
+    )
+    $relightA = $null
+    foreach ($c in $cases) {
+        $tag = $c.Name.ToLower() -replace '[^a-z]', ''
+        $a = Run-History "$tag.A" $c.A[0] $c.A[1]
+        $b = if ($c.B) { Run-History "$tag.B" $c.B[0] $c.B[1] } else { $b1 }
+        if ($c.Name -eq 'relight') { $relightA = $a }
+        $ctlExtra = if ($c.Name -eq 'fog relight') { @('--set', 'harness.historyIgnore=2') } else { @('--set', 'harness.historyReset=0') }
+        $ctl = Run-History "$tag.ctl" $c.A[0] ($c.A[1] + $ctlExtra)
+        $fa = First-Reset $a; $fb = First-Reset $b
+        $code = [math]::Max([math]::Max($a.code, $b.code), $ctl.code)
+        $eq  = if ($fa -ge 0) { Max-RelMse $a $b $fa } else { $null }
+        $cv  = if ($fa -ge 0) { Max-RelMse $ctl $b $fa } else { $null }
+        Add-Row 'history' "$($c.Name): transition == reset at destination" 'max relMSE after reset' $eq ("<={0:E0}, reset frame equal" -f $eqGate) (Status-For $code ($eq -ne $null -and $eq -le $eqGate -and $fa -eq $fb)) ("reset frame {0} / {1}, reasons 0x{2:X}" -f $fa, $fb, $(if ($fa -ge 0) { $a.seq.resets[$fa] } else { 0 }))
+        $ctlName = if ($c.Name -eq 'fog relight') { 'negative control (fog keeps history)' } else { 'negative control (no reset)' }
+        Add-Row 'history' "$($c.Name): $ctlName" 'max relMSE after reset' $cv (">={0:E0} (fails)" -f $ctlGate) (Status-For $code ($cv -ne $null -and $cv -ge $ctlGate))
+    }
+
+    # One control per channel on the relight: that channel alone keeps its history through the reset.
+    foreach ($ch in @(@('TAA', 1), @('ReSTIR DI', 4), @('ReSTIR GI', 8), @('SVGF DI', 16), @('SVGF DI specular', 32), @('SVGF GI', 64), @('SVGF reflections', 128))) {
+        $tag = 'relight.ignore' + $ch[1]
+        $r = Run-History $tag $sceneA ($relight + @('--set', "harness.historyIgnore=$($ch[1])"))
+        $fa = First-Reset $relightA
+        $cv = if ($fa -ge 0) { Max-RelMse $r $b1 $fa } else { $null }
+        Add-Row 'history' "relight: control, $($ch[0]) keeps history" 'max relMSE after reset' $cv (">={0:E0} (fails)" -f $ctlGate) (Status-For $r.code ($cv -ne $null -and $cv -ge $ctlGate))
+    }
+
+    # Path tracer: its reset hash already restarts on relights and cuts, so the view reset is checked in place.
+    foreach ($v in @(@{ Tag = 'pt'; Extra = @() }, @{ Tag = 'pt.ignore'; Extra = @('--set', 'harness.historyIgnore=256') })) {
+        $r = Run-History $v.Tag $sceneA (@('--set', 'renderMode=1', '--seq-event', '10:reset') + $v.Extra)
+        $s = @($r.seq.ptSamples)
+        $restart = ($s.Count -gt 12) -and ($s[11] -lt $s[10])
+        if ($v.Tag -eq 'pt') {
+            Add-Row 'history' 'path tracer: reset restarts the accumulation' 'samples frames 10 -> 11' ("{0} -> {1}" -f $s[10], $s[11]) 'drops' (Status-For $r.code $restart)
+        } else {
+            Add-Row 'history' 'path tracer: control (keeps accumulating)' 'samples frames 10 -> 11' ("{0} -> {1}" -f $s[10], $s[11]) 'no drop (fails)' (Status-For $r.code (-not $restart))
+        }
+    }
+
+    # Resize releases the whole ViewResources, so the view starts empty by construction (the control cannot leak).
+    $ra = Run-History 'resize.A' $sceneA @('--seq-event', '10:resize:400x300', '--set', 'harness.sceneProbe=1')
+    $rb = Run-History 'resize.B' $sceneA @('--seq-event', '10:reset') 400 300
+    $fa = First-Reset $ra
+    $eq = if ($fa -ge 0) { Max-RelMse $ra $rb $fa } else { $null }
+    Add-Row 'history' 'resize: transition == reset at destination' 'max relMSE after reset' $eq ("<={0:E0}" -f $eqGate) (Status-For ([math]::Max($ra.code, $rb.code)) ($eq -ne $null -and $eq -le $eqGate)) ("reasons 0x{0:X} (fresh view)" -f $(if ($fa -ge 0) { $ra.seq.resets[$fa] } else { 0 }))
+
+    # Scene-global probe: one stamp per frame survives a cut and a resize, and restarts after a scene change.
+    $pc = Run-History 'probe.cut'   $sceneA @('--seq-event', "10:cut:$camY", '--set', 'harness.sceneProbe=1')
+    $ps = Run-History 'probe.scene' $sceneA @('--seq-event', "10:scene:$sceneB", '--set', 'harness.sceneProbe=1')
+    foreach ($p in @(@{ Name = 'cut'; R = $pc; Survive = $true }, @{ Name = 'resize'; R = $ra; Survive = $true }, @{ Name = 'scene switch'; R = $ps; Survive = $false })) {
+        $run = @($p.R.seq.sceneProbe)
+        $steps = @(); for ($i = 9; $i -lt $run.Count; $i++) { $steps += ($run[$i] - $run[$i - 1]) }
+        $drops = @($steps | Where-Object { $_ -ne 1 }).Count
+        $ok = if ($p.Survive) { $drops -eq 0 } else { $drops -eq 1 -and ($run | Measure-Object -Minimum).Minimum -le 2 }
+        $want = if ($p.Survive) { 'grows by 1 every frame' } else { 'one restart, then grows by 1' }
+        Add-Row 'history' "scene-global probe across $($p.Name)" 'run length, frames 8-21' (($run | Select-Object -Skip 8) -join ',') $want (Status-For $p.R.code $ok)
+    }
+
+    # Survival: what must NOT reset. Small camera moves, a light switch and an exposure step keep every history.
+    $camX = '0,2.2,6.5,0,0.458,0,55'
+    $inv = [cultureinfo]::InvariantCulture   # '-f' follows the user's locale; sscanf wants '.' decimals
+    $moves = @(); for ($i = 0; $i -lt 6; $i++) { $moves += @('--seq-event', [string]::Format($inv, '{0}:move:{1:F2},2.2,6.5,{1:F2},0.458,0,55', 10 + $i, 0.05 * ($i + 1))) }
+    $survive = Run-History 'survive' $sceneA (@('--camera', $camX) + $moves + @('--seq-event', '17:lights-off', '--seq-event', '18:lights-on', '--seq-event', '19:ev-up'))
+    $resets = @($survive.seq.resets | Where-Object { $_ -ne 0 }).Count
+    Add-Row 'history' 'survival: moves, lights off/on, EV step' 'renders with a reset' $resets '0' (Status-For $survive.code ($resets -eq 0))
+
+    $st  = Run-History 'static'      $sceneA @('--seq-frames', '40')
+    $stc = Run-History 'static.ctl'  $sceneA @('--seq-frames', '40', '--set', 'harness.historyReset=2')
+    $cs = $st.seq.temporalCoV.mean; $cc = $stc.seq.temporalCoV.mean
+    $quiet = @($st.seq.resets | Where-Object { $_ -ne 0 }).Count
+    Add-Row 'history' 'survival: static view' 'renders with a reset / temporal CoV' ("{0} / {1:N4}" -f $quiet, $cs) '0 resets' (Status-For $st.code ($quiet -eq 0))
+    Add-Row 'history' 'survival: control (reset every render)' 'temporal CoV' ([math]::Round($cc, 4)) ('>={0:N4} (2x static)' -f (2 * $cs)) (Status-For $stc.code ($cc -ge 2 * $cs))
 }
 
 # ---- Reference scenes ----

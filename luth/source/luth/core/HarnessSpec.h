@@ -52,10 +52,18 @@ namespace Luth
         // Frame sequence (--sequence out.json): after warmup, seqFrames consecutive linear-HDR frames are
         // scored for temporal noise on a static view and for response to scripted events
         // (--seq-event <frame>:<lights-off|lights-on|sun-off|sun-on|ev-up|ev-down>). An event applies between frames,
-        // so the measured response includes the engine's own Game/Render pipelining latency.
+        // so the measured response includes the engine's own Game/Render pipelining latency. History events:
+        // cut:<ex,ey,ez,tx,ty,tz[,fov]> (camera jump with a cut), move:<...> (jump without one), reset (cut in place),
+        // reset-scene (Scene::RequestHistoryReset), resize:<W>x<H>, scene:<path>, set:<render key or scene address>=<value>.
+        // Asset streaming during a sequence is an error.
         std::filesystem::path sequencePath;
         u32 seqFrames = 60;
         std::vector<std::pair<u32, std::string>> seqEvents;
+        // --seq-post-taa scores the image the post chain reads (after TAA) instead of scene colour; --seq-dump <dir>
+        // writes every sequence frame from --seq-dump-from on as <dir>/frame_NNN.pfm, for per-pixel comparisons.
+        bool seqPostTaa = false;
+        std::filesystem::path seqDumpDir;
+        u32 seqDumpFrom = 0;
 
         // --camera ex,ey,ez,tx,ty,tz,fovDeg: an explicit eye/target/vertical-FOV that wins over the scene's
         // Camera entity, so one scene can carry several reference viewpoints without editing its content.

@@ -43,7 +43,7 @@ namespace Luth
         // CaptureIfReady runs (render stage done). HDR is pre-exposed linear RGBA32F; divide by preExposure
         // for absolute nits.
         static bool ReadLdrTarget(std::vector<u8>& rgba8, u32& w, u32& h);
-        static bool ReadHdrTarget(std::vector<f32>& rgba32f, u32& w, u32& h, f32& preExposure);
+        static bool ReadHdrTarget(std::vector<f32>& rgba32f, u32& w, u32& h, f32& preExposure, bool postTaa = false);
         static bool WriteHdrFile(const std::filesystem::path& path, const f32* rgba32f, u32 w, u32 h);   // .pfm or .hdr
 
     private:
@@ -89,13 +89,25 @@ namespace Luth
         std::vector<f64> m_SeqFrameLum;
         u32  m_SeqFrame = 0, m_SeqStaticN = 0;
 
-        // Light-slot audit over the sequence: a slot that changes light while occupied (rename) or takes a new
-        // light within the quarantine after its old one left (early reuse) breaks the identity ReSTIR history
-        // keys on. Read from the gathered light records, i.e. the engine's real assignment.
+        // Light-slot audit of the gathered light records: renames (slot changes light while occupied) and early
+        // reuse (new light inside the quarantine) break the identity ReSTIR history keys on. see LightSlotTable.h
         struct SlotSeen { u32 entity = ~0u; i64 lastStep = -1; i64 freedStep = -1; };
         std::vector<SlotSeen> m_SlotSeen;
         u32  m_SlotRenames = 0, m_SlotEarlyReuse = 0;
+        u64  m_SlotEpoch = ~u64(0);
+        u32  m_SeqStatW = 0, m_SeqStatH = 0;
         void AuditLightSlots();
+
+        // History-event state. A cut rides the next frame's CameraParams (the same carrier the editor uses), so a
+        // cut and an in-place reset reach the renderer on the same render.
+        bool m_PendingCut = false;
+        bool m_InSequence = false;   // past warmup: streaming or a re-frame no longer restarts it
+        std::vector<u32> m_SeqResets;    // primary view's ViewHistory reasons per sequence frame
+        std::vector<i32> m_SeqProbeRun;  // scene probe: frames in the contiguous stamp run ending at the newest
+        std::vector<u32> m_SeqPtSamples;
+        bool LoadSceneForSequence(const std::string& path);
+        i32  ReadSceneProbeRun();
+        static bool ReadbackBuffer(VkBuffer buffer, u64 offset, u64 size, std::vector<u8>& out);
         bool m_SeqDone  = false;
 
 

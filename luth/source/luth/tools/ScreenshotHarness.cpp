@@ -22,6 +22,10 @@
 #include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/renderer/lighting/LightGatherer.h"
 #include "luth/scene/systems/LightingSystem.h"
+#include "luth/scene/SceneSerializer.h"
+#include "luth/scene/reflection/PropertyAccess.h"
+#include "luth/renderer/settings/RenderSettingsIO.h"
+#include "luth/renderer/material/Material.h"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -81,7 +85,7 @@ namespace Luth
                         || Math::Length(bounds.Max - m_LastBounds.Max) > 0.001f;
         if (moved) {
             m_LastBounds = bounds;
-            m_Rendered   = 0;
+            if (!m_InSequence) m_Rendered = 0;
         }
 
         const Vec3  center = bounds.Center();
@@ -127,7 +131,7 @@ namespace Luth
                 || Math::Length(bounds.Min - m_LastBounds.Min) > 0.001f)
             {
                 m_LastBounds = bounds;
-                m_Rendered   = 0;
+                if (!m_InSequence) m_Rendered = 0;
             }
             const Vec3 eye(m_Spec.camEye[0], m_Spec.camEye[1], m_Spec.camEye[2]);
             const Vec3 tgt(m_Spec.camTarget[0], m_Spec.camTarget[1], m_Spec.camTarget[2]);
@@ -206,6 +210,7 @@ namespace Luth
         // editor hides this because its sliders start elsewhere), but no longer forced: --fog on honors
         // the saved setting, so a capture can reproduce the viewport when that is what is being checked.
         out.enableVolumetricFog = m_Spec.fog && out.enableVolumetricFog;
+        if (m_PendingCut) { out.historyReset = true; m_PendingCut = false; }
 
         if (!m_Resolved) {
             if (auto* rs = SystemRegistry::GetSystem<RenderingSystem>()) {
@@ -234,6 +239,13 @@ namespace Luth
         // traced sample) sees a fallback texture.
         if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0
             || UploadContext::Get().HasPendingBinds()) {
+            if (m_InSequence)
+            {
+                // A history gate compares frames N renders after an event; streaming would shift them.
+                LH_CORE_ERROR("ScreenshotHarness: assets streamed during the sequence (frame {})", m_SeqFrame);
+                m_Failed = true;
+                return true;
+            }
             m_Rendered = 0;
             m_SettleFrames = 0;
             return false;
@@ -525,7 +537,7 @@ namespace Luth
     bool ScreenshotHarness::ReadHdr()
     {
         LH_PROFILE_FUNCTION();
-        if (!ReadHdrTarget(m_HdrLinear, m_HdrW, m_HdrH, m_HdrPreExposure)) return false;
+        if (!ReadHdrTarget(m_HdrLinear, m_HdrW, m_HdrH, m_HdrPreExposure, m_Spec.seqPostTaa)) return false;
 
         // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -544,7 +556,7 @@ namespace Luth
         return true;
     }
 
-    bool ScreenshotHarness::ReadHdrTarget(std::vector<f32>& linear, u32& outW, u32& outH, f32& preExposure)
+    bool ScreenshotHarness::ReadHdrTarget(std::vector<f32>& linear, u32& outW, u32& outH, f32& preExposure, bool postTaa)
     {
         LH_PROFILE_FUNCTION();
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -572,7 +584,8 @@ namespace Luth
         {
             // Pre-tonemap linear radiance: the only version of the image where a firefly is still a
             // number rather than clipped white. see tools/ImageMetrics.h
-            const auto& hdr = rs->GetSceneTargets().GetSceneColor();
+            const ViewResources* pv = rs->GetPipeline().GetCurrentViewResources();
+            const auto& hdr = (postTaa && pv && pv->postInput) ? pv->postInput : rs->GetSceneTargets().GetSceneColor();
             if (!hdr) { LH_CORE_ERROR("ScreenshotHarness: no HDR target to capture"); return false; }
             if (!Readback(hdr, 8, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, raw, w, h)) return false;
 
@@ -615,6 +628,46 @@ namespace Luth
                     if (t.Value == tag) { Entity(e, scene).SetActive(enable); ++hits; }
             if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: sequence event '{}' matched no entity", kind);
         }
+        // History events. A camera jump replaces --camera; with a cut it also flags the next frame's camera.
+        else if (kind.rfind("cut:", 0) == 0 || kind.rfind("move:", 0) == 0)
+        {
+            f32 v[7] = { 0, 0, 0, 0, 0, 0, m_Spec.camFovDeg };
+            if (std::sscanf(kind.c_str() + kind.find(':') + 1, "%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) < 6)
+                LH_CORE_ERROR("ScreenshotHarness: '{}' expects ex,ey,ez,tx,ty,tz[,fovDeg]", kind);
+            else
+            {
+                for (u32 c = 0; c < 3; ++c) { m_Spec.camEye[c] = v[c]; m_Spec.camTarget[c] = v[3 + c]; }
+                m_Spec.camFovDeg = v[6];
+                m_Spec.hasCamera = true;
+                m_PendingCut = (kind[0] == 'c');
+            }
+        }
+        else if (kind == "reset") m_PendingCut = true;
+        // Scene-carried reset (Scene::RequestHistoryReset): lands on the same render as a scene edit made with it.
+        else if (kind == "reset-scene") { if (Scene* s = SystemRegistry::GetScene()) s->RequestHistoryReset(); }
+        else if (kind.rfind("resize:", 0) == 0)
+        {
+            u32 w = 0, h = 0;
+            if (std::sscanf(kind.c_str() + 7, "%ux%u", &w, &h) == 2 && w > 0 && h > 0 && rs)
+            {
+                m_Spec.width = w; m_Spec.height = h;
+                rs->Resize(w, h);
+                // The per-pixel static-window stats keep their own size (m_SeqStatW/H); no event precedes that window.
+            }
+            else LH_CORE_ERROR("ScreenshotHarness: '{}' expects resize:<W>x<H>", kind);
+        }
+        else if (kind.rfind("scene:", 0) == 0) LoadSceneForSequence(kind.substr(6));
+        else if (kind.rfind("set:", 0) == 0)
+        {
+            // <entity>:<Component>.<field>=<value> edits the scene (as --set does); anything else is a render setting.
+            const std::string assignment = kind.substr(4);
+            std::string error;
+            Scene* scene = SystemRegistry::GetScene();
+            const bool ok = HarnessSpec::IsSceneOverride(assignment)
+                ? (scene && Reflect::ApplyAssignment(*scene, assignment, error))
+                : (rs && RenderSettingsIO::ApplyOverride(*rs, assignment));
+            if (!ok) LH_CORE_ERROR("ScreenshotHarness: sequence event '{}' failed {}", kind, error);
+        }
         else LH_CORE_ERROR("ScreenshotHarness: unknown sequence event '{}'", kind);
         LH_CORE_INFO("ScreenshotHarness: sequence frame {}: {}", m_SeqFrame, kind);
     }
@@ -622,14 +675,32 @@ namespace Luth
     bool ScreenshotHarness::StepSequence()
     {
         LH_PROFILE_FUNCTION();
+        m_InSequence = true;
         if (!ReadHdr()) return false;
         const u32 w = m_HdrW, h = m_HdrH;
+        if (!m_Spec.seqDumpDir.empty() && m_SeqFrame >= m_Spec.seqDumpFrom)
+        {
+            std::error_code ec; std::filesystem::create_directories(m_Spec.seqDumpDir, ec);
+            char name[32]; std::snprintf(name, sizeof(name), "frame_%03u.pfm", m_SeqFrame);
+            WriteHdrFile(m_Spec.seqDumpDir / name, m_HdrLinear.data(), w, h);
+        }
+        {
+            auto* rsH = SystemRegistry::GetSystem<RenderingSystem>();
+            const ViewResources* vrH = rsH ? rsH->GetPipeline().GetCurrentViewResources() : nullptr;
+            m_SeqResets.push_back(vrH ? vrH->history.Reasons() : 0u);   // one entry per frame, index == frame
+            m_SeqPtSamples.push_back(rsH ? rsH->GetPipeline().GetPathTrace().GetLastSampleCount() : 0u);
+        }
+        m_SeqProbeRun.push_back(ReadSceneProbeRun());
         const size_t n = size_t(w) * h;
         const ImageMetrics::Roi roi{ m_Spec.roiCx, m_Spec.roiCy, m_Spec.roiR };
 
         const u32 firstEvent = m_Spec.seqEvents.empty() ? m_Spec.seqFrames : m_Spec.seqEvents.front().first;
         const bool inStatic = m_SeqFrame <= firstEvent;
-        if (m_SeqMean.empty()) { m_SeqMean.assign(n, 0.0); m_SeqM2.assign(n, 0.0); m_SeqSumRgb.assign(n * 3, 0.0); }
+        if (m_SeqMean.empty())
+        {
+            m_SeqMean.assign(n, 0.0); m_SeqM2.assign(n, 0.0); m_SeqSumRgb.assign(n * 3, 0.0);
+            m_SeqStatW = w; m_SeqStatH = h;
+        }
         if (inStatic) ++m_SeqStaticN;
 
         if (inStatic)
@@ -667,6 +738,12 @@ namespace Luth
         auto* lighting = SystemRegistry::GetSystem<LightingSystem>();
         if (!lighting) return;
         const auto& locals = lighting->GetLights().locals;
+        // A new scene resets the slot table on purpose (every view resets with it): audit the new scene afresh.
+        if (Scene* sc = SystemRegistry::GetScene(); sc && sc->GetContentEpoch() != m_SlotEpoch)
+        {
+            m_SlotEpoch = sc->GetContentEpoch();
+            m_SlotSeen.clear();
+        }
         if (m_SlotSeen.size() < locals.size()) m_SlotSeen.resize(locals.size());
         const i64 step = i64(m_SeqFrame);
         for (size_t i = 0; i < m_SlotSeen.size(); ++i)
@@ -691,7 +768,7 @@ namespace Luth
 
     bool ScreenshotHarness::WriteSequence()
     {
-        const u32 w = m_HdrW, h = m_HdrH;
+        const u32 w = m_SeqStatW, h = m_SeqStatH;   // the static window's size, even if a resize followed it
         const ImageMetrics::Roi roi{ m_Spec.roiCx, m_Spec.roiCy, m_Spec.roiR };
 
         // Coefficient of variation per pixel over the static window: frame-to-frame noise relative to the
@@ -715,6 +792,9 @@ namespace Luth
         j["staticWindow"] = m_SeqStaticN;
         j["temporalCoV"] = { { "mean", covMean }, { "p95", covP95 }, { "pixels", cov.size() } };
         j["lightSlots"]  = { { "renames", m_SlotRenames }, { "earlyReuse", m_SlotEarlyReuse } };
+        j["resets"]      = m_SeqResets;     // ViewHistory reason bits of the frame scored at that index
+        j["sceneProbe"]  = m_SeqProbeRun;   // -1 without harness.sceneProbe
+        j["ptSamples"]   = m_SeqPtSamples;  // path tracer accumulation per frame (0 in the realtime path)
 
         nlohmann::json events = nlohmann::json::array();
         for (size_t e = 0; e < m_Spec.seqEvents.size(); ++e)
@@ -845,5 +925,78 @@ namespace Luth
             ok = ImageMetrics::WriteErrorMap(m_Spec.errorMapPath, m_HdrLinear.data(),
                                              ref.pixels.data(), w, h) && ok;
         return ok;
+    }
+    // Replaces the scene's content mid-sequence, the way the editor's Open Scene does it. The gate scenes share
+    // their assets with the first scene, so nothing streams; if something does, CaptureIfReady fails the run.
+    bool ScreenshotHarness::LoadSceneForSequence(const std::string& path)
+    {
+        Scene* scene = SystemRegistry::GetScene();
+        if (!scene || !SceneSerializer::Load(*scene, path))
+        {
+            LH_CORE_ERROR("ScreenshotHarness: cannot load '{}' mid-sequence", path);
+            return false;
+        }
+        for (auto [e, mr] : scene->Registry().view<MeshRenderer>().each())
+        {
+            if (mr.ModelUUID.IsValid()) AssetManager::LoadAsync(mr.ModelUUID);
+            if (mr.MaterialUUID.IsValid()) AssetManager::LoadImmediate(mr.MaterialUUID);
+        }
+        return true;
+    }
+
+    bool ScreenshotHarness::ReadbackBuffer(VkBuffer buffer, u64 offset, u64 size, std::vector<u8>& out)
+    {
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size  = size;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VmaAllocation alloc = VulkanAllocator::AllocateBuffer(bi, VMA_MEMORY_USAGE_GPU_TO_CPU, staging);
+        if (!alloc) return false;
+        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd)
+        {
+            // The writer is an async-compute pass of the frame just submitted; the graphics queue's last submit
+            // waited on it, and this barrier orders after everything earlier on this queue.
+            VkMemoryBarrier2 mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+            mb.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+            mb.dstStageMask  = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            mb.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep.memoryBarrierCount = 1; dep.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(cmd, &dep);
+            VkBufferCopy region{ offset, 0, size };
+            vkCmdCopyBuffer(cmd, buffer, staging, 1, &region);
+        });
+        out.resize(size);
+        void* mapped = nullptr;
+        vmaInvalidateAllocation(VulkanContext::Get().GetAllocator(), alloc, 0, VK_WHOLE_SIZE);
+        vmaMapMemory(VulkanContext::Get().GetAllocator(), alloc, &mapped);
+        std::memcpy(out.data(), mapped, size);
+        vmaUnmapMemory(VulkanContext::Get().GetAllocator(), alloc);
+        VulkanAllocator::FreeBuffer(staging, alloc);
+        return true;
+    }
+
+    // Length of the run of consecutive frame stamps ending at the newest one: it grows by one per frame while the
+    // buffer persists with one update per frame, and restarts after a clear.
+    i32 ScreenshotHarness::ReadSceneProbeRun()
+    {
+        auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
+        if (!rs) return -1;
+        const SceneResources& sr = rs->GetPipeline().GetSceneResources();
+        const SceneBufferId id = rs->GetPipeline().GetSceneProbeBuffer();
+        if (id == k_InvalidSceneBuffer) return -1;
+        const auto& b = sr.Get(id);
+        std::vector<u8> raw;
+        const u32 words = RenderPipeline::k_SceneProbeWords;
+        if (!ReadbackBuffer(b.region.buffer, b.region.offset, words * sizeof(u32), raw)) return -1;
+        const u32* w = reinterpret_cast<const u32*>(raw.data());
+        u32 newest = 0;
+        for (u32 i = 0; i < words; ++i) newest = std::max(newest, w[i]);
+        if (newest == 0) return 0;
+        i32 run = 0;
+        for (u32 v = newest; v > 0 && run < i32(words); --v, ++run)
+            if (w[(v - 1) % words] != v) break;
+        return run;
     }
 }
