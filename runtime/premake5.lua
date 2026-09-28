@@ -75,12 +75,12 @@ project "Runtime"
    }
 
    filter "configurations:Debug"
-      defines { "LUTH_BUILD_DEBUG", "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND" }
+      defines { "LUTH_BUILD_DEBUG", "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND", "TRACY_ONLY_LOCALHOST" }
       runtime "Debug"
       symbols "on"
 
    filter "configurations:Release"
-      defines { "LUTH_BUILD_RELEASE", "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND" }
+      defines { "LUTH_BUILD_RELEASE", "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND", "TRACY_ONLY_LOCALHOST" }
       runtime "Release"
       optimize "on"
 
