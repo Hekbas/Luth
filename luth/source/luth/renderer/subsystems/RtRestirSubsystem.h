@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luth/core/types/LuthTypes.h"
+#include "luth/memory/ReservedTagRange.h"
 #include "luth/renderer/rendergraph/RenderGraph.h"
 #include "luth/renderer/backend/vulkan/VulkanComputePipeline.h"
 
@@ -54,7 +55,8 @@ namespace Luth
 
         // Per-view persistent reservoir buffer tag: Garlic large-tagged, freed only on resize.
         // Reserved high range, disjoint from the per-frame FreeTag(N-2) sweep.
-        u32 NextReservoirTag() { return m_NextTag++; }
+        u32  NextReservoirTag() { return m_Tags.Mint(); }
+        void ReleaseReservoirTag(u32 t) { m_Tags.Release(t); }
 
         // Backed by RestirSettings::enabled on the RenderingSystem (the editor toggles the setting).
         // GlobalSubsystem reads IsEnabled() to gate restirParams.x; keep it pointing at the setting
@@ -82,6 +84,6 @@ namespace Luth
         std::vector<u32> m_ShadeSpv;
         std::vector<u32> m_UpscaleSpv;
 
-        u32  m_NextTag = 0xFFFF0000u;  // reserved range for persistent reservoir allocations
+        Memory::ReservedTagRange m_Tags{ 0xFFFF0000u, 0x8000u };   // persistent reservoir allocations
     };
 }

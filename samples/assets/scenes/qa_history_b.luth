@@ -1,0 +1,257 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 1.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": -0.2630344058337938
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fb000000-0000-4000-9000-000000000088",
+   "transform": {
+    "position": [
+     0.0,
+     2.2,
+     6.5
+    ],
+    "rotation": [
+     -15.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.01,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 55.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Floor",
+   "uuid": "fb000000-0000-4000-9000-000000000089",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -90.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     6.0,
+     6.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-000000000020",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Back",
+   "uuid": "fb000000-0000-4000-9000-00000000008a",
+   "transform": {
+    "position": [
+     0.0,
+     3.0,
+     -3.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     6.0,
+     3.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-00000000001f",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Left",
+   "uuid": "fb000000-0000-4000-9000-00000000008b",
+   "transform": {
+    "position": [
+     -3.0,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     90.0,
+     0.0
+    ],
+    "scale": [
+     3.0,
+     3.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-00000000001f",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Metal",
+   "uuid": "fb000000-0000-4000-9000-00000000008c",
+   "transform": {
+    "position": [
+     -1.2,
+     0.7,
+     -0.8
+    ],
+    "rotation": [
+     0.0,
+     25.0,
+     0.0
+    ],
+    "scale": [
+     0.6,
+     0.7,
+     0.6
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-000000000021",
+    "meshIndex": 0,
+    "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Gloss",
+   "uuid": "fb000000-0000-4000-9000-00000000008d",
+   "transform": {
+    "position": [
+     1.4,
+     0.5,
+     0.4
+    ],
+    "rotation": [
+     0.0,
+     -15.0,
+     0.0
+    ],
+    "scale": [
+     0.5,
+     0.5,
+     0.5
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb000000-0000-4000-8000-000000000020",
+    "meshIndex": 0,
+    "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Key",
+   "uuid": "fb000000-0000-4000-9000-00000000008e",
+   "transform": {
+    "position": [
+     1.9,
+     1.2,
+     1.2
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "pointLight": {
+    "color": [
+     0.25,
+     0.5,
+     1.0
+    ],
+    "intensity": 10.0,
+    "range": 12.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Fill",
+   "uuid": "fb000000-0000-4000-9000-00000000008f",
+   "transform": {
+    "position": [
+     -2.0,
+     2.6,
+     -2.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "pointLight": {
+    "color": [
+     0.6,
+     1.0,
+     0.6
+    ],
+    "intensity": 4.0,
+    "range": 12.0
+   }
+  }
+ ]
+}

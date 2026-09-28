@@ -25,6 +25,7 @@ struct PC
     int      gbufferScale;     // 1 = full-res; 2 = half-res GI (G-buffer reads remap to full)
     int      dispatchW;
     int      dispatchH;
+    uint     historyValid;     // 0: the view reset this render (ViewHistory); no temporal merge
 };
 [[vk::push_constant]] PC pc;
 
@@ -91,7 +92,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         pr.sampleRadiance *= ubo.exposureParams.y;   // stored pre-exposed; W is scale-free and stays
 
         float3 pN = OctDecode(float2(f16tof32(pr.visNormalPacked & 0xFFFFu), f16tof32(pr.visNormalPacked >> 16u)));
-        bool valid = pr.M > 0u
+        bool valid = pc.historyValid != 0u && pr.M > 0u
                   && pr.age < maxAge
                   && dot(pN, N) > pc.normalThreshold
                   && length(pr.visPos - worldPos) < pc.depthThreshold * length(worldPos - ubo.cameraPos);

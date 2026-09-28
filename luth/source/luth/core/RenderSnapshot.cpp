@@ -25,7 +25,9 @@ namespace Luth
         LH_PROFILE_FUNCTION();
 
         out.Clear();
-        out.environment = scene.GetEnvironment();
+        out.environment       = scene.GetEnvironment();
+        out.sceneEpoch        = scene.GetContentEpoch();
+        out.historyResetEpoch = scene.GetHistoryResetEpoch();
 
         auto& registry = scene.Registry();
         auto* renderingSystem = SystemRegistry::GetSystem<RenderingSystem>();

@@ -36,6 +36,7 @@ struct PC
     int   dispatchH;
     float antiFireflySigma; // 3x3 neighbourhood mean + k*sigma clamp on the incoming sample; 0 = off
     float confidenceScale;  // reservoir-confidence (input alpha) history-cap shortening; 0 = off
+    uint  historyValid;     // 0: the view reset this render (ViewHistory); reject every history tap
 };
 [[vk::push_constant]] PC pc;
 
@@ -114,7 +115,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 pMom   = float2(0.0);   // mu1, mu2
     float  pHist  = 0.0;
     float  sumw   = 0.0;
-    bool inBounds = all(prevUV >= float2(0.0)) && all(prevUV <= float2(1.0));
+    bool inBounds = pc.historyValid != 0u && all(prevUV >= float2(0.0)) && all(prevUV <= float2(1.0));
     if (inBounds)
     {
         for (int i = 0; i < 4; ++i)

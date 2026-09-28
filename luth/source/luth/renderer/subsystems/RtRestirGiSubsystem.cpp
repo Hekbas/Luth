@@ -39,8 +39,7 @@ namespace Luth
         };
         static_assert(sizeof(GiPC) == 104, "GiPC must match restir_gi_shade.slang push_constant (initial reads the 96 B prefix)");
 
-        // Temporal-pass push constants: same 80 B footprint as GiPC (one shared pcRange), different
-        // fields. mCap + maxReservoirAge bit-packed so invViewProj + 4 scalars fit 80 B.
+        // Temporal-pass push constants inside the shared fixed pcRange (96 B of 128); mCap + maxReservoirAge packed.
         struct GiTemporalPC {
             Mat4 invViewProj;
             u32  mCapMaxAge;        // mCap (low 16) | maxReservoirAge (high 16)
@@ -50,8 +49,9 @@ namespace Luth
             i32  gbufferScale;
             i32  dispatchW;
             i32  dispatchH;
+            u32  historyValid;      // 0: the view reset this render (ViewHistory); no temporal merge
         };
-        static_assert(sizeof(GiTemporalPC) == 92, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
+        static_assert(sizeof(GiTemporalPC) == 96, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
 
         // Spatial-pass push constants (shared pcRange). neighbours+radius bit-packed; geomTableBDA
         // feeds the final-visibility trace's alpha test.
@@ -550,6 +550,8 @@ namespace Luth
         tpc.gbufferScale    = giScale;
         tpc.dispatchW       = giW2;
         tpc.dispatchH       = giH2;
+        tpc.historyValid    = preflightVr->history.Valid(HistoryChannel::RestirGi) ? 1u : 0u;
+        preflightVr->history.Written(HistoryChannel::RestirGi);
 
         GiSpatialPC spc{};
         spc.invViewProj      = invVP;
@@ -616,8 +618,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_InitialPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_InitialPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GiPC), &pc);
+                PushFixedRange<k_RestirGiPCSize>(cmd, m_InitialPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, pc);
 
                 const u32 groupX = (static_cast<u32>(pc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(pc.dispatchH) + 7) / 8;
@@ -672,8 +673,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_TemporalPipeline->GetLayout(), 0, 3, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_TemporalPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GiTemporalPC), &tpc);
+                PushFixedRange<k_RestirGiPCSize>(cmd, m_TemporalPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, tpc);
 
                 const u32 groupX = (static_cast<u32>(tpc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(tpc.dispatchH) + 7) / 8;
@@ -722,8 +722,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_SpatialPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_SpatialPipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GiSpatialPC), &spc);
+                PushFixedRange<k_RestirGiPCSize>(cmd, m_SpatialPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, spc);
 
                 const u32 groupX = (static_cast<u32>(spc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(spc.dispatchH) + 7) / 8;
@@ -775,8 +774,7 @@ namespace Luth
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_ShadePipeline->GetLayout(), 0, 3, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_ShadePipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GiPC), &pc);
+                PushFixedRange<k_RestirGiPCSize>(cmd, m_ShadePipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, pc);
 
                 const u32 groupX = (static_cast<u32>(pc.dispatchW) + 7) / 8;
                 const u32 groupY = (static_cast<u32>(pc.dispatchH) + 7) / 8;

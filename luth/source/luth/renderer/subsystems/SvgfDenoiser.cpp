@@ -15,7 +15,7 @@ namespace Luth
     namespace {
         // gbufferScale/dispatchW/dispatchH let a channel run at a working resolution below the full
         // G-buffer (half-res GI). scale==1 + dispatch==full is the identity path for full-res channels.
-        // Mirrors svgf_reproject.slang's push_constant (7 floats + 3 ints = 40 B); the spec variant
+        // Mirrors svgf_reproject.slang's push_constant (7 floats + 3 ints + 1 uint = 44 B); the spec variant
         // shares the layout (confidenceScale unused there - its input alpha is hitDist).
         struct SvgfReprojectPC {
             f32 alphaColor;
@@ -28,8 +28,9 @@ namespace Luth
             i32 dispatchH;
             f32 antiFireflySigma;   // 3x3 mean + k*sigma clamp on the incoming sample; 0 = off
             f32 confidenceScale;    // reservoir-confidence history-cap shortening; 0 = off / spec variant
+            u32 historyValid;       // 0: the view reset (ViewHistory), every history tap is rejected
         };
-        static_assert(sizeof(SvgfReprojectPC) == 40, "SvgfReprojectPC must match svgf_reproject.slang push_constant");
+        static_assert(sizeof(SvgfReprojectPC) == 44, "SvgfReprojectPC must match svgf_reproject.slang push_constant");
 
         // Mirrors svgf_moments.slang's push_constant (2 floats + 3 ints = 20 B).
         struct SvgfMomentsPC {
@@ -177,7 +178,7 @@ namespace Luth
         // b4-b6 prev history storage (color+variance, moments+histLen, geom); b7-b9 curr history
         // storage; b10 slim matID sampler (motion variant's material history gate; the spec variant's
         // shader leaves it undeclared). History stays GENERAL (storage), so no UAB / per-frame rewrite;
-        // the two sets are pre-built per parity and bound by frameAbs & 1. The denoised output moved to
+        // the two sets are pre-built per parity and bound by the view's render parity. The denoised output moved to
         // the a-trous final level, so the reproject no longer binds it.
         {
             VkDescriptorSetLayoutBinding b[11]{};
@@ -644,6 +645,12 @@ namespace Luth
         rpc.dispatchH        = static_cast<i32>(chH);
         rpc.antiFireflySigma = s.antiFireflySigma;
         rpc.confidenceScale  = motionVariant ? s.confidenceScale : 0.0f;
+        const HistoryChannel hc = m_Channel == DenoiserChannel::Gi          ? HistoryChannel::SvgfGi
+                                : m_Channel == DenoiserChannel::Reflections ? HistoryChannel::SvgfRefl
+                                : m_Channel == DenoiserChannel::DiSpecular  ? HistoryChannel::SvgfDiSpec
+                                                                            : HistoryChannel::SvgfDi;
+        rpc.historyValid = vrTop && vrTop->history.Valid(hc) ? 1u : 0u;
+        if (vrTop) vrTop->history.Written(hc);
 
         SvgfMomentsPC mpc{};
         mpc.phiDepth     = s.phiDepth;
@@ -653,7 +660,7 @@ namespace Luth
         mpc.dispatchH    = static_cast<i32>(chH);
 
         const u32 frameAbs = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
-        const u32 fp       = frameAbs & 1u;                       // reproject/moments curr parity
+        const u32 fp       = vrTop ? vrTop->history.Parity() : 0u;                     // reproject/moments curr parity
         const u32 N        = std::max(1u, s.atrousIterations);
 
         // Import each distinct VkImage at most ONCE per frame: re-importing aliases distinct RG nodes
@@ -707,7 +714,7 @@ namespace Luth
                 if (!vr) return;
                 ChannelRefs c = Resolve(m_Channel, *vr);
                 const u32 fa = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
-                const u32 parity = fa & 1u;
+                const u32 parity = vr->history.Parity();
                 const u32 sl     = fa % MAX_FRAMES_IN_FLIGHT;
                 if (c.reprojectSet[parity] == VK_NULL_HANDLE) return;
 
@@ -752,7 +759,7 @@ namespace Luth
                 if (!vr) return;
                 ChannelRefs c = Resolve(m_Channel, *vr);
                 const u32 fa = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
-                const u32 parity = fa & 1u;
+                const u32 parity = vr->history.Parity();
                 const u32 sl     = fa % MAX_FRAMES_IN_FLIGHT;
                 if (c.momentsSet[parity] == VK_NULL_HANDLE) return;
 
@@ -793,13 +800,16 @@ namespace Luth
             apc.phiRough     = specChannel ? s.phiRough : 0.0f;
 
             struct AtrousData {
-                RG::ResourceHandle in, out, den;
+                RG::ResourceHandle in, out, den, rough;
             };
             rg.AddComputePass<AtrousData>(
                 PassName(2),
                 RG::QueueFamily::AsyncCompute,
                 [&, this](AtrousData& data, RG::RenderPassBuilder& builder) {
                     data.in = builder.ReadStorageImageGeneral(hA[inPar]);  // STORAGE imageLoad; keep GENERAL
+                    // b5 slim roughness is bound for every channel, so every channel declares it: otherwise a
+                    // diffuse channel running before any other roughness reader samples a COLOR_ATTACHMENT image.
+                    if (in.roughness.IsValid()) data.rough = builder.ReadStorageImage(in.roughness);
 
                     ViewResources* vr = m_Pipeline->GetCurrentViewResources();
                     ChannelRefs c = Resolve(m_Channel, *vr);

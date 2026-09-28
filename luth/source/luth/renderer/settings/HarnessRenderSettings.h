@@ -33,6 +33,18 @@ namespace Luth
         // scored on a known input. 0 off, 1 uniform field, 2 neutral grey ramp, 3 saturated ramp.
         i32 inject = 0;
 
+        // Negative controls for the light-slot gate. denseLightSlots rebuilds the slot table every frame (removing a
+        // light renames every later one); slotQuarantine >= 0 overrides the freed-slot quarantine (0 = reuse at once).
+        bool denseLightSlots = false;
+        i32  slotQuarantine  = -1;
+
+        // History-reset negative controls (ViewHistory::Overrides): historyReset 1 normal, 0 never (only a fresh
+        // view starts empty), 2 every render; historyIgnore is a HistoryChannel bit mask that keeps its history
+        // through a reset. sceneProbe registers a scene-global probe buffer the sequence reads back.
+        i32  historyReset  = 1;
+        u32  historyIgnore = 0;
+        bool sceneProbe    = false;
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }

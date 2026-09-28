@@ -149,7 +149,6 @@ namespace Luth
 
         // Per-view prev-VP + viewport size: stored on ViewResources, NOT on GlobalSubsystem. A single
         // global cross-contaminates between Scene + Game panels (huge motion vectors for static geometry).
-        // Frame 0: prevViewProj is Identity -> motion nonsense for one frame, settles by frame 1.
         ViewResources* vr = m_Pipeline->GetCurrentViewResources();
         const PostProcessSettings& pps = m_Pipeline->GetSystem().GetPostProcessSettings();
 
@@ -163,7 +162,9 @@ namespace Luth
         es.preExposure = Units::ExposureFromEV100(es.ev100);
         es.exposure    = es.preExposure * std::exp2(pps.exposureCompensation);
         // A fresh view (allocation, resize) has preExposure 0: no history to rescale.
-        es.prevPreExposure = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : es.preExposure;
+        // A reset view has no history to rescale either.
+        const bool historyReset = vr && vr->history.ResetThisRender();
+        es.prevPreExposure = (vr && vr->exposure.preExposure > 0.0f && !historyReset) ? vr->exposure.preExposure : es.preExposure;
         if (vr) vr->exposure = es;
         ubo.exposureParams = Vec4(es.preExposure, es.preExposure / es.prevPreExposure, es.exposure, es.ev100);
 
@@ -184,6 +185,17 @@ namespace Luth
         ubo.viewProjection    = ubo.projection * ubo.view;
         ubo.invViewProjection = Math::Inverse(ubo.viewProjection);
 
+        if (vr && historyReset)
+        {
+            // Reset: the previous camera does not continue into this render, so reprojection must not use it.
+            // Snapping every prev term to the current frame gives zero camera motion and a rescale of 1.
+            vr->prevViewProj         = ubo.viewProjection;
+            vr->prevViewProjNoJitter = projNoJitter * ubo.view;
+            vr->prevCameraPos        = camera.position;
+            vr->prevNearZ            = camera.nearZ;
+            vr->prevFarZ             = camera.farZ;
+            vr->currentJitter        = thisFrameJitter;
+        }
         if (vr) {
             ubo.prevViewProjection = vr->prevViewProj;
             vr->prevViewProj       = ubo.viewProjection;

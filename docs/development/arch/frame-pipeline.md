@@ -54,6 +54,19 @@ by `JobSystem::Stage` propagated from the dispatching parent fiber to
 sub-jobs via `Job::StageTag`. Mutator entry points
 `assert(GetCurrentStage() == Stage::Game)`.
 
+## Reset carriers
+
+What a view's history depends on reaches the render stage by one of two carriers, and an event and the reset it
+causes must share one, or the reset lands a render early or late:
+
+- `CameraParams` (main thread, before the stages dispatch): read by the render stage dispatched in the same
+  iteration. Carries the camera and its `historyReset` cut flag.
+- `RenderSnapshot` (end of the game stage): rendered one iteration later. Carries scene content, its content epoch
+  (`Scene::ClearPreservingAssets`) and the `Scene::RequestHistoryReset` epoch.
+
+`RenderPipeline::BeginFrame` runs once per render frame before any view (scene change, scene-global allocation);
+`BeginViewHistory` runs per view before its UBO write. see rendering-pipeline.md "Persistence"
+
 ## RenderGraph Execution Model
 
 Two-phase dispatch, single yield per frame.

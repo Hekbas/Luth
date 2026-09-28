@@ -27,8 +27,9 @@ namespace Luth
         Mat4 skyReproj;
         f32  temporalAlpha;
         f32  historyScale;   // preExposure / last frame's (the history is stored pre-exposed)
+        u32  historyValid;   // 0: the view reset this render (ViewHistory); output the current frame
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 72,
+    static_assert(sizeof(TaaResolvePushConstants) == 76,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -863,7 +864,7 @@ namespace Luth
             // Parity rule matches AddTaaResolvePass: parity=0 writes taaHistoryA, =1 writes B.
             // Bloom + grid + composite all read the same VkImage; RG inserts barriers so bloom
             // sees the pre-grid version and composite sees the post-grid version.
-            const bool parity = (frameAbs & 1u) != 0u;
+            const bool parity = vr.history.Parity() != 0u;
             auto historyCurr = parity ? vr.taaHistoryB : vr.taaHistoryA;
             srcView = std::static_pointer_cast<VKTexture>(historyCurr)->GetImageView();
         }
@@ -898,14 +899,13 @@ namespace Luth
     void PostProcessSubsystem::WriteTaaResolvePerFrame(ViewResources& vr, u32 frameAbs)
     {
         LH_PROFILE_FUNCTION();
-        // Binding 2 = history-prev sampler. Parity-pick: even frame reads HistA + writes HistB;
-        // odd frame reads HistB + writes HistA. The write target is bound as a color attachment
+        // Binding 2 = history-prev sampler, picked by the view's render parity (even reads HistA, writes HistB). The write target is bound as a color attachment
         // via the RG (not in this descriptor set), so we only rebind the READ side here.
         if (!vr.taaHistoryA || !vr.taaHistoryB) return;
         const u32 slot = frameAbs % MAX_FRAMES_IN_FLIGHT;
         if (vr.taaResolveDescSet[slot] == VK_NULL_HANDLE) return;
 
-        const bool parity = (frameAbs & 1u) != 0u;
+        const bool parity = vr.history.Parity() != 0u;
         auto vkPrev = std::static_pointer_cast<VKTexture>(parity ? vr.taaHistoryA : vr.taaHistoryB);
 
         VkDescriptorImageInfo prevInfo{};
@@ -932,12 +932,15 @@ namespace Luth
             return sceneColor;
 
         const u64 frameAbs = Renderer::GetFrameData()->GetRenderFrameIndex();
-        const bool parity  = (frameAbs & 1u) != 0u;
+        const bool parity  = vr->history.Parity() != 0u;
         // Output target: opposite of what WriteTaaResolvePerFrame picked as "prev".
         auto historyCurrTex = parity ? vr->taaHistoryB : vr->taaHistoryA;
         auto historyCurrVk  = std::static_pointer_cast<VKTexture>(historyCurrTex);
         const u32 w = historyCurrTex->GetWidth();
         const u32 h = historyCurrTex->GetHeight();
+        const u32 historyValid = vr->history.Valid(HistoryChannel::Taa) ? 1u : 0u;
+        vr->history.Written(HistoryChannel::Taa);
+        vr->postInput = historyCurrTex;
 
         struct TaaResolvePassData {
             RG::ResourceHandle output;
@@ -966,7 +969,7 @@ namespace Luth
                 data.depth   = builder.Read(sceneDepth);
                 outHandle    = data.output;
             },
-            [this, w, h](TaaResolvePassData& data, RG::RenderPassContext& ctx)
+            [this, w, h, historyValid](TaaResolvePassData& data, RG::RenderPassContext& ctx)
             {
                 auto& sys = m_Pipeline->GetSystem();
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
@@ -988,6 +991,7 @@ namespace Luth
                 pc.temporalAlpha = sys.GetPostProcessSettings().taaTemporalAlpha;
                 pc.historyScale  = (vr->exposure.prevPreExposure > 0.0f)
                                  ? vr->exposure.preExposure / vr->exposure.prevPreExposure : 1.0f;
+                pc.historyValid  = historyValid;
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

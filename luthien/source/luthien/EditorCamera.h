@@ -82,6 +82,11 @@ namespace Luth
         EditorCameraPose CapturePose() const;
         void ApplyPose(const EditorCameraPose& pose);
 
+        // A jump the renderer must not reproject across (ApplyPose, frame selected): the next viewport state carries
+        // a camera cut, which resets the scene view's temporal histories. Interactive navigation never cuts.
+        void MarkCut() { m_CutPending = true; }
+        bool ConsumeCut() { const bool c = m_CutPending; m_CutPending = false; return c; }
+
     private:
         void UpdateProjection();
         void UpdateView();
@@ -122,5 +127,7 @@ namespace Luth
         // Entity tracking (Shift+F)
         Entity m_LockedEntity;
         bool   m_IsTrackingEntity = false;
+
+        bool   m_CutPending = false;
     };
 }

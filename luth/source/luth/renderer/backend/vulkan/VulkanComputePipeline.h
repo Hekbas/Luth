@@ -2,6 +2,7 @@
 
 #include "luth/core/types/LuthTypes.h"
 #include <vulkan/vulkan.h>
+#include <cstring>
 #include <vector>
 
 namespace Luth
@@ -25,4 +26,15 @@ namespace Luth
         VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
         VkDevice         m_Device         = VK_NULL_HANDLE;
     };
+
+    // Pushes pc into a pipeline whose layout reserves a fixed RangeBytes range (headroom for growth). The whole
+    // range is pushed, zero-padded: a partial push leaves the tail "never set" (validation) and undefined.
+    template <u32 RangeBytes, typename T>
+    inline void PushFixedRange(VkCommandBuffer cmd, VkPipelineLayout layout, VkShaderStageFlags stages, const T& pc)
+    {
+        static_assert(sizeof(T) <= RangeBytes, "push-constant struct outgrew its fixed range");
+        alignas(16) u8 block[RangeBytes] = {};
+        std::memcpy(block, &pc, sizeof(T));
+        vkCmdPushConstants(cmd, layout, stages, 0, RangeBytes, block);
+    }
 }

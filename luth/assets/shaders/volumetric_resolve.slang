@@ -12,7 +12,8 @@ import globals;
 struct PC
 {
     float4x4 invView;
-    uint     volDimX, volDimY, volDimZ, _pad;
+    uint     volDimX, volDimY, volDimZ;
+    uint     historyValid;   // 0: the view reset this render (ViewHistory); take the fresh voxel
 };
 [[vk::push_constant]] PC pc;
 
@@ -45,7 +46,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float4 freshPost = u_VolScratch.Load(int4(voxel, 0));
 
     float4 prevClip = mul(ubo.prevViewProjection, float4(worldPos, 1.0));
-    bool historyValid = (prevClip.w > 0.0)
+    bool historyValid = pc.historyValid != 0u && (prevClip.w > 0.0)
         && all(prevClip.xy >= -prevClip.ww)
         && all(prevClip.xy <= prevClip.ww)
         && prevClip.z >= 0.0 && prevClip.z <= prevClip.w;

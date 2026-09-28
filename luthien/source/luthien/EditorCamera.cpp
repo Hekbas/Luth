@@ -237,5 +237,6 @@ namespace Luth
         m_Yaw        = pose.yaw;
         m_Position   = CalculatePosition();
         UpdateView();
+        MarkCut();
     }
 }

@@ -32,6 +32,7 @@ struct PC
     int   dispatchH;
     float antiFireflySigma; // 3x3 neighbourhood mean + k*sigma clamp on the incoming sample; 0 = off
     float confidenceScale;  // layout parity with svgf_reproject; UNUSED here (input alpha is hitDist)
+    uint  historyValid;     // 0: the view reset this render (ViewHistory); reject every history tap
 };
 [[vk::push_constant]] PC pc;
 
@@ -119,7 +120,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float  sumw   = 0.0;
     // Rougher reflections are blurry -> hitDist-insensitive, so loosen the reflected-depth gate.
     float hitTol = pc.depthThreshold * (1.0 + rough * 4.0);
-    bool inBounds = all(prevUV >= float2(0.0)) && all(prevUV <= float2(1.0));
+    bool inBounds = pc.historyValid != 0u && all(prevUV >= float2(0.0)) && all(prevUV <= float2(1.0));
     if (inBounds)
     {
         for (int i = 0; i < 4; ++i)

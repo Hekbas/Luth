@@ -30,6 +30,8 @@
 #include "luth/core/diagnostics/Profiler.h"
 #include "luth/scene/Components.h"
 #include "luth/scene/Scene.h"
+#include "luth/core/RenderSnapshot.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 
 #include <vma/vk_mem_alloc.h>
 #include <backends/imgui_impl_vulkan.h>
@@ -223,6 +225,7 @@ namespace Luth
         for (auto& [targets, vr] : m_ViewResources)
             DestroyViewResources(vr);
         m_ViewResources.clear();
+        m_SceneResources.Shutdown();
 
         m_Debugger->Shutdown();
         m_System.GetFrameDebugger().Shutdown(device);
@@ -279,7 +282,10 @@ namespace Luth
         VkCommandBuffer primaryCmd = recorders.gA;
         auto& s = m_System;
         m_CurrentView          = &view;
-        m_CurrentViewResources = view.targets ? &EnsureViewResources(*view.targets) : nullptr;
+        // RecordView already resolved (and, if needed, reallocated) this view's resources before BeginViewHistory;
+        // re-ensuring here could realloc after the reset was resolved and hand fresh images out as valid history.
+        if (!view.targets) m_CurrentViewResources = nullptr;
+        else if (GetViewResources(view.targets) != m_CurrentViewResources) m_CurrentViewResources = &EnsureViewResources(*view.targets);
 
         RG::RenderGraph rg(m_System.GetFrameAllocator());
 
@@ -377,6 +383,7 @@ namespace Luth
         const bool volumetricEnabled = view.camera.enableVolumetricFog;
         if (NeedsTlas(view, m_Global.GetShadowParams()))
             m_Rt.AddTlasBuildPass(rg);
+        AddSceneProbePass(rg);
 
         // Volumetric chain: gated by per-view editor toggle. When off the inject + integrate + composite passes
         // skip entirely; sceneColor flows through unchanged. injectOut hoisted to outer scope so the debug viz
@@ -417,6 +424,9 @@ namespace Luth
         if (usePathTrace)
             ptColorHandle = m_PathTrace.AddPasses(rg);
         const bool ptActive = usePathTrace && ptColorHandle.IsValid();
+        // What the post chain reads unless the TAA resolve below replaces it (harness post-TAA captures).
+        if (m_CurrentViewResources)
+            m_CurrentViewResources->postInput = ptActive ? m_CurrentViewResources->ptColor : view.targets->GetSceneColor();
 
         // RT sun-shadow trace: per-view (each view's depth/camera/mask differ), so this runs on every view's RG.
         // Writes per-view R8 mask, consumed by GeometryPass via Read(handle). AsyncCompute pass overlaps with the
@@ -1101,5 +1111,76 @@ namespace Luth
                 : VK_NULL_HANDLE;
             m_Global.WriteView(vr, ctx);
         }
+    }
+    // ---- Persistence: frame scope, scene-global resources, per-view history ----
+
+    void RenderPipeline::BeginFrame(const RenderSnapshot& snapshot)
+    {
+        m_SceneResources.BeginFrame(Renderer::GetFrameData()->GetRenderFrameIndex(), snapshot.sceneEpoch);
+        if (HarnessRenderSettings::Get().sceneProbe)
+            m_ProbeBuffer = m_SceneResources.Ensure("HarnessProbe", k_SceneProbeWords * sizeof(u32));
+        m_SceneResources.EndFrameSetup();
+    }
+
+    // Discrete settings that change what a history means (resolution domain, which signal a buffer holds, what
+    // the view shows). Continuous tuning (alphas, clamps, intensities) is absent on purpose: dragging a slider
+    // must not reset every history each frame.
+    u64 RenderPipeline::HistorySettingsSignature(const RenderView& view) const
+    {
+        const RenderingSystem& s = m_System;
+        u64 h = 1469598103934665603ull;
+        auto mix = [&h](u64 v) { h = (h ^ v) * 1099511628211ull; };
+        mix(static_cast<u64>(s.GetRenderMode()));
+        mix(static_cast<u64>(s.GetShadeMode()));
+        mix(s.GetPostProcessSettings().taaEnabled);
+        mix(s.GetRestirSettings().enabled);   mix(s.GetRestirSettings().halfResolution);   mix(s.GetRestirSettings().specular);
+        mix(s.GetRestirGiSettings().enabled); mix(s.GetRestirGiSettings().halfResolution);
+        mix(s.GetReflectionsSettings().enabled); mix(s.GetReflectionsSettings().halfResolution);
+        mix(s.GetSvgfSettings().enabled);     mix(s.GetSvgfGiSettings().enabled);
+        mix(s.GetSvgfSpecSettings().enabled); mix(s.GetSvgfDiSpecSettings().enabled);
+        mix(static_cast<u64>(s.GetVolumetricSettings().quality));
+        mix(view.camera.enableVolumetricFog);
+        return h;
+    }
+
+    void RenderPipeline::BeginViewHistory(const RenderView& view, const RenderSnapshot& snapshot)
+    {
+        ViewResources* vr = m_CurrentViewResources;
+        if (!vr) return;
+        const HarnessRenderSettings& iso = HarnessRenderSettings::Get();
+        vr->history.Begin(snapshot.sceneEpoch, snapshot.historyResetEpoch, HistorySettingsSignature(view),
+                          view.camera.historyReset, { iso.historyReset, iso.historyIgnore });
+        if (vr->history.ResetThisRender())
+            LH_LOG(Renderer, trace, "ViewHistory: view {} reset (reasons 0x{:X}, generation {})",
+                   vr->id, vr->history.Reasons(), vr->history.Generation());
+    }
+
+    void RenderPipeline::EndViewHistory()
+    {
+        if (!m_CurrentViewResources) return;
+        const u32 broken = m_CurrentViewResources->history.End() & ~m_HistoryContractLogged;
+        if (!broken) return;
+        m_HistoryContractLogged |= broken;
+        LH_LOG(Renderer, error, "ViewHistory: channel mask 0x{:X} wrote history without asking Valid()", broken);
+    }
+
+    // Harness-only scene-global tenant (harness.sceneProbe): once per render frame the first view stamps the frame
+    // number into a ring of words. The harness reads it back to check what a scene-global buffer must do: keep its
+    // contents across views, cuts and resizes, take exactly one update per frame, and read zero after a scene change.
+    void RenderPipeline::AddSceneProbePass(RG::RenderGraph& rg)
+    {
+        if (m_ProbeBuffer == k_InvalidSceneBuffer || !HarnessRenderSettings::Get().sceneProbe) return;
+        const RG::BufferHandle h = m_SceneResources.Import(rg, m_ProbeBuffer);
+        if (!m_SceneResources.ClaimFrameUpdate(m_ProbeBuffer)) return;
+
+        const auto& b     = m_SceneResources.Get(m_ProbeBuffer);
+        const u64   frame = Renderer::GetFrameData()->GetRenderFrameIndex();
+        const u32   value = static_cast<u32>(frame + 1);
+        const VkBuffer vb = b.region.buffer;
+        const u64 offset  = b.region.offset + (frame % k_SceneProbeWords) * sizeof(u32);
+        struct ProbeData { RG::BufferHandle buf; };
+        rg.AddComputePass<ProbeData>("SceneProbe", RG::QueueFamily::AsyncCompute,
+            [&](ProbeData& data, RG::RenderPassBuilder& builder) { data.buf = builder.WriteBufferTransfer(h); },
+            [vb, offset, value](ProbeData&, RG::RenderPassContext& ctx) { vkCmdUpdateBuffer(ctx.commandBuffer, vb, offset, sizeof(u32), &value); });
     }
 }

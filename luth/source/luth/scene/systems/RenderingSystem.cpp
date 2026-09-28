@@ -173,6 +173,9 @@ namespace Luth
         const RenderSnapshot& snapshot = Renderer::GetFrameData()->RenderFrame().Snapshot;
         m_ActiveSnapshot = &snapshot;
 
+        // Frame scope before any view records: scene change, scene-global allocations.
+        m_Pipeline->BeginFrame(snapshot);
+
         // Build GPU object buffer (after materials are registered)
         m_Pipeline->BuildGPUObjectBuffer(snapshot);
 
@@ -189,6 +192,8 @@ namespace Luth
         RenderView sceneView;
         sceneView.targets              = &m_SceneTargets;
         sceneView.camera               = m_CameraParams;
+        sceneView.camera.historyReset  = m_PendingCut;
+        m_PendingCut                   = false;
         sceneView.viewIndex            = 0;
         sceneView.drawGrid             = m_GridVisible;
         sceneView.drawSelectionOutline = true;
@@ -242,6 +247,8 @@ namespace Luth
 
         // Must precede the per-view UBO writes below; they read m_CurrentViewResources, which PrepareForTargets sets.
         m_Pipeline->PrepareForTargets(*view.targets);
+        // The view's history reset for this render; every consumer below (UBO prev matrices, passes) reads it.
+        m_Pipeline->BeginViewHistory(view, Renderer::GetFrameData()->RenderFrame().Snapshot);
 
         // The TLAS handle and geometry table must exist before Set 0 binding 6 and the RT push constants
         // capture them, or the view traces last frame's TLAS.
@@ -253,7 +260,9 @@ namespace Luth
         m_Pipeline->UpdatePostProcessUBO();
         m_Pipeline->UpdateGTAOUBO();
 
-        return m_Pipeline->Execute(view, recorders);
+        const bool hasCompute = m_Pipeline->Execute(view, recorders);
+        m_Pipeline->EndViewHistory();
+        return hasCompute;
     }
 
     // ---- Resize ----

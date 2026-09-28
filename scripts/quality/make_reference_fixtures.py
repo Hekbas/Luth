@@ -426,20 +426,51 @@ rois['spot'] = {"floor": project(cam, pitch, fov, [0.9, 0.0, 0.6]) + [0.04],
                 "quad": project(cam, pitch, fov, [-1.2, 1.2, 0.0]) + [0.03],
                 "fog": project(cam, pitch, fov, [0.6, 1.8, 0.0]) + [0.04]}
 
-# Light-slot stability: two points far apart; PointA is disabled and re-enabled mid-sequence. PointB's pool of
-# light must not move (stable slots keep its reservoirs meaning PointB).
-cam = [0.0, 4.0, 6.0]; pitch = -30.0; fov = 55.0
+# Light-slot stability: a 4x4 grid of short-range points, each lighting only its own patch of floor. Grid00 is removed
+# and re-added mid-sequence; Spare (inactive at load) is enabled the frame after Grid00 leaves and must not inherit
+# its quarantined slot. reference.ps1 audits the slot assignment; the far corner (Grid15) is the recorded image ROI.
+cam = [0.0, 7.0, 4.5]; pitch = -58.0; fov = 55.0
 ents = [camera(n_ent, cam, [pitch, 0.0, 0.0], fov),
-        mesh(n_ent + 1, 'Floor', PLANE, di_floor, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0]),
-        light(n_ent + 2, 'PointA', [-3.0, 0.8, 0.0], [0.0, 0.0, 0.0], 'pointLight',
-              {"color": [1.0, 0.6, 0.3], "intensity": 4.0, "range": 2.5}),
-        light(n_ent + 3, 'PointB', [3.0, 0.8, 0.0], [0.0, 0.0, 0.0], 'pointLight',
-              {"color": [0.3, 0.6, 1.0], "intensity": 4.0, "range": 2.5}),
-        light(n_ent + 4, 'PointC', [0.0, 0.8, -2.0], [0.0, 0.0, 0.0], 'pointLight',
-              {"color": [1.0, 1.0, 1.0], "intensity": 2.0, "range": 2.5})]
-n_ent += 5
+        mesh(n_ent + 1, 'Floor', PLANE, di_floor, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0])]
+k = 2
+grid = [-2.25, -0.75, 0.75, 2.25]
+for i in range(16):
+    ents.append(light(n_ent + k, 'Grid%02d' % i, [grid[i % 4], 0.4, grid[i // 4]], [0.0, 0.0, 0.0], 'pointLight',
+                      {"color": [1.0, 1.0, 1.0], "intensity": 1.0, "range": 0.9})); k += 1
+spare = light(n_ent + k, 'Spare', [0.0, 0.4, 0.0], [0.0, 0.0, 0.0], 'pointLight',
+              {"color": [1.0, 0.8, 0.6], "intensity": 1.0, "range": 0.9}); k += 1
+spare["active"] = False
+ents.append(spare)
+n_ent += k
 scene('qa_light_slots', n_scene, ents); n_scene += 1
-rois['slots'] = {"b": project(cam, pitch, fov, [3.0, 0.0, 0.0]) + [0.07]}
+rois['slots'] = {"b": project(cam, pitch, fov, [grid[3], 0.0, grid[3]]) + [0.035]}
 print('scene    qa_light_slots')
+# History reset gates: two scenes with identical geometry and camera but different lighting. Reprojection, depth
+# and normal tests all pass between them, so only the view's reset can stop one scene's history leaking into the
+# other. Shared assets: switching between them streams nothing. qa_history_a also serves the cut and resize gates.
+cam = [0.0, 2.2, 6.5]; pitch = -15.0; fov = 55.0
+history_geo = [
+    ('Floor', PLANE, di_gloss, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0]),
+    ('Back', PLANE, di_floor, [0.0, 3.0, -3.0], [0.0, 0.0, 0.0], [6.0, 3.0, 1.0]),
+    ('Left', PLANE, di_floor, [-3.0, 3.0, 0.0], [0.0, 90.0, 0.0], [3.0, 3.0, 1.0]),
+    ('Metal', CUBE, di_metal, [-1.2, 0.7, -0.8], [0.0, 25.0, 0.0], [0.6, 0.7, 0.6]),
+    ('Gloss', CUBE, di_gloss, [1.4, 0.5, 0.4], [0.0, -15.0, 0.0], [0.5, 0.5, 0.5]),
+]
+history_lights = {
+    'qa_history_a': [('Key', [-1.8, 1.6, 1.5], [1.0, 0.55, 0.25], 10.0), ('Fill', [2.0, 2.5, -1.5], [1.0, 0.9, 0.8], 4.0)],
+    'qa_history_b': [('Key', [1.9, 1.2, 1.2], [0.25, 0.5, 1.0], 10.0), ('Fill', [-2.0, 2.6, -2.0], [0.6, 1.0, 0.6], 4.0)],
+}
+for name, lights in history_lights.items():
+    ents = [camera(n_ent, cam, [pitch, 0.0, 0.0], fov)]
+    k = 1
+    for tag, model, mat, pos, rot, scl in history_geo:
+        ents.append(mesh(n_ent + k, tag, model, mat, pos, rot, scl)); k += 1
+    for tag, pos, col, inten in lights:
+        ents.append(light(n_ent + k, tag, pos, [0.0, 0.0, 0.0], 'pointLight',
+                          {"color": col, "intensity": inten, "range": 12.0})); k += 1
+    n_ent += k
+    scene(name, n_scene, ents); n_scene += 1
+    print('scene   ', name)
+
 write(os.path.join(FIXDIR, 'qa_contract_rois.json'), rois)
 print('rois    ', rois)

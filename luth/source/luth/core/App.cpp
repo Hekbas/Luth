@@ -470,6 +470,7 @@ namespace Luth
                         cp.position   = viewState.position;
                         cp.nearZ      = viewState.nearZ;
                         cp.farZ       = viewState.farZ;
+                        cp.historyReset = viewState.historyReset;
                     }
                     cp.selectedEntities = std::move(viewState.selectedEntities);
 
@@ -895,6 +896,9 @@ namespace Luth
                 if (!h.hasCamera) LH_CORE_ERROR("--camera expects ex,ey,ez,tx,ty,tz,fovDeg; got '{}'", s);
             }
             else if (wantsValue(i, "--seq-frames")) m_Harness.seqFrames = toU32(argv[++i], m_Harness.seqFrames);
+            else if (std::strcmp(argv[i], "--seq-post-taa") == 0) m_Harness.seqPostTaa = true;
+            else if (wantsValue(i, "--seq-dump"))      m_Harness.seqDumpDir  = argv[++i];
+            else if (wantsValue(i, "--seq-dump-from")) m_Harness.seqDumpFrom = toU32(argv[++i], 0);
             else if (wantsValue(i, "--shade"))     m_Harness.shadeMode = static_cast<i32>(toU32(argv[++i], 0));
             else if (wantsValue(i, "--dump"))
             {

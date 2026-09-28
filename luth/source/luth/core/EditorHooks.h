@@ -42,6 +42,7 @@ namespace Luth
         Vec3 position         = Vec3(0.0f);
         float     nearZ            = 0.1f;
         float     farZ             = 1000.0f;
+        bool      historyReset     = false;   // camera cut this frame (CameraParams::historyReset)
         std::vector<Entity> selectedEntities;
 
         // Selection-outline + editor-grid params.

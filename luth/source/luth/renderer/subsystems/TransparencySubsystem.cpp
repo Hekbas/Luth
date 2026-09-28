@@ -272,7 +272,7 @@ namespace Luth
         if (!vr.volInScatterHistA || !vr.volInScatterHistB) return;
 
         const u32  slot   = frameAbs % MAX_FRAMES_IN_FLIGHT;
-        const bool parity = (frameAbs & 1u) != 0u;
+        const bool parity = vr.history.Parity() != 0u;
         if (vr.transparentDescSet[slot] == VK_NULL_HANDLE) return;
 
         // Same parity rule as the volumetric composite's b1: sample this frame's resolved atlas.
