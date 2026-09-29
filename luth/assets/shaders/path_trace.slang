@@ -12,6 +12,7 @@ import material;
 import material_bindings_rt; // FetchHitSurface + RtAlphaConfirm (Set 3 material, Set 4 bindless)
 import sky;                 // full-resolution environment (Set 0 b7)
 import visibility;          // TLAS (Set 0 b6) + the shared shadow-ray entry
+import media;               // the scene's participating medium (closed-form, analytic free flight)
 
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> u_Accum;   // fp32 progressive mean
@@ -55,14 +56,58 @@ float EmitterNeePdfSolid(float3 Le, float dist, float cosLight)
 
 // invariant: shadow rays ignore non-shadowing surfaces, so an emitter behind one is NEE's alone (weight 1) and
 // the BSDF side gives it 0 (SamplePath). see arch/rendering-pipeline.md
-bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
+bool CrossesNonShadowingFrom(float3 origin, float3 dir, float tMax)
 {
-    RayDesc ray; ray.Origin = HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng); ray.TMin = 0.0; ray.Direction = dir;
+    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_NONSHADOWING, ray);
     while (q.Proceed()) q.CommitNonOpaqueTriangleHit();
     return q.CommittedStatus() != COMMITTED_NOTHING;
+}
+bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
+{
+    return CrossesNonShadowingFrom(HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
+}
+
+// NEE from a point inside the scene medium: one light from the shared distribution plus the sun, through the phase
+// function (v = the eye path's direction into the point). Free-space origin, so no surface offset. The reference
+// is physical: per-light volumetric art scales do not apply here.
+float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
+{
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    float3 Lo = float3(0.0);
+    if (LightAliasCount(g_Lights) > 0u)
+    {
+        uint lightIndex; uint uvPacked; float invSourcePdf;
+        DrawLightCandidate(g_Lights, seed, lightIndex, uvPacked, invSourcePdf);
+        LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, x);
+        const bool  isArea = LightSampleIsArea(g_Lights, lightIndex);
+        if (invSourcePdf > 0.0 && any(ls.Li > 0.0)
+            && (!LightCastsShadow(g_Lights, lightIndex)
+                || VisibleFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist))))
+        {
+            const float ph = PhaseHG(dot(ls.L, v), g);
+            float3 contrib = ls.Li * SegmentTransmittance(x, x + ls.L * ls.dist) * ph * invSourcePdf;
+            if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
+            {
+                TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
+                float3       nL = normalize(cross(t.e1, t.e2));
+                float      cosL = abs(dot(nL, ls.L));
+                if (cosL > 1.0e-6 && !CrossesNonShadowingFrom(x, ls.L, ShadowTMaxFromHit(true, ls.dist)))
+                    contrib *= MisPowerWeight((ls.dist * ls.dist) / (invSourcePdf * cosL), ph);
+            }
+            Lo += contrib;
+        }
+    }
+    DirectionalLightData dl = LoadDirLight(g_Lights);
+    if (dl.intensity > 0.0)
+    {
+        float3 Lsun = normalize(-dl.direction);
+        if (VisibleFrom(alpha, x, Lsun, 1.0e30))
+            Lo += dl.color * dl.intensity * SunTransmittance(x) * PhaseHG(dot(Lsun, v), g);
+    }
+    return Lo;
 }
 
 // invariant: NEE over the shared light distribution plus the sun; only triangle emitters are reachable by both
@@ -80,7 +125,9 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
             && (!LightCastsShadow(g_Lights, lightIndex)
                 || VisibleFromHit(alpha, x, s.ng, ls.L, ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))))
         {
-            float3 contrib = EvalSurfBRDFTimesNdotL(ls.L, ls.Li, V, surf) * invSourcePdf;
+            float3 Li = ls.Li;
+            if (MediumActive()) Li *= SegmentTransmittance(x, x + ls.L * ls.dist);   // guarded: fog-off stays bit-exact
+            float3 contrib = EvalSurfBRDFTimesNdotL(ls.L, Li, V, surf) * invSourcePdf;
             if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
             {
                 // Solid-angle density of this area-measure draw: d^2 / (invSourcePdf cos_light).
@@ -102,7 +149,11 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
     {
         float3 Lsun = normalize(-dl.direction);
         if (dot(s.ns, Lsun) > 0.0 && VisibleFromHit(alpha, x, s.ng, Lsun, 1.0e30))
-            Lo += EvalSurfBRDFTimesNdotL(Lsun, dl.color * dl.intensity, V, surf);
+        {
+            float3 Esun = dl.color * dl.intensity;
+            if (MediumActive()) Esun *= SunTransmittance(x);
+            Lo += EvalSurfBRDFTimesNdotL(Lsun, Esun, V, surf);
+        }
     }
     return Lo;
 }
@@ -154,6 +205,39 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         }
         const float tCommitted = (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0e30 : rq.CommittedRayT();
         crossedNonShadowing = crossedNonShadowing || (neeCovers && tSkippedBlend < tCommitted);
+
+        // The scene medium outside closed meshes: an analytic free-flight sample against the committed surface. A
+        // collision is a scatter vertex (albedo, NEE through the phase, phase-sampled continuation); none leaves the
+        // segment with weight 1 (T / T). invariant: no active medium draws no random numbers, so a fog-off path is
+        // bit-identical. see arch/rendering-pipeline.md
+        if (MediumActive() && !inMedium)
+        {
+            const Medium med = LoadMedium();
+            const float  tSurf = (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0e30 : rq.CommittedRayT();
+            const float  tc = DistanceAtOpticalDepth(med, ro, rd, -log(max(1.0 - RandFromSeed(seed), 1.0e-7)));
+            if (tc >= 0.0 && tc < tSurf)
+            {
+                const float3 xs = ro + rd * tc;
+                throughput *= med.albedo;
+                float3 contrib = throughput * MediumDirectLighting(xs, rd, med.g, seed);
+                if (bounce > 0u) contrib = ClampAndReport(CLAMP_PT, contrib, Luminance(contrib), pc.fireflyClamp);
+                radiance += contrib;
+                const float2 up = float2(RandFromSeed(seed), RandFromSeed(seed));
+                const float3 newDir = SamplePhaseHG(rd, med.g, up);
+                pdfBsdfPrev  = PhaseHG(dot(newDir, rd), med.g);   // MIS partner of light sampling at a hit emitter
+                specularPath = false;
+                crossedNonShadowing = false;
+                neeCovers    = true;                              // medium NEE covers the whole sphere
+                if (bounce >= pc.rrStartDepth)
+                {
+                    float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
+                    if (RandFromSeed(seed) > p) break;
+                    throughput /= p;
+                }
+                ro = xs; rd = newDir; tMin = 0.0;
+                continue;
+            }
+        }
 
         // Subsurface scattering medium: sample a free-flight collision before the boundary. A collision is an
         // interior scatter event (no surface interaction); reaching the boundary is an exit (the normal hit
@@ -298,7 +382,10 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float3 sum = float3(0.0);
     for (uint i = 0u; i < spp; ++i)
-        sum += SamplePath(pixel, size, seed);
+    {
+        const float3 r = SamplePath(pixel, size, seed);
+        if (all(r == r) && all(abs(r) < 1.0e30)) sum += r;   // one NaN / inf would poison the running mean for good
+    }
 
     // Unbiased running mean. Reset / first frame: this frame seeds; else blend by accumulated count.
     float3 result;

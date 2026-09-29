@@ -1,86 +1,63 @@
-// Volumetric temporal-resolve pass. Reads this frame's post-integrate (scratch) atlas, reprojects each
-// voxel center to the previous frame's resolved atlas via prevViewProjection + prev nearZ/farZ slice math,
-// applies a Karis 3x3x3 min/max clamp from the 27 scratch neighbours to suppress disocclusion ghosting, and
-// blends with temporalAlpha. Lives post-integrate so history + output share the integrated domain.
+// Volumetric fog temporal filter, before integration (Hillaire 2015): blends this frame's jittered, stochastic
+// (S, sigma_t) froxel sample with the history reprojected to the froxel centre through last frame's
+// un-jittered view and fog grid. These are point quantities in world space, so reprojection is exact up to the
+// trilinear fetch. No neighbourhood clamp: the per-frame noise is the signal being averaged. Fresh on a view reset or
+// off-grid. A sample the inject marked as hidden behind its pixel's surface (alpha = -1 - sigma_t) leaves the history
+// as it was.
 // see arch/rendering-pipeline.md
 import globals;
+import froxel;
 
-[[vk::binding(0, 1)]] Sampler3D u_VolScratch;     // this frame's post-integrate
-[[vk::binding(1, 1)]] Sampler3D u_VolPrev;        // prev frame's resolved (history)
-[[vk::binding(2, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> u_VolCurr;   // this frame's resolved (write)
+[[vk::binding(0, 1)]] Sampler3D u_VolScratch;     // this frame's inject output (S, sigma_t)
+[[vk::binding(1, 1)]] Sampler3D u_VolPrev;        // previous filtered (S, sigma_t)
+[[vk::binding(2, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> u_VolCurr;
 
 struct PC
 {
     float4x4 invView;
     uint     volDimX, volDimY, volDimZ;
-    uint     historyValid;   // 0: the view reset this render (ViewHistory); take the fresh voxel
+    uint     historyValid;   // 0: the view reset this render (ViewHistory); take the fresh sample
 };
 [[vk::push_constant]] PC pc;
-
-float SliceToViewZ(int i, float nearZ, float farZ)
-{
-    return nearZ * pow(farZ / nearZ, (float(i) + 0.5) / float(pc.volDimZ));
-}
-float DepthToViewZ(float ndcDepth, float nearZ, float farZ)
-{
-    return (nearZ * farZ) / (ndcDepth * (nearZ - farZ) + farZ);
-}
 
 [shader("compute")]
 [numthreads(8, 8, 4)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
-    int3 volDim = int3(int(pc.volDimX), int(pc.volDimY), int(pc.volDimZ));
-    int3 voxel  = int3(tid);
-    if (any(voxel >= volDim)) return;
+    const uint3 dim = uint3(pc.volDimX, pc.volDimY, pc.volDimZ);
+    if (any(tid >= dim)) return;
 
-    // Voxel center -> world position (mirrors inject's reconstruction).
-    float2 uv    = (float2(voxel.xy) + 0.5) / float2(volDim.xy);
-    float2 ndcXY = uv * 2.0 - 1.0;
-    float  viewZ = SliceToViewZ(voxel.z, ubo.nearZ, ubo.farZ);
-    float  vsZ   = -viewZ;
-    float  vsX   = ndcXY.x * (-vsZ) / ubo.projection[0][0];
-    float  vsY   = ndcXY.y * (-vsZ) / ubo.projection[1][1];
-    float3 worldPos = mul(pc.invView, float4(float3(vsX, vsY, vsZ), 1.0)).xyz;
+    float4 fresh = u_VolScratch.Load(int4(tid, 0));
+    const bool hidden = fresh.a < 0.0;
+    if (hidden) fresh.a = -1.0 - fresh.a;
+    float4 result = fresh;
 
-    float4 freshPost = u_VolScratch.Load(int4(voxel, 0));
-
-    float4 prevClip = mul(ubo.prevViewProjection, float4(worldPos, 1.0));
-    bool historyValid = pc.historyValid != 0u && (prevClip.w > 0.0)
-        && all(prevClip.xy >= -prevClip.ww)
-        && all(prevClip.xy <= prevClip.ww)
-        && prevClip.z >= 0.0 && prevClip.z <= prevClip.w;
-
-    float4 finalScatter = freshPost;
-    if (historyValid)
+    const float alpha = ubo.fogFrame.w;
+    if (pc.historyValid != 0u && alpha < 1.0)
     {
-        float3 prevNDC = prevClip.xyz / prevClip.w;
-        float2 prevUV  = prevNDC.xy * 0.5 + 0.5;
-        float  prevNearZ = ubo.prevViewParams.x;
-        float  prevFarZ  = ubo.prevViewParams.y;
-        float  prevVZ    = DepthToViewZ(prevNDC.z, prevNearZ, prevFarZ);
-        float  prevSliceW = clamp(log(max(prevVZ, prevNearZ) / prevNearZ) / log(prevFarZ / prevNearZ), 0.0, 1.0);
+        const float3 cell  = float3(tid) + 0.5;
+        const float2 uv    = cell.xy / float2(dim.xy);
+        const float  viewZ = FroxelZFromSlice(cell.z, ubo.fogGrid);
+        const float2 ndcXY = uv * 2.0 - 1.0;
+        const float3 vsPos = float3(ndcXY.x * viewZ / ubo.projection[0][0], ndcXY.y * viewZ / ubo.projection[1][1], -viewZ);
+        const float3 x     = mul(pc.invView, float4(vsPos, 1.0)).xyz;
 
-        float4 historySample = u_VolPrev.SampleLevel(float3(prevUV, prevSliceW), 0.0);
-        historySample.rgb *= ubo.exposureParams.y;   // pre-exposure change; .a is transmittance, unitless
-
-        // Karis 3x3x3 min/max clamp from scratch neighbours (RG barrier guarantees integrate wrote first).
-        float4 lo = float4( 1e9);
-        float4 hi = float4(-1e9);
-        for (int dz = -1; dz <= 1; ++dz)
-        for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx)
+        const float4 clip = mul(ubo.prevViewProjection, float4(x, 1.0));
+        if (clip.w > 1.0e-4)
         {
-            int3   n = clamp(voxel + int3(dx, dy, dz), int3(0), volDim - int3(1));
-            float4 v = u_VolScratch.Load(int4(n, 0));
-            lo = min(lo, v);
-            hi = max(hi, v);
+            // prevViewProjection carries last frame's TAA jitter; the froxel grid does not.
+            float2 prevUV = (clip.xy / clip.w) * 0.5 + 0.5;
+            if (ubo.viewportSize.x > 0.0) prevUV -= ubo.prevJitter.xy / ubo.viewportSize;
+            const float4 pg = ubo.prevFogGrid;
+            const float  sPrev = FroxelSliceFromZ(clip.w, pg);   // perspective clip.w = view depth
+            if (all(prevUV >= 0.0) && all(prevUV <= 1.0) && clip.w >= pg.x && clip.w <= pg.y)
+            {
+                float4 hist = u_VolPrev.SampleLevel(float3(prevUV, sPrev / pg.w), 0.0);
+                hist.rgb *= ubo.exposureParams.y;   // pre-exposure change; sigma_t is unitless
+                if (all(hist == hist) && all(abs(hist) < 60000.0))   // a non-finite history is no history
+                    result = hidden ? hist : lerp(hist, fresh, alpha);
+            }
         }
-        historySample = clamp(historySample, lo, hi);
-
-        float alpha = ubo.volTemporalParams.y;
-        finalScatter = lerp(historySample, freshPost, alpha);
     }
-
-    u_VolCurr[voxel] = finalScatter;
+    u_VolCurr[tid] = result;
 }

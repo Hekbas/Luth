@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | temporal | scenes
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | temporal | scenes
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -64,6 +64,12 @@ function Status-For([int] $exitCode, [bool] $pass) {
     $s = if ($pass) { 'PASS' } else { 'FAIL' }
     if ($exitCode -eq 2) { $s += '*' }
     return $s
+}
+
+$hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
+function Roi-Lum([string] $file, [string[]] $list) {
+    $j = (& python $hdrStats $file @list) | ConvertFrom-Json
+    return @($j.rois | ForEach-Object { $_ })
 }
 
 # ---- Closed-form fixtures ----
@@ -292,12 +298,7 @@ if ($Suites -contains 'signal') {
 
 # ---- Single-path contracts: every path evaluates the same BSDF, lights and visibility ----
 if ($Suites -contains 'contracts') {
-    $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
     $rois = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_contract_rois.json') -Raw | ConvertFrom-Json
-    function Roi-Lum([string] $file, [string[]] $list) {
-        $j = (& python $hdrStats $file @list) | ConvertFrom-Json
-        return @($j.rois | ForEach-Object { $_ })
-    }
 
     # Furnace spheres the raster cannot pass by construction (F0 = 0.5 metal, coat, sheen) plus the F0 = 1 ends,
     # scored against the path tracer: disc mean, and ring means so a grazing-angle error cannot hide in the disc.
@@ -355,7 +356,7 @@ if ($Suites -contains 'contracts') {
     foreach ($v in 'qa_spot_shadow', 'qa_spot_noshadow') {
         $f = "$Out\$v.pfm"
         $c = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir "$v.luth"), '--width', '320', '--height', '240',
-                           '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'volumetric.rtShadows=1',
+                           '--set', 'renderMode=0', '--set', 'harness.sky=0', '--fog', 'on',
                            '--frames', '48', '--hdr', $f) "$Out\$v.log"
         $l = Roi-Lum $f @(($rois.spot.floor -join ','), ($rois.spot.quad -join ','), ($rois.spot.fog -join ','))
         $spotLum[$v] = @{ code = $c; floor = $l[0].meanLum; quad = $l[1].meanLum; fog = $l[2].meanLum }
@@ -525,6 +526,82 @@ if ($Suites -contains 'history') {
 }
 
 # ---- Reference scenes ----
+# ---- Participating media (make_fog_fixtures.py) ----
+# Closed form first (transmittance, sun single scatter, furnace), then raster against the path tracer where no closed
+# form exists (cutout shafts), the sealed-room black test, and a scene. Every fixture runs with --fog on; the path
+# tracer side of a single-scatter gate runs with maxBounces 1 (a medium collision is a bounce).
+if ($Suites -contains 'fog') {
+    $fDir = Join-Path $Out 'fog'
+    New-Item -ItemType Directory -Force $fDir | Out-Null
+    & python (Join-Path $PSScriptRoot 'make_fog_fixtures.py') --expected $fDir | Out-Null
+    $fogRois = Read-Json (Join-Path $PSScriptRoot 'fixtures\qa_fog_rois.json')
+    $fogBase = @($Project, '--width', '320', '--height', '240', '--fog', 'on')
+    function Fog-Shot([string] $name, [string] $tag, [string[]] $extra, [bool] $pt) {
+        $argv = $fogBase + @('--scene', (Join-Path $sceneDir "$name.luth"), '--hdr', "$fDir\$tag.pfm") + $extra
+        if ($pt) { $argv += @('--reference', '--frames', '4', '--spp', "$Spp") }
+        else     { $argv += @('--set', 'renderMode=0', '--frames', '64') }
+        return Invoke-Shot $argv "$fDir\$tag.log"
+    }
+    function Fog-Compare([string] $test, [string] $ref) { return (& python $hdrStats --compare $test $ref) | ConvertFrom-Json }
+
+    # 1. Closed form: an absorbing medium in front of an emissive wall (L = exp(-tau)), then sun-only single scatter.
+    foreach ($c in @(@{ N = 'qa_fog_absorb'; X = @() }, @{ N = 'qa_fog_absorb_exp'; X = @() },
+                     @{ N = 'qa_fog_sun'; X = @('--set', 'harness.sky=0') })) {
+        foreach ($mode in 'raster', 'pt') {
+            $extra = $c.X; if ($mode -eq 'pt') { $extra += @('--set', 'pathTrace.maxBounces=1') }
+            $code = Fog-Shot $c.N "$($c.N).$mode" $extra ($mode -eq 'pt')
+            $m = Fog-Compare "$fDir\$($c.N).$mode.pfm" "$fDir\$($c.N).pfm"
+            $tol = if ($mode -eq 'pt') { 0.02 } else { 0.05 }
+            Add-Row 'fog' "$($c.N).$mode" 'vs closed form, lumRatio' ([math]::Round($m.lumRatio, 4)) "1+/-$tol" (Status-For $code ([math]::Abs($m.lumRatio - 1) -le $tol)) ("relMSE {0:E1}" -f $m.relMSE)
+        }
+    }
+    # Control: the opposite phase sign must miss the forward-scattering closed form by far more than the tolerance.
+    $code = Fog-Shot 'qa_fog_sun' 'qa_fog_sun.negg' @('--set', 'harness.sky=0', '--set', 'scene:environment.fog.anisotropy=-0.6') $false
+    $m = Fog-Compare "$fDir\qa_fog_sun.negg.pfm" "$fDir\qa_fog_sun.pfm"
+    Add-Row 'fog' 'qa_fog_sun: control, phase sign flipped' 'vs closed form, lumRatio' ([math]::Round($m.lumRatio, 4)) 'off by >20% (fails)' (Status-For $code ([math]::Abs($m.lumRatio - 1) -gt 0.2))
+
+    # 2. Furnace: albedo 1 in a uniform sky reads 1. The raster's open slab is exact by construction of its sky term;
+    #    the path tracer's slab is closed below by an emissive black floor so every path ends on radiance 1.
+    $code = Fog-Shot 'qa_fog_furnace' 'qa_fog_furnace.raster' @('--env', $uniformEnv, '--expect', '1', '--metrics', "$fDir\qa_fog_furnace.raster.json") $false
+    $a = (Read-Json "$fDir\qa_fog_furnace.raster.json").absolute
+    Add-Row 'fog' 'furnace.raster' 'meanRelErr vs 1.0' ([math]::Round($a.meanRelErr, 4)) '+/-0.05' (Status-For $code ($a -and [math]::Abs($a.meanRelErr) -le 0.05))
+    $code = Fog-Shot 'qa_fog_furnace_floor' 'qa_fog_furnace_floor.pt' @('--env', $uniformEnv, '--expect', '1', '--set', 'pathTrace.maxBounces=64', '--metrics', "$fDir\qa_fog_furnace_floor.pt.json") $true
+    $a = (Read-Json "$fDir\qa_fog_furnace_floor.pt.json").absolute
+    Add-Row 'fog' 'furnace.pt (multiple scattering)' 'meanRelErr vs 1.0' ([math]::Round($a.meanRelErr, 4)) '+/-0.02' (Status-For $code ($a -and [math]::Abs($a.meanRelErr) -le 0.02))
+
+    # 3. Cutout shafts against the single-scatter path tracer; the solid roof is the control (shafts must vanish).
+    $lit = @{}
+    foreach ($v in 'qa_fog_shaft', 'qa_fog_shaft_solid') {
+        $c1 = Fog-Shot $v "$v.pt" @('--set', 'pathTrace.maxBounces=1') $true
+        $c2 = Fog-Shot $v "$v.raster" @() $false
+        $m = Fog-Compare "$fDir\$v.raster.pfm" "$fDir\$v.pt.pfm"
+        $r = Roi-Lum "$fDir\$v.raster.pfm" @(($fogRois.shaft.lit -join ','), ($fogRois.shaft.dark -join ','))
+        $p = Roi-Lum "$fDir\$v.pt.pfm" @(($fogRois.shaft.lit -join ','), ($fogRois.shaft.dark -join ','))
+        $lit[$v] = $r[0].meanLum
+        if ($v -eq 'qa_fog_shaft') {
+            $code = [math]::Max($c1, $c2)
+            Add-Row 'fog' 'shafts: raster/PT' 'lumRatio' ([math]::Round($m.lumRatio, 4)) '1+/-0.10' (Status-For $code ([math]::Abs($m.lumRatio - 1) -le 0.10)) ("relMSE {0:N4}" -f $m.relMSE)
+            $ratio = if ($p[0].meanLum -gt 0) { $r[0].meanLum / $p[0].meanLum } else { $null }
+            Add-Row 'fog' 'shafts: lit shaft raster/PT' 'ROI ratio' ([math]::Round($ratio, 4)) '1+/-0.10' (Status-For $code ($ratio -ne $null -and [math]::Abs($ratio - 1) -le 0.10)) ("PT {0:N5}" -f $p[0].meanLum)
+            $leak = if ($r[0].meanLum -gt 0) { $r[1].meanLum / $r[0].meanLum } else { $null }
+            Add-Row 'fog' 'shafts: between shafts / in shaft' 'raster ROI ratio' ([math]::Round($leak, 4)) '<=0.05' (Status-For $code ($leak -ne $null -and $leak -le 0.05)) ("PT {0:N5}" -f $p[1].meanLum)
+        }
+    }
+    $ctl = if ($lit['qa_fog_shaft'] -gt 0) { $lit['qa_fog_shaft_solid'] / $lit['qa_fog_shaft'] } else { $null }
+    Add-Row 'fog' 'shafts: control, solid roof' 'shaft ROI / cutout shaft ROI' ([math]::Round($ctl, 4)) '<=0.10' (Status-For 0 ($ctl -ne $null -and $ctl -le 0.10))
+
+    # 4. A sealed room stays black: its fog (fog on minus off) against the same room without a roof.
+    $fogOnly = @{}
+    foreach ($v in 'qa_fog_sealed', 'qa_fog_open') {
+        $c1 = Fog-Shot $v "$v.on" @() $false
+        $c2 = Invoke-Shot ($fogBase[0..4] + @('--fog', 'off', '--set', 'renderMode=0', '--scene', (Join-Path $sceneDir "$v.luth"), '--hdr', "$fDir\$v.off.pfm", '--frames', '64')) "$fDir\$v.off.log"
+        $on = Roi-Lum "$fDir\$v.on.pfm" @('0.5,0.5,2'); $off = Roi-Lum "$fDir\$v.off.pfm" @('0.5,0.5,2')
+        $fogOnly[$v] = @{ code = [math]::Max($c1, $c2); lum = $on[0].meanLum - $off[0].meanLum }
+    }
+    $sr = if ($fogOnly['qa_fog_open'].lum -gt 0) { $fogOnly['qa_fog_sealed'].lum / $fogOnly['qa_fog_open'].lum } else { $null }
+    Add-Row 'fog' 'sealed room (fog only) / open room' 'mean lum ratio' ([math]::Round($sr, 5)) '<=0.002' (Status-For ([math]::Max($fogOnly['qa_fog_sealed'].code, $fogOnly['qa_fog_open'].code)) ($sr -ne $null -and $sr -le 0.002)) ("open {0:N4}" -f $fogOnly['qa_fog_open'].lum)
+}
+
 $scenes = @(
     @{ Name = 'Sponza';     Kind = 'semi-open'; Scene = 'Sponza.luth' },
     @{ Name = 'Dimitrescu'; Kind = 'enclosed';  Scene = 'Dimitrescu_MainHall.luth' },

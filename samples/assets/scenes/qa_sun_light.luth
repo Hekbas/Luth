@@ -102,8 +102,7 @@
      1.0
     ],
     "intensity": 6.126229828216676,
-    "castShadows": true,
-    "shadowing": 1
+    "castShadows": true
    }
   }
  ]

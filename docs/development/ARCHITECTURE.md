@@ -77,7 +77,7 @@ Engine → editor calls route through the nullptr-safe `Luth::EditorHooks` inter
  │    ├── DrawListBuilder ........ ECS walk → opaque/cutout/transparent buckets
  │    ├── TaaJitter / QueueRecorders / CameraParams .. per-view Halton jitter, per-queue cmd recorders, camera POD
  │    ├── Backend ................ VulkanContext (RT extensions + PFN cache), VulkanBackend, Timeline Semaphores
- │    ├── lighting/ .............. LightGatherer, CascadeBuilder, FogVolumeGatherer, IBLPrecompute, SkyExtraction, LightTypes
+ │    ├── lighting/ .............. LightGatherer, FogVolumeGatherer, IBLPrecompute, SkyExtraction, LightTypes
  │    ├── resources/ ............. Texture, Mesh, Model, Buffer, Skeleton, AnimationClip, BoneMatrixBuffer (Set 4), GlobalUniforms, per-view ViewResources (RT/denoise/volumetric atlases)
  │    ├── material/ .............. Material, MaterialSystem (GPUMaterialData SSBO, Set 2)
  │    ├── shader/ ................ Shader, ShaderCompiler, ShaderLibrary, ShaderWatcher (hot-reload service owned by RenderPipeline)
@@ -97,7 +97,7 @@ Engine → editor calls route through the nullptr-safe `Luth::EditorHooks` inter
  │         ├── TransformSystem ... Parallel level-based hierarchy propagation
  │         ├── AnimationSystem ... Fiber-parallel keyframe sampling, GPU skinning
  │         ├── CameraSystem ..... Projection + view matrix computation per frame
- │         ├── LightingSystem ... Light gather + CSM cascade fit (LightGatherer + CascadeBuilder); outputs consumed by RenderPipeline
+ │         ├── LightingSystem ... Light, emissive and fog-volume gathering; outputs consumed by RenderPipeline
  │         ├── RenderingSystem .. ~200-LOC ECS→DrawList dispatcher; owns FrameTargets + CameraParams + FrameDebugger + DrawList; invokes RenderPipeline::Execute
  │         └── PickingSystem .... Mouse-pick readback from EntityID buffer; runs post-render
  │
@@ -152,15 +152,15 @@ graph.AddPass<GeometryPassData>("GeometryPass",
 | Shading models | Clear coat, anisotropy, dielectric transmission (IOR + GGX BTDF + Beer-Lambert), Charlie sheen, subsurface scattering (random-walk PT oracle + raster BRDF); present in both raster and path-traced paths |
 | Surface detail | Parallax occlusion mapping (tangent-space height raymarch) + UV-projected decals; authored in the node graph |
 | Lighting | Clustered Forward+ — 1 directional + clustered point and spot lights; per-view cluster grid + light-index SSBOs (Set 3) |
-| Shadows | RT ray-query sun shadows (default) + per-view mask; 4-cascade PSSM CSM retained as an A/B `ShadowingMode` toggle |
+| Shadows | RT ray-query sun shadows + per-view mask (the raster cascades were retired) |
 | RT foundation | KHR ray query + acceleration structure (RT-mandatory); per-mesh BLAS (static + skinned refit), per-frame TLAS rebuild on async compute; bindless geometry table (`instanceCustomIndex` → BDA deref) |
 | RT global illumination | ReSTIR DI (Bitterli 2020) + ReSTIR GI (Ouyang 2021) — device-local reservoir reuse, reconnection Jacobian, demodulated + denoised |
 | RT reflections | Stochastic GGX-VNDF specular rays from the slim G-buffer + dedicated specular denoiser; supersedes SSR |
 | Denoising | SVGF (Schied 2017) — three channel-parameterized instances (DI / GI / specular) behind an `IDenoiser` interface |
 | Path tracing | Reference path-traced mode (`RenderMode::PathTrace`) — rayQuery megakernel, multi-bounce NEE + GGX-VNDF lobe MIS, progressive fp32 accumulation |
-| Volumetric fog | Wronski froxel grid — density/scatter inject → integrate → temporal resolve → composite; optional per-froxel RT fog shadows |
+| Volumetric fog | Scene height medium (closed form, shared with the path tracer); fog-owned froxel grid: ray-queried inject, temporal filter, integrate, composite + closed-form tail |
 | AO | GTAO half-res compute chain (prefilter → horizon integral → bilateral denoise), Jimenez 2016 slice integral |
-| GPU culling | Compute frustum cull per shadow cascade + main scene, `GPUObjectData` SSBO (Set 5), `vkCmdDrawIndexedIndirect` |
+| GPU culling | Compute frustum cull per view, `GPUObjectData` SSBO (Set 5), `vkCmdDrawIndexedIndirect` |
 | Animation | Fiber-parallel keyframe sampling, GPU skinning via `BoneMatrixBuffer` SSBO (Set 4), SQT blending, crossfade, layered override, root motion |
 | AA | TAA (Karis14 YCoCg-clip recipe) + specular AA (Tokuyoshi 2019) |
 | Post-processing | HDR (RGBA16F, pre-exposed), bloom, one display transform (`common/color.slang`: scene grade, AgX look None/Punchy, Gamma 2.2 or sRGB encode, peak/paper-white parametrised), vignette, grain, CA |

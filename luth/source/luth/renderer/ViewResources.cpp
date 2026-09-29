@@ -91,8 +91,7 @@ namespace Luth
             m_EditorOverlays.WriteGridView(vr, targets);
             // sceneDepth + atlases are per-view + recreated on resize/quality change, so re-bind
             // the inject/integrate/composite/viz descriptors that reference them.
-            m_Volumetric.WriteInjectDensityView(vr);
-            m_Volumetric.WriteInjectScatterView(vr);
+            m_Volumetric.WriteInjectScatterView(vr, targets);
             m_Volumetric.WriteIntegrateView(vr);
             m_Volumetric.WriteResolveView(vr);
             m_Volumetric.WriteCompositeView(vr, targets);
@@ -111,7 +110,7 @@ namespace Luth
             m_DenoiseGi->WriteView(vr, targets);    // re-bind GI SVGF inputs + output to the new images
             m_DenoiseRefl->WriteView(vr, targets);  // re-bind specular SVGF inputs + output to the new images
             m_DenoiseDiSpec->WriteView(vr, targets);// re-bind ReSTIR-DI specular SVGF
-            m_Lighting.WriteShadowView(vr);         // re-bind Set 3 b4 sun mask + b5 denoised DI + b6 denoised GI
+            m_Lighting.WriteLightSetView(vr);         // re-bind Set 3 b4 sun mask + b5 denoised DI + b6 denoised GI
             // Set 0 bindings 1-4 reference the (re)created IBL + GTAO textures.
             m_Global.WriteView(vr, MakeGlobalCtx(*this, vr));
         }
@@ -238,7 +237,6 @@ namespace Luth
         allocCycled(m_Lighting.GetClusterBuildLayout(),  vr.clusterBuildDescSet,  "View.ClusterBuild");
         allocCycled(m_Lighting.GetLightAssignLayout(),   vr.lightAssignDescSet,   "View.LightAssign");
         allocSingle(m_Lighting.GetClusterVizLayout(),    vr.clusterVizDescSet,    "View.ClusterViz");
-        allocCycled(m_Volumetric.GetInjectDensityLayout(), vr.volInjectDensityDescSet, "View.VolInjectDensity");
         allocCycled(m_Volumetric.GetInjectScatterLayout(), vr.volInjectScatterDescSet, "View.VolInjectScatter");
         allocCycled(m_Volumetric.GetIntegrateLayout(),     vr.volIntegrateDescSet,     "View.VolIntegrate");
         allocCycled(m_Volumetric.GetResolveLayout(),     vr.volResolveDescSet,    "View.VolResolve");
@@ -268,10 +266,9 @@ namespace Luth
         m_GTAO.WriteView(vr, targets);
         m_EditorOverlays.WriteOutlineView(vr, targets);
         m_EditorOverlays.WriteGridView(vr, targets);
-        m_Lighting.WriteShadowView(vr);
+        m_Lighting.WriteLightSetView(vr);
         m_Lighting.WriteClusterVizView(vr, targets);
-        m_Volumetric.WriteInjectDensityView(vr);
-        m_Volumetric.WriteInjectScatterView(vr);
+        m_Volumetric.WriteInjectScatterView(vr, targets);
         m_Volumetric.WriteIntegrateView(vr);
         m_Volumetric.WriteResolveView(vr);
         m_Volumetric.WriteCompositeView(vr, targets);
@@ -346,7 +343,7 @@ namespace Luth
         vr.refractionBackdrop = Texture::Create(fullW, fullH, TextureFormat::RGBA16F);
 
         // RT sun-shadow mask: viewport-sized R8 storage. Written by rt_sun_shadows.comp on
-        // AsyncCompute, sampled by pbr.frag (Set 3 binding 4) when ShadowingMode == RtShadows.
+        // AsyncCompute, sampled by the forward pass (Set 3 binding 4).
         vr.sunShadowMask = std::make_shared<VKTexture>(
             fullW, fullH, TextureFormat::R8,
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
@@ -559,7 +556,6 @@ namespace Luth
         auto makeVolume = [&dims](TextureFormat fmt) {
             return std::make_shared<VKTexture>(dims.x, dims.y, dims.z, fmt, VK_IMAGE_USAGE_STORAGE_BIT);
         };
-        vr.volDensity          = makeVolume(TextureFormat::RGBA16F);
         vr.volInScatter        = makeVolume(TextureFormat::RGBA16F);
         vr.volInScatterHistA   = makeVolume(TextureFormat::RGBA16F);
         vr.volInScatterHistB   = makeVolume(TextureFormat::RGBA16F);
@@ -592,7 +588,6 @@ namespace Luth
             name(vr.gtaoRawAO, "GtaoRawAO");
             name(vr.gtaoEdges, "GtaoEdges");
             name(vr.gtaoFinal, "GtaoFinal");
-            name(vr.volDensity, "VolDensity");
             name(vr.volInScatter, "VolInScatter");
             name(vr.volInScatterHistA, "VolInScatterHistA");
             name(vr.volInScatterHistB, "VolInScatterHistB");
@@ -749,7 +744,6 @@ namespace Luth
         vr.gtaoRawAO.reset();
         vr.gtaoEdges.reset();
         vr.gtaoFinal.reset();
-        vr.volDensity.reset();
         vr.volInScatter.reset();
         vr.volInScatterHistA.reset();
         vr.volInScatterHistB.reset();

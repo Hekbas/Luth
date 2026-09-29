@@ -17,7 +17,7 @@ namespace Luth
     // Offscreen capture driver for LuthShot.
     //
     // Drives the PRIMARY view rather than queueing a second one. RenderingSystem::Update runs the
-    // per-frame lighting + CSM cascade fit once, against the primary view's camera, so a queued view
+    // per-frame lighting once, against the primary view's camera, so a queued view
     // with an unrelated camera renders against shared state fit to somebody else's frustum. With no
     // editor there is no competing viewport, so the primary view is simply ours.
     class ScreenshotHarness

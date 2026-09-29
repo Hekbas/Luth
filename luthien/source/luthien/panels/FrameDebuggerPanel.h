@@ -69,9 +69,9 @@ namespace Luth
         int  m_EventSliderValue      = -1;
 
         int  m_SelPassIndex     = -1;   // pass containing the selection (-1 = none)
-        int  m_SelDrawIndex     = -1;   // global draw index (-1 if Pass/Cascade/Group selected)
+        int  m_SelDrawIndex     = -1;   // global draw index (-1 if Pass/Group selected)
         int  m_SelArchiveIdx    = -1;   // archive displayed in the Output preview
-        int  m_SelArchiveLayer  = -1;   // -1 = whole image; else 2D-array slice (cascade)
+        int  m_SelArchiveLayer  = -1;   // -1 = whole image; else a 2D-array slice
         RG::EventNodeKind m_SelKind = RG::EventNodeKind::Group;
 
         // Descriptor caches keyed by VkImageView pointer, not archive index: a

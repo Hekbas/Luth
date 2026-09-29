@@ -1,0 +1,90 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 1.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": -0.2630344058337938
+  },
+  "fog": {
+   "enabled": true,
+   "extinction": 0.15,
+   "baseHeight": 2.0,
+   "falloff": 0.3,
+   "height": 500.0,
+   "albedo": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "anisotropy": 0.0
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fc000000-0000-4000-9000-000000000003",
+   "transform": {
+    "position": [
+     0.0,
+     2.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.05,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 60.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Wall",
+   "uuid": "fc000000-0000-4000-9000-000000000004",
+   "transform": {
+    "position": [
+     0.0,
+     2.0,
+     -6.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     40.0,
+     40.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fc000000-0000-4000-8000-000000000001",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  }
+ ]
+}

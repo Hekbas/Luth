@@ -1,0 +1,61 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.05000000074505806,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 70.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    5.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fc000000-0000-4000-9000-000000000007"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "fog": {
+            "albedo": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "anisotropy": 0.5,
+            "baseHeight": 0.0,
+            "enabled": true,
+            "extinction": 0.10000000149011612,
+            "falloff": 0.0,
+            "height": 10.0
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 1.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

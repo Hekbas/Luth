@@ -140,14 +140,6 @@ namespace Luth::RG
         // Hierarchical event tree built at capture finalize from passes / drawCalls plus the prefix registry in FrameEventTree.cpp.
         EventNode                       rootEvent;
 
-        // CSM cascade snapshot. Stamped from the RenderingSystem's m_Cached* values at FinalizeCapture so the
-        // cascade detail panel shows GPU-true values from the captured frame, not whatever the editor has
-        // currently dialled in. Indices 0..3 = cascade index.
-        Vec4 cascadeSplitsViewZ = Vec4(0.0f);  // Per-cascade far view-Z (absolute)
-        Vec4 shadowBias         = Vec4(0.0f);  // Per-cascade depth bias
-        Vec4 shadowNormalBias   = Vec4(0.0f);  // Per-cascade normal bias (texels)
-        Vec4 cascadeTexelSize   = Vec4(0.0f);  // World-space texel footprint
-        Mat4 lightSpaceMatrix[4]{};                 // Per-cascade light viewProj
 
         // Captured-view metadata + GPU-true Set 0 binding sources for replay. invariant: replay must render
         // against these, not live state; when capturedSource == Game and the live scene view runs after capture,
@@ -168,11 +160,6 @@ namespace Luth::RG
             resources.clear();
             rootEvent           = EventNode{};
             captureViewProj     = Mat4(1.0f);
-            cascadeSplitsViewZ  = Vec4(0.0f);
-            shadowBias          = Vec4(0.0f);
-            shadowNormalBias    = Vec4(0.0f);
-            cascadeTexelSize    = Vec4(0.0f);
-            for (auto& m : lightSpaceMatrix) m = Mat4(0.0f);
             capturedRenderFrameIndex = 0;
             capturedView        = {};
             capturedGlobalUboBytes.clear();

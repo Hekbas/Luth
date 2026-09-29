@@ -61,12 +61,7 @@ namespace Luth
 
         template<typename J> void Visit(J& j, VolumetricSettings& s)
         {
-            F(distanceFogEnabled); F(distanceFogDensity); F(distanceFogStart);
-            F(distanceFogMaxOpacity); F(distanceFogColor);
-            F(heightFogEnabled); F(heightFogDensity); F(heightFogRefHeight);
-            F(heightFogFalloff); F(heightFogColor);
-            F(anisotropy); F(scatteringIntensity); F(multiScatterIntensity);
-            F(temporalAlpha); F(sunFogAbsorptionSteps); F(rtShadows); F(skyFogStrength);
+            F(fogNear); F(fogFar); F(scatteringIntensity); F(skyScattering); F(temporalAlpha);
             F(vizScaleDensity); F(vizScaleInScatter); F(vizOpacity);
             F(noiseScale); F(noiseStrength); F(noiseWind); F(blueNoiseDither);
             FE(quality);

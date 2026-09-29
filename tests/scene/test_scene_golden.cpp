@@ -89,9 +89,7 @@ void BuildAllComponentsScene(Scene& scene)
 
     auto& dl = root.AddComponent<DirectionalLight>();
     dl.Color = { 1.0f, 0.9f, 0.8f }; dl.Intensity = 110000.0f; dl.CastShadows = false;
-    dl.ShadowOrthoSize = 150.0f; dl.ShadowDistance = 120.0f; dl.Shadowing = ShadowingMode::RasterCSM;
-    dl.SplitLambda = 0.7f; dl.ShadowBias[2] = 0.03f; dl.ShadowNormalBias[1] = 2.0f; dl.StabilizeCascades = false;
-    dl.CascadeBlendWidth = 0.1f; dl.DebugVisualizeCascades = true; dl.RtOriginEpsilon = 0.002f; dl.RtNormalEpsilon = 0.04f;
+    dl.RtOriginEpsilon = 0.002f; dl.RtNormalEpsilon = 0.04f; dl.VolumetricScattering = 0.5f;
 
     auto& fog = root.AddComponent<FogVolume>();
     fog.type = FogVolume::Type::Sphere; fog.radius = 4.5f; fog.localOffset = { 0.0f, 1.0f, 0.0f };
@@ -153,6 +151,8 @@ void BuildAllComponentsScene(Scene& scene)
     SceneEnvironment& env = scene.GetEnvironment();
     env.sky.hdri = Id(15, 15); env.sky.intensity = 30000.0f; env.sky.rotationDeg = 45.0f;
     env.sky.sunThreshold = 32.0f; env.exposure.ev100 = 13.5f;
+    env.fog.enabled = true; env.fog.extinction = 0.03f; env.fog.baseHeight = -2.0f; env.fog.falloff = 0.1f;
+    env.fog.height = 40.0f; env.fog.albedo = { 0.9f, 0.85f, 0.8f }; env.fog.anisotropy = 0.7f;
 }
 
 TEST_CASE("SceneSerializer: all-components fixture matches its golden [scene]")

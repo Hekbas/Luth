@@ -44,40 +44,25 @@ namespace Luth
         Mat4 projection;
         Vec3 cameraPos;
         float     time;
-        Mat4 lightSpaceMatrix[k_ShadowCascadeCount];
-        Vec4 cascadeSplitsViewZ;
-        Vec4 shadowBias;
-        Vec4 shadowNormalBias;
-        Vec4 cascadeTexelSize;
         float     iblIntensity;
         float     skyboxIntensity;
-        float     debugVisualizeCascades;
-        float     cascadeBlendWidth;
+        float     _pad0;
+        float     _pad1;
         Vec2      viewportSize;        // pixels (W, H); fragment cluster ID, screen-space reconstruction
         float     nearZ;
         float     farZ;
-        // Volumetric fog params. rgb/a packing keeps the std140 ride efficient: 4 vec4 = 64 B.
-        // .a of distanceFogColorDensity / heightFogColorDensity carries density (single-channel).
-        // distanceFogParams: x = start, y = maxOpacity, z = enabled flag (0/1), w = pad.
-        // heightFogParams:   x = refHeight, y = falloff, z = enabled flag, w = multiScatterIntensity.
-        Vec4 distanceFogColorDensity;
-        Vec4 distanceFogParams;
-        Vec4 heightFogColorDensity;
-        Vec4 heightFogParams;
-        // x = anisotropy (HG g), y = temporalAlpha, z = sunFogAbsorptionSteps (cast), w = skyFogStrength.
-        Vec4 volTemporalParams;
-        // x = prevNearZ, y = prevFarZ, z/w = pad. Cached for cross-frame reprojection so the resolve
-        // pass can reconstruct prev view-Z without assuming nearZ/farZ are constant.
-        Vec4 prevViewParams;
-        // x = noiseScale (world-space frequency, 1/wavelength_m), y = noiseStrength (0..1 modulation
-        // amplitude), z/w pad. Drives the Worley-FBM density-noise term in the inject shader.
-        Vec4 volNoiseParams;
-        // xyz = wind direction x speed (m/s); animates the noise sample UV over time, w pad.
-        Vec4 volNoiseWind;
-        // x = scatteringIntensity (post-canonical artistic multiplier on inject_scatter's output;
-        // matches UE5 "Scattering Distribution" / Frostbite multiplier). y = blueNoiseDither (1/0).
-        // zw reserved.
-        Vec4 volScatterParams;
+        // Participating medium + froxel fog (common/media.slang, common/froxel.slang). fogMedium.w = 1 only while
+        // this view renders fog and the scene's medium is on: light paths cross the medium exactly then.
+        Vec4 fogMedium;       // x = extinction (1/m), y = baseHeight, z = falloff (1/m), w = active
+        Vec4 fogAlbedoG;      // rgb = albedo, w = HG g
+        Vec4 fogGrid;         // x = near, y = far, z = log(far / near), w = slice count
+        Vec4 prevFogGrid;     // last render's fogGrid (froxel history reprojection)
+        Vec4 fogFrame;        // xyz = froxel jitter in cells (zero-mean), w = temporal alpha (1 = fresh)
+        Vec4 volNoiseParams;  // x = noiseScale (1/m), y = noiseStrength
+        Vec4 volNoiseWind;    // xyz = wind direction x speed (m/s)
+        Vec4 fogScatter;      // x = in-scatter scale, y = composite dither on, z = dither offset, w = sky scale
+        Vec4 fogBounds;       // x = medium top height (m)
+        Vec4 fogSun;          // rgb = pre-exposed sun illuminance (0 = no sun), w = its volumetric scale
         // x = specularAaEnabled (1/0), y = specularAaSigma. Tokuyoshi 2019 screen-space normal-curvature
         // variance lifted into roughness in pbr.frag; kills high-freq specular sparkle on curved metal.
         Vec4 specAaParams;
@@ -87,8 +72,7 @@ namespace Luth
         // slim_gbuffer.slang can dejitter motion source-side (Tardif form): the producer writes pure
         // scene motion, supersedes the resolve-side push-constant jitterDelta.
         Vec4 prevJitter;
-        // x = shadowingMode (0=RasterCSM, 1=RtShadows), y = rtOriginEpsilon, z = rtNormalEpsilon, w pad.
-        // pbr.frag::ComputeShadow dispatches on .x; RT path reads .y/.z for ray-origin biasing (Wächter-Binder).
+        // x = 1 when the sun casts shadows, y = rtOriginEpsilon, z = rtNormalEpsilon (ray-origin offsets, RT Gems 6).
         Vec4 rtShadowParams;
         // x = ReSTIR DI enabled (1 when the subsystem is on AND a valid DI image exists). When set,
         // pbr.frag samples the demodulated DI image (Set 3 b5) instead of running the point-light loop.
@@ -122,7 +106,7 @@ namespace Luth
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the
-    // brute-force ground-truth reference. An A/B compare toggle like ShadowingMode; distinct from ShadeMode
+    // brute-force ground-truth reference. An A/B compare toggle; distinct from ShadeMode
     // (post-tonemap debug-viz blits, not a path replacement).
     enum class RenderMode : u8 { Raster = 0, PathTrace = 1 };
 
@@ -142,9 +126,9 @@ namespace Luth
         // Emissive radiance only: in-shader override in pbr_shade.slang; isolates emission for raster==RT A/B.
         Emission,
         // In-shader per-draw channel overrides (obj.shadeMode -> pbr_shade.slang); cheap, raster==RT-safe.
-        // ShadowCascades reuses the CSM/RT cascade-tint path. APPENDED; never renumber existing values
+        // SunShadowMask shows the ray-traced sun mask. APPENDED; never renumber existing values
         // (the object buffer, slim-viz offset math, and the live shader branches all key off them).
-        Metallic, Occlusion, ShadowCascades,
+        Metallic, Occlusion, SunShadowMask,
         // Raw screen-space signals: in-shader overrides sampling the same bound textures the lit pass
         // reads (each gated on its feature; greyed in the picker when off). AO reuses gtao.visualize.
         AmbientOcclusion, GiRaw, DiRaw, RtReflectionRaw,
@@ -160,7 +144,7 @@ namespace Luth
     // Debug modes whose fragment output is display-ready DATA (encoded normals, IDs, [0,1] channels)
     // rather than radiance: the composite sRGB-encodes them WITHOUT tonemap/grade (signalled by a
     // negative look to postprocess.slang). Radiance debug modes (Emission, GiRaw/DiRaw/ReflRaw,
-    // ShadowCascades) keep tonemap; bloom is gated off for every non-Lit mode in RenderPipeline.
+    // SunShadowMask) keep tonemap; bloom is gated off for every non-Lit mode in RenderPipeline.
     inline bool IsDataDebugMode(ShadeMode m)
     {
         return m == ShadeMode::Unlit    || m == ShadeMode::Normals   || m == ShadeMode::EntityID
@@ -190,7 +174,7 @@ namespace Luth
 
     // ECS-glue layer for the renderer. Owns frame-level scene inputs (CameraParams, DrawList,
     // FrameTargets) and orchestrates per-frame work by invoking RenderPipeline. Lighting inputs
-    // (gatherer, cascade fit, shadow params) live on LightingSystem; RenderingSystem looks it up
+    // (gatherers, shadow params) live on LightingSystem; RenderingSystem looks it up
     // from SystemRegistry each frame.
     //
     // Graphics resources (pipelines, descriptor sets, samplers, UBOs, SSBOs, indirect/object buffers,

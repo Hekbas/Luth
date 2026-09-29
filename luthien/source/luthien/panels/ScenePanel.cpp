@@ -701,7 +701,7 @@ namespace Luth
             { "G-buffer (Slim)", "Slim Motion",      ShadeMode::SlimMotion,          Gate::None },
             { "G-buffer (Slim)", "Slim Material ID", ShadeMode::SlimMaterialID,      Gate::None },
             { "Lighting",        "Cluster Density",  ShadeMode::ClustersDensity,     Gate::None },
-            { "Lighting",        "Shadow Cascades",  ShadeMode::ShadowCascades,      Gate::None },
+            { "Lighting",        "Sun Shadow Mask",  ShadeMode::SunShadowMask,       Gate::None },
             { "Lighting",        "Ambient Occlusion",ShadeMode::AmbientOcclusion,    Gate::Gtao },
             { "GI / RT",         "GI Reservoir",     ShadeMode::RestirGiReservoir,   Gate::RestirGi },
             { "GI / RT",         "GI Raw",           ShadeMode::GiRaw,               Gate::RestirGi },

@@ -1,5 +1,5 @@
 // Sun-shadow visibility: one 1-spp rayQuery per pixel toward the sun, writing an R8 mask the PBR pass
-// samples when ShadowingMode == RtShadows. Cutout candidates (material_bindings_rt) carve alpha-tested holes.
+// samples while the sun casts shadows. Cutout candidates (material_bindings_rt) carve alpha-tested holes.
 // Occluded = the ray commits an alpha-passing hit before the sun; escapes = lit.
 import globals;
 import material;
@@ -35,8 +35,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint2 size;  outShadowMask.GetDimensions(size.x, size.y);
     if (pixel.x >= int(size.x) || pixel.y >= int(size.y)) return;
 
-    // CastShadows=false sentinel: bias[0] < 0 means shadows globally off. Write fully-lit and bail.
-    if (ubo.shadowBias.x < 0.0) { outShadowMask[uint2(pixel)] = 1.0; return; }
+    // The sun casts no shadows: write fully lit and bail.
+    if (ubo.rtShadowParams.x < 0.5) { outShadowMask[uint2(pixel)] = 1.0; return; }
 
     float2 uv    = (float2(pixel) + 0.5) / float2(size);
     float  depth = u_SceneDepth.SampleLevel(uv, 0.0).r;

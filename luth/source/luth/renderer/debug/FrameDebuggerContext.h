@@ -43,7 +43,7 @@ namespace Luth
         // against the requested one and fall back to the pass archive on mismatch.
         void ReplayPassUpToDraw(u32 passIdx, u32 localDrawIdx);
 
-        // Blit a cascade slice (or full depth archive) through the tonemapping depth shader into
+        // Blit a depth archive (or one layer of it) through the tonemapping depth shader into
         // the depth preview texture for ImGui display.
         void BlitArchivedDepthToPreview(u32 archiveIdx, int layer, float nearZ, float farZ);
 
@@ -82,7 +82,6 @@ namespace Luth
         // blits/copies into m_PerDrawPreviewImage and updates m_PerDrawPreviewKey on success. Unsupported
         // pass names leave the preview untouched; the caller falls back to pass-archive.
         void ReplayGeometry      (u32 passIdx, u32 localDrawIdx);
-        void ReplayShadow        (u32 passIdx, u32 localDrawIdx, int cascadeIdx);
         void ReplayDepthPrepass  (u32 passIdx, u32 localDrawIdx);
         void ReplaySelectionMask (u32 passIdx, u32 localDrawIdx);
 

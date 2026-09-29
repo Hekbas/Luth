@@ -773,7 +773,7 @@ namespace Luth
         struct CullPushConstants {
             Vec4 frustumPlanes[6]; // 96B
             u32  objectCount;      // 4B
-            u32  destOffset;       // 4B; index offset into commands[] (per-view-cascade region)
+            u32  destOffset;       // 4B; index offset into commands[] (per-view region)
         };
 
         std::string name = passName ? passName : "FrustumCull";
@@ -1183,7 +1183,6 @@ namespace Luth
     }
 
     GeometryOutput GeometrySubsystem::AddGeometryPass(RG::RenderGraph& rg,
-                                                      const RG::ResourceHandle (&shadowHandles)[k_ShadowCascadeCount],
                                                       RG::BufferHandle indirectBufferHandle,
                                                       RG::ResourceHandle sceneDepth,
                                                       RG::ResourceHandle gtaoFinalAO,
@@ -1198,7 +1197,6 @@ namespace Luth
             RG::ResourceHandle outputTex;
             RG::ResourceHandle entityIDTex;
             RG::ResourceHandle depthTex;
-            RG::ResourceHandle shadowCascades[k_ShadowCascadeCount];
             RG::ResourceHandle gtaoFinalAO;
             RG::ResourceHandle rtShadowMask;
             RG::ResourceHandle diHandle;
@@ -1251,20 +1249,13 @@ namespace Luth
                 data.entityIDTex = builder.Write(data.entityIDTex,
                     VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, idClear);
 
-                // Per-cascade Read triggers DEPTH->SHADER_READ barriers (baseArrayLayer=i, layerCount=1).
-                for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-                    if (shadowHandles[i].IsValid())
-                        data.shadowCascades[i] = builder.Read(shadowHandles[i]);
-
                 // pbr.frag samples gtaoFinal via Set 0 binding 4; explicit Read triggers
                 // GENERAL -> SHADER_READ_ONLY transition from GTAODenoise.
                 if (gtaoFinalAO.IsValid())
                     data.gtaoFinalAO = builder.Read(gtaoFinalAO);
 
-                // RT sun-shadow mask. Read triggers GENERAL (RT raygen storage write) ->
-                // SHADER_READ_ONLY transition. Handle is invalid in CSM mode (RtSubsystem
-                // returns {} when the pass is gated off); pbr.frag's CSM branch doesn't
-                // dynamically access binding 4, so the descriptor's layout is irrelevant.
+                // RT sun-shadow mask. Read triggers GENERAL (RT raygen storage write) -> SHADER_READ_ONLY. Invalid
+                // when the sun casts no shadows (the pass is gated off); the shader then never samples binding 4.
                 if (rtShadowMask.IsValid())
                     data.rtShadowMask = builder.Read(rtShadowMask);
 

@@ -1,6 +1,5 @@
-// Shared forward lighting for PBR raster consumers: CSM cascade sampling, the clustered point-light loop,
-// and split-sum IBL ambient. Twin of pbr_lighting.glsl (deleted once pbr + transparent convert).
-// Set 3 here is bindings 0-3 only; the opaque-depth-coupled screen-space inputs stay with the consumer.
+// Shared forward lighting for PBR raster consumers: the clustered point-light loop and split-sum IBL ambient.
+// Set 3 here is bindings 0-2 only; the opaque-depth-coupled screen-space inputs stay with the consumer.
 // see arch/rendering-pipeline.md
 import globals;        // ubo
 import restir_common;  // the light model (lights.slang, re-exported) + Luminance
@@ -11,11 +10,10 @@ import brdf;           // SurfaceBRDF + EvalSurfBRDFTimesNdotL; owns the Set 0 b
 [[vk::binding(1, 0)]] SamplerCube u_IrradianceMap;
 [[vk::binding(2, 0)]] SamplerCube u_PrefilteredMap;
 
-// Set 3 b0-b3: light SSBO (byte-loaded header+array) + cluster grid + light-index list + CSM shadow array.
+// Set 3 b0-b2: light SSBO (byte-loaded header+array) + cluster grid + light-index list.
 [[vk::binding(0, 3)]] ByteAddressBuffer       g_Lights;
 [[vk::binding(1, 3)]] StructuredBuffer<uint2> g_ClusterGrid;   // (offset, count) into the index list
 [[vk::binding(2, 3)]] StructuredBuffer<uint>  g_LightIndex;
-[[vk::binding(3, 3)]] Sampler2DArrayShadow    u_ShadowMap;
 
 public static const float GI_PI = 3.14159265358979;   // remodulation constant shared with the consumer
 
@@ -35,87 +33,6 @@ public uint ComputeClusterID(float4 fragCoord, float2 viewportPx, float nearZ, f
     tile.x = min(tile.x, k_ClusterTilesX - 1u);
     tile.y = min(tile.y, k_ClusterTilesY - 1u);
     return slice * k_ClusterTilesX * k_ClusterTilesY + tile.y * k_ClusterTilesX + tile.x;
-}
-
-// ---- CSM PCF shadow ----
-public struct CascadeProj { public float3 proj; public bool inside; }
-
-CascadeProj ProjectInCascade(float3 worldPos, int c, float2 texelSize, float depthBias)
-{
-    float4 lsPos = mul(ubo.lightSpaceMatrix[c], float4(worldPos, 1.0));
-    float3 proj  = lsPos.xyz / lsPos.w;
-    proj.xy      = proj.xy * 0.5 + 0.5;
-    float2 xyLo  = float2(2.0 * texelSize);   // inset matches the 3x3 PCF footprint
-    float2 xyHi  = float2(1.0) - xyLo;
-    bool insideXY = all(proj.xy >= xyLo) && all(proj.xy <= xyHi);
-    bool insideZ  = (proj.z >= max(depthBias, 0.0)) && (proj.z <= 1.0);
-    CascadeProj r; r.proj = proj; r.inside = insideXY && insideZ;
-    return r;
-}
-
-// 3x3 PCF; slope-scaled depth bias. shadowMap is a comparison sampler -> SampleCmp returns the PCF result.
-float SamplePCF(float3 proj, int cascade, float depthBias, float NdotL, float2 texelSize)
-{
-    float slopeFactor = clamp(tan(acos(NdotL)), 1.0, 10.0);
-    proj.z -= depthBias * slopeFactor;
-    float shadow = 0.0;
-    for (int x = -1; x <= 1; ++x)
-        for (int y = -1; y <= 1; ++y)
-            shadow += u_ShadowMap.SampleCmp(float3(proj.xy + float2(x, y) * texelSize, float(cascade)), proj.z);
-    return shadow / 9.0;
-}
-
-public struct ShadowResult { public float shadow; public int cascade; }
-
-public ShadowResult ComputeShadowCSM(float3 worldPos, float3 N)
-{
-    ShadowResult res;
-    if (ubo.shadowBias.x < 0.0) { res.shadow = 1.0; res.cascade = -1; return res; }   // shadows disabled
-
-    DirectionalLightData dl = LoadDirLight();
-    float NdotL = max(dot(N, normalize(-dl.direction)), 0.0);
-    uint sw, sh, selems; u_ShadowMap.GetDimensions(sw, sh, selems);
-    float2 texelSize = 1.0 / float2(sw, sh);
-    float viewZ = abs(mul(ubo.view, float4(worldPos, 1.0)).z);
-
-    int primary = 3;
-    for (int i = 0; i < 3; ++i)
-        if (viewZ <= ubo.cascadeSplitsViewZ[i]) { primary = i; break; }
-
-    int    chosen = -1;
-    float3 projChosen = float3(0.0);
-    for (int i = primary; i < 4; ++i)
-    {
-        float  nBias  = ubo.shadowNormalBias[i] * ubo.cascadeTexelSize[i] * (1.0 - NdotL);
-        CascadeProj p = ProjectInCascade(worldPos + N * nBias, i, texelSize, ubo.shadowBias[i]);
-        if (p.inside) { chosen = i; projChosen = p.proj; break; }
-    }
-    if (chosen < 0) { res.shadow = 1.0; res.cascade = -1; return res; }
-
-    float sA = SamplePCF(projChosen, chosen, ubo.shadowBias[chosen], NdotL, texelSize);
-
-    // Blend into the next cascade near the far edge of this slice's viewZ range.
-    float blendStart = 1.0 - ubo.cascadeBlendWidth;
-    if (chosen == primary && chosen < 3)
-    {
-        float nearSplit = (chosen == 0) ? 0.0 : ubo.cascadeSplitsViewZ[chosen - 1];
-        float farSplit  = ubo.cascadeSplitsViewZ[chosen];
-        float t         = (viewZ - nearSplit) / max(farSplit - nearSplit, 1e-4);
-        float blend     = smoothstep(blendStart, 1.0, t);
-        if (blend > 0.0)
-        {
-            int   next      = chosen + 1;
-            float nBiasNext = ubo.shadowNormalBias[next] * ubo.cascadeTexelSize[next] * (1.0 - NdotL);
-            CascadeProj pN  = ProjectInCascade(worldPos + N * nBiasNext, next, texelSize, ubo.shadowBias[next]);
-            if (pN.inside)
-            {
-                float sB = SamplePCF(pN.proj, next, ubo.shadowBias[next], NdotL, texelSize);
-                res.shadow = lerp(sA, sB, blend); res.cascade = chosen; return res;
-            }
-        }
-    }
-    res.shadow = sA; res.cascade = chosen;
-    return res;
 }
 
 // invariant: the exhaustive shadowed local-light estimate, used where DI does not run and the reference DI is

@@ -8,7 +8,7 @@ public struct DirectionalLightData
     public float3 direction;
     public float  intensity;
     public float3 color;
-    public float  _pad;
+    public float  volumetricScale;   // art scale on fog in-scatter (1 = physical)
 }
 
 public static const uint LOCAL_LIGHT_NONE  = 0u;   // freed slot: zero power, never selected, evaluates to 0
@@ -24,7 +24,7 @@ public struct LocalLightData
     public float3 intensity; public uint  flags;      // colour x luminous intensity (cd), pre-exposed; type + flags
     public float3 direction; public float cosOuter;   // spot beam axis; cone cosines
     public float  cosInner;  public float radius;     // radius > 0: sphere light (sampled by area, soft shadows)
-    public uint   stableId;  public float _pad;
+    public uint   stableId;  public float volumetricScale;   // art scale on fog in-scatter
 }
 
 // Emissive triangle light (world space). area is the uniform-area source pdf's inverse; normal = cross(e1, e2).

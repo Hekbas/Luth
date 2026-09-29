@@ -4,7 +4,7 @@
 import globals;
 import material;
 import material_bindings_raster;   // RasterFetch (Set 1 bindless, Set 2 material SSBO)
-import pbr_lighting;               // ComputeShadowCSM / EvalClusteredLights / EvalIblAmbient + GI_PI
+import pbr_lighting;               // EvalClusteredLights / EvalIblAmbient + GI_PI
 import brdf;                       // SurfaceBRDF + EvalSurfBRDFTimesNdotL + the albedo table
 import restir_common;              // DirectionalLightData
 import visibility;                 // GlobalGeomTable (cutout alpha on cluster-loop shadow rays)
@@ -48,23 +48,15 @@ public struct FOut
     [[vk::location(1)]] public uint   entityID : SV_Target1;
 };
 
-// RT sun-shadow visibility: samples the per-view R8 mask at screen UV (no cascade selection in RT mode).
-ShadowResult ComputeShadowRT(float2 uv)
+// Sun visibility: the per-view ray-traced R8 mask at screen UV (1 when the sun casts no shadows).
+float SunShadow(float2 uv)
 {
-    ShadowResult r; r.cascade = -1;
-    r.shadow = (ubo.shadowBias.x < 0.0) ? 1.0 : sunShadowMask.Sample(uv).r;
-    return r;
-}
-// Dispatch: rtShadowParams.x > 0.5 -> RT mask sample; else cascade PCF.
-ShadowResult ComputeShadow(float3 worldPos, float3 N, float2 uv)
-{
-    if (ubo.rtShadowParams.x > 0.5) return ComputeShadowRT(uv);
-    return ComputeShadowCSM(worldPos, N);
+    return (ubo.rtShadowParams.x < 0.5) ? 1.0 : sunShadowMask.Sample(uv).r;
 }
 
 // Shade a decoded surface. The caller supplies MaterialInputs (stock or graph-decoded) + the raw material
 // (alphaCutoff / normal-map indices / flags) + the fragment varyings; this owns cutout, normal-map perturb,
-// specular AA, shade-mode debug, lighting (CSM/cluster/IBL + ReSTIR DI/GI/specular + RT reflections), AO.
+// specular AA, shade-mode debug, lighting (RT sun mask/cluster/IBL + ReSTIR DI/GI/specular + RT reflections), AO.
 public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool frontFacing, float4 fragCoord)
 {
     FOut o;
@@ -129,12 +121,11 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
                                        mi.transmission, mi.ior, true, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
 
-    // Directional light + shadow (cascade PCF or RT mask).
-    ShadowResult sr = ComputeShadow(i.worldPos, N, screenUv);
+    // Directional light through the ray-traced sun mask.
     {
         DirectionalLightData dl = LoadDirLight();
         float3 dirRadiance = dl.color * dl.intensity;
-        Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sr.shadow;
+        Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * SunShadow(screenUv);
     }
 
     // Demodulated DI and GI take the surface's own diffuseW and layer scales (view-only, so they factor out).
@@ -203,21 +194,12 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
         return o;
     }
 
-    // Debug: cascade tint (CSM) / raw RT mask. Driven by the global toggle or the ShadowCascades shade-mode.
-    if (i.shadeMode == 16u || (i.shadeMode == 0u && ubo.debugVisualizeCascades > 0.5))
+    // Debug: the raw sun-shadow mask (ShadeMode::SunShadowMask).
+    if (i.shadeMode == 16u)
     {
-        if (ubo.rtShadowParams.x > 0.5)
-        {
-            float vis = sunShadowMask.Sample(screenUv).r;
-            o.color = float4(vis, vis, vis, 1.0);
-            return o;
-        }
-        else if (sr.cascade >= 0)
-        {
-            float3 cascadeColors[4] = { float3(1.0, 0.2, 0.2), float3(0.2, 1.0, 0.2),
-                                        float3(0.2, 0.2, 1.0), float3(1.0, 1.0, 0.2) };
-            color = lerp(color, cascadeColors[sr.cascade], 0.25);
-        }
+        const float vis = SunShadow(screenUv);
+        o.color = float4(vis, vis, vis, 1.0);
+        return o;
     }
 
     o.color = float4(color + emission, albedo.a);

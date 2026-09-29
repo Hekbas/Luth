@@ -162,7 +162,8 @@
                 "intensity": 60.0,
                 "outerCone": 35.0,
                 "radius": 0.0,
-                "range": 20.0
+                "range": 20.0,
+                "volumetricScattering": 1.0
             },
             "tag": "Spot",
             "transform": {
@@ -188,6 +189,19 @@
     "environment": {
         "exposure": {
             "ev100": -0.2630344033241272
+        },
+        "fog": {
+            "albedo": [
+                0.8999999761581421,
+                0.8999999761581421,
+                0.8999999761581421
+            ],
+            "anisotropy": 0.30000001192092896,
+            "baseHeight": 0.0,
+            "enabled": true,
+            "extinction": 0.07999999821186066,
+            "falloff": 0.0,
+            "height": 20.0
         },
         "sky": {
             "hdri": "00000000-0000-0000-0000-000000000000",

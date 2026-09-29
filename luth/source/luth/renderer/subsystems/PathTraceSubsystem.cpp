@@ -205,6 +205,10 @@ namespace Luth
             const RenderSnapshot& snap = Renderer::GetFrameData()->RenderFrame().Snapshot;
             h = mixF(h, snap.environment.sky.intensity);
             h = mixF(h, snap.environment.sky.rotationDeg);
+            const SceneEnvironment::Fog& fog = snap.environment.fog;   // the view's fog toggle resets via ViewHistory
+            h = mix(h, fog.enabled ? 1ull : 0ull);
+            h = mixF(h, fog.extinction); h = mixF(h, fog.baseHeight); h = mixF(h, fog.falloff); h = mixF(h, fog.anisotropy); h = mixF(h, fog.height);
+            h = mixF(h, fog.albedo.x);   h = mixF(h, fog.albedo.y);   h = mixF(h, fog.albedo.z);
             if (const ViewResources* vr = m_Pipeline->GetCurrentViewResources()) h = mixF(h, vr->exposure.preExposure);
             const HarnessRenderSettings& iso = HarnessRenderSettings::Get();
             h = mixF(h, iso.sky); h = mixF(h, iso.scale);

@@ -1,0 +1,183 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.05000000074505806,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 60.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    2.5,
+                    7.0
+                ],
+                "rotation": [
+                    8.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fc000000-0000-4000-9000-000000000010"
+        },
+        {
+            "active": true,
+            "directionalLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 20.0,
+                "rtNormalEpsilon": 0.05000000074505806,
+                "rtOriginEpsilon": 0.0010000000474974513,
+                "volumetricScattering": 1.0
+            },
+            "parent": "",
+            "tag": "Sun",
+            "transform": {
+                "position": [
+                    0.0,
+                    50.0,
+                    0.0
+                ],
+                "rotation": [
+                    -70.0,
+                    165.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fc000000-0000-4000-9000-000000000011"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fc000000-0000-4000-8000-000000000005",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Floor",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    12.0,
+                    12.0,
+                    1.0
+                ]
+            },
+            "uuid": "fc000000-0000-4000-9000-000000000012"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fc000000-0000-4000-8000-000000000005",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Back",
+            "transform": {
+                "position": [
+                    0.0,
+                    3.0,
+                    -6.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    12.0,
+                    6.0,
+                    1.0
+                ]
+            },
+            "uuid": "fc000000-0000-4000-9000-000000000013"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fc000000-0000-4000-8000-000000000004",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Roof",
+            "transform": {
+                "position": [
+                    0.0,
+                    6.0,
+                    0.0
+                ],
+                "rotation": [
+                    90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    6.0,
+                    6.0,
+                    1.0
+                ]
+            },
+            "uuid": "fc000000-0000-4000-9000-000000000014"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "fog": {
+            "albedo": [
+                0.800000011920929,
+                0.800000011920929,
+                0.800000011920929
+            ],
+            "anisotropy": 0.4000000059604645,
+            "baseHeight": 0.0,
+            "enabled": true,
+            "extinction": 0.07999999821186066,
+            "falloff": 0.0,
+            "height": 20.0
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 0.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

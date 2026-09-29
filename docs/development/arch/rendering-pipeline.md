@@ -7,10 +7,10 @@
 | 0 | GlobalUniforms + IBL irradiance + IBL prefiltered env + BRDF LUT + GTAO sampler + GTAO settings UBO + TLAS handle + full-res environment cube + clamped-energy stats SSBO (9 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 1 | b0: Bindless textures (16384 combined image-samplers) + b1: Canonical sampler array (32 slots, 4 reserved at the front: LinearRepeatAnisoMip / LinearClampAnisoMip / NearestRepeatNoMip / NearestClampNoMip) | b0 on upload-fence retire (UPDATE_AFTER_BIND, partially-bound; deferred via `UploadContext` pump per `texture-async-uploads` v2.8.14). b1 fixed-allocated for canonical samplers at startup; `BindSampler`/`UnbindSampler` LIFO over the remaining slots (UPDATE_AFTER_BIND, partially-bound). |
 | 2 | b0: Material SSBO (16384 entries) + b1: `gMatParams` graph-constant SSBO (16384 × `MAT_GRAPH_STRIDE` = 16 float4) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
-| 3 | LightSSBO (`lights.slang` layout: header + `LocalLightData[]` stable slots + `TriLightData[]` + alias table; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + shadow map sampler (4 bindings) | Per frame — cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views — see `forward-plus` v3.0.2) |
+| 3 | LightSSBO (`lights.slang` layout: header + `LocalLightData[]` stable slots + `TriLightData[]` + alias table; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + b4-b8 per-view images (RT sun mask, denoised DI / GI / reflections / DI specular; b3 unused) | Per frame: cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views; see `forward-plus` v3.0.2) |
 | 4 | `BoneMatrixBuffer` SSBO (per-entity skinning blocks) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 5 | `GPUObjectData` SSBO — per-draw transforms/IDs for indirect dispatch | Per render stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
-| 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO | b0 parity-rewritten per frame (UAB, volComposite rule); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound — the sorted pipeline never statically uses them) |
+| 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO | b0 rewritten per frame to the integrated atlas (UAB); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound; the sorted pipeline never statically uses them) |
 
 > Set 0 expanded from 4 → 6 bindings across `csm` (v1.3.0 — cascade array) and `gtao` (v1.5.0 — AO sampler + settings UBO). Set 4 added by `animation-gpu-skinning`; Set 5 by `compute-gpu-culling` (v1.2.0). Sets 2/4/5 moved to per-stage rebind in `gpu-tagged-heap` (v2.8.10) — backing storage allocated each frame from `GPUTaggedPageAllocator`, descriptors rewritten via `vkUpdateDescriptorSets`. The cull descriptor (binding into Set 5 + Indirect Buffer for compute) follows the same pattern. Set 1 bindless registration moved from synchronous-in-VKTexture-ctor to a `UploadContext` pending-bind pump in `texture-async-uploads` (v2.8.14) — `VKTexture` ctor pushes `{outIndex, view, sampler, fence}`; pump drains in `AssetManager::Update` once `IsComplete(fence)` and writes the slot through `outIndex`. Until then `m_BindlessIndex == INVALID_BINDLESS_SLOT` and `Material::BindlessOrNull` keeps shaders on reserved white slot 0. `~VKTexture` cancels by view-handle. Set 1 second binding (`rt-renderer.1-bindless`) adds a 32-slot pure-sampler array — canonical samplers (linear/nearest × repeat/clamp) live at fixed slots 0-3 for shader paths that want to pick a sampler independently of the texture's baked one; `BindSampler/UnbindSampler` LIFO-vend the remaining slots for ad-hoc registrations. Today's PBR sampling still rides binding 0's combined image-samplers; `slim-gbuffer` (A.2) and downstream consumers wire actual sampler-by-index usage.
 
@@ -258,13 +258,43 @@
 > - **Fog (interim).** `scatteringIntensity` defaults to 1, spot entries are skipped in the fog loop, and each
 >   froxel step is scaled by its column's ray length.
 
+### Participating media and froxel fog (`volumetrics`)
+
+> - **One medium.** `SceneEnvironment::Fog` (scene-owned, beside the sky): `sigma_t(y) = extinction *
+>   exp(-falloff (y - baseHeight))` below `baseHeight + height`, grey extinction, `sigma_s = albedo * sigma_t`, HG `g`.
+>   `common/media.slang` holds every closed form: optical depth referenced to a segment's denser end, the exact
+>   inverse (analytic free flight, log-space for descending rays), HG eval and sampling, sun and segment
+>   transmittance. `ubo.fogMedium.w` is 1 only while the view renders fog and the medium is on.
+> - **Path tracer.** Outside closed meshes every segment takes an analytic free-flight sample against the committed
+>   surface: a collision scatters (albedo, NEE to one light and the sun through the phase, HG continuation, MIS of
+>   the phase pdf against light sampling for triangle emitters) and counts as a bounce; no collision weighs 1. Every
+>   NEE (surface or medium) carries the closed-form transmittance. No medium: no random numbers, bit-identical.
+> - **Raster light paths.** Surfaces keep unattenuated light paths (UE convention): the raster has no multiple-scatter
+>   return and GI/reflection segments are unfogged, so attenuating only the direct term would bias them further.
+>   `lights.slang` stays free of the UBO (light_assign imports it standalone at set 0 b0).
+> - **Froxel chain** (all AsyncCompute): inject, resolve, integrate, then the composite. The grid is fog-owned
+>   (`ubo.fogGrid`: log slices over [fogNear, min(fogFar, camera far)]); presets 96x54x48 / 160x90x64 / 160x90x128.
+>   - *Inject* samples each froxel at a zero-mean R3-jittered point: medium (scene medium + FogVolumes + optional
+>     noise) and single scattering, every visibility through `VisibleFrom` (cutouts included): one sun ray (closed-form
+>     sun transmittance), one local light by RIS over the cluster's lights plus one alias-table triangle draw (disjoint
+>     domains, `J = f(y) wSum / target(y)`), one sky ray along an HG sample (unattenuated: the multiple-scatter
+>     stand-in, exact in the albedo-1 furnace). A sample behind the depth at its own pixel is marked and spends no rays.
+>   - *Resolve* blends with the history reprojected through last frame's un-jittered view and grid; a marked sample
+>     leaves the history as it was, so a froxel averages only camera-visible samples (no light leaks into sealed rooms
+>     from beyond their walls).
+>   - *Integrate* marches each column front to back with the ray length across each slice; texel i holds in-scatter
+>     and transmittance to the far face of slice i (slice 0 starts at the camera).
+>   - *Apply* (`FogAlongRay`, composite + transparents): the atlas at the fragment depth, then beyond the grid the
+>     closed-form tail (exact transmittance; unshadowed sun and mean-sky in-scatter, 8 samples at equal transmittance).
+> - **Art scales.** `VolumetricSettings::scatteringIntensity` / `skyScattering` and a per-light `volumetricScattering`
+>   (in the light records' former padding). 1 = physical; the path tracer ignores them.
+> - **Gates.** `reference.ps1 -Suites fog`: transmittance and sun single scatter against per-pixel closed forms, the
+>   furnace, cutout shafts against the single-scatter path tracer with a solid-roof control, a sealed room.
+>   Results: `docs/development/quality/volumetrics.md`.
+
 ## Current RenderGraph Pass Order
 
 ```
-(per shadow cascade × 4)
-CullComputePass (shadow) ─┐
-ShadowPass (depth-only)   ─┘
-
 DepthPrepass (depth-only, main view, indirect draw)
   ↓
 SlimGBufferPass (normal RG16F + roughness R8 + motion RG16F + matID R16U; opaque reads prepass depth via EQUAL test; cutout alpha-tests + writes its own depth via LESS_OR_EQUAL so RT shadows/reflections + GTAO reconstruct from the holed surface)
@@ -283,14 +313,13 @@ SelectionMaskPass (entity-ID → mask for outline)
   ↓
 SkyboxPass (depth = 1.0 trick, HDR; SceneEnvironment sky through SkyDir yaw + analytic sun disk)
   ↓
-VolumetricCompositePass (alpha-blends fog into HDR sceneColor)
+VolumetricCompositePass (alpha-blends fog into HDR sceneColor; inject, resolve, integrate ran on AsyncCompute)
   ↓
 Transparent tier (TransparencySubsystem; skipped when the transparent bucket is empty or in PT mode):
   Sorted mode — TransparentPass (per-view back-to-front indirect draws, depth-test-no-write, alpha blend)
   OIT mode    — OITClear (heads → OIT_EMPTY + node-count → 0) → OITStore (depth-only raster; shades once,
                 pushes PPLL nodes via Set 6 atomics) → OITResolve (fullscreen sort-K + ONE/SRC_ALPHA composite)
-  Both shade via pbr_transparent_shading.slang: rayQuery sun shadow (geom_table candidate loop) / CSM by
-  ShadowingMode, cluster point-light loop, IBL ambient, froxel fog at the FRAGMENT's depth; never the
+  Both shade via pbr_transparent_shading.slang: rayQuery sun shadow (geom_table candidate loop), cluster point-light loop, IBL ambient, froxel fog at the FRAGMENT's depth; never the
   opaque-coupled screen-space inputs (RT mask / ReSTIR DI / GI / GTAO). Writes EntityID (picking parity).
   ↓
 TaaResolvePass (Karis14 YCoCg-clip — reads HDR sceneColor + slim G-buffer motion + parity-picked taaHistoryPrev; writes parity-picked taaHistoryCurr. Output flows through bloom + composite.)
@@ -385,7 +414,7 @@ The arc layers new pass families onto the existing render graph; foundational sy
 **Phase B — RT foundation**
 - New descriptor set for RT (TLAS binding + RT-output storage images + SBT)
 - BLAS per mesh asset (built on import or geometry change); TLAS rebuilt per frame from scene instance list
-- Raster shadow pipeline (ShadowPass + cascade selection in `LightingSubsystem`) retires when B.3 lands
+- Raster shadow pipeline (ShadowPass + cascade selection in `LightingSubsystem`) retired in `volumetrics` (fog visibility moved to ray queries)
 
 **Phase C — RT GI**
 - ReSTIR reservoir buffers (per-pixel scratch + spatial/history, `GPUTaggedPageAllocator`; the original ping-pong retired by `rt-noise` E3's post-spatial history)
@@ -420,13 +449,12 @@ Four RG patterns surfaced during recent renderer work — worth knowing before a
 > resize/budget/release), cleared per frame, resolved by a fullscreen K-nearest insertion sort with
 > order-independent tail merge, composited `src=ONE dst=SRC_ALPHA`. Transparent shading deliberately
 > consumes NO opaque-depth-coupled screen-space input — sun shadow is a per-fragment alpha-tested
-> rayQuery (the `material.slang` seam; CSM branch in CSM mode), point lights via the cluster loop,
-> fog via the froxel atlas at the fragment's depth (`common/froxel.glsl`). **RT visibility is
+> rayQuery (the `material.slang` seam), point lights via the cluster loop,
+> fog via `FogAlongRay` at the fragment's depth (`common/froxel.slang`). **RT visibility is
 > per-ray-class via TLAS instance cull masks** (`GT_VIS_SOLID 0x01` / `GT_VIS_NONSHADOWING 0x02` /
 > `GT_VIS_ALL 0x03` in material.slang, mirrored by TlasBuilder): instances that transmit or blend carry only
 > NON-SHADOWING, so shadow-class rays (SOLID) never see them; world-class rays trace ALL. Blended instances are
-> FORCE_NO_OPAQUE and pass a ray with probability = coverage (see "Single-path contracts"). Glass is
-> also dropped from the CSM shadow batches. Refractive RT transparency shipped in `dielectric-transmission`
+> FORCE_NO_OPAQUE and pass a ray with probability = coverage (see "Single-path contracts"). Refractive RT transparency shipped in `dielectric-transmission`
 > (v3.12.0, glass BSDF + Beer-Lambert); colored/absorptive shadows stay a follow-up (shadow rays keep SOLID).
 > **New RG states:** `FragmentStorageRead/Write` (GENERAL + FRAGMENT stage; write carries
 > SHADER_READ for RMW atomics) — the `Compute*` states emit COMPUTE-stage barriers and would
@@ -575,7 +603,7 @@ explicit, as in UE's `bCameraCut`.
 
 Pass splits where one pass precomputes a value the next pass integrates must publish their numerical contract somewhere both shaders reference. RG state tracking only catches *layout* drift; it does nothing about *math* drift (units, missing factors, double-application). The pattern that bit us:
 
-- **Volumetric inject/integrate contract** — inject_scatter writes `scat = albedo × J` where `J = Σ_lights phase × L × visibility + ambient`. Integrate accumulates `transmit × scat × (1 − exp(−σ_t · dt))`. Together they reconstruct `σ_s × J × (1 − exp(−σ_t · dt)) / σ_t` for `albedo = σ_s/σ_t` (the canonical Wronski 2014 / Hillaire 2015 formulation). The inject **must not** pre-multiply by density — that's the σ_t factor integrate's `(1 − exp)` already encodes. Pre-multiplying double-applies σ_t and dims fog by `density` everywhere (≈ 10× at density 0.1; invisible at density 1.0 because × 1 is a no-op, which is why pre-unified FogVolume usage hid the deviation). The contract lives as a `// CONTRACT:` block at the top of both shader files; any new contributor reading them sees the math agreement explicitly.
+- **Volumetric inject/integrate contract**: inject writes `S = σ_s × J` (premultiplied, so averages over jitter, time and the trilinear history fetch stay exact at medium boundaries) with σ_t in .a, where `J = Σ_lights phase × L × visibility + sky`; the resolve filters the pair in time; integrate accumulates `T × S × (1 − exp(−σ_t · dt)) / σ_t` (Hillaire 2015), the energy-conserving step. The contract lives at the top of both shader files.
 
 **Pattern for future split passes:** when shader A produces a value shader B integrates, write a one-paragraph contract at the top of *both* files, citing the source equation. If the producer's storage layout changes (e.g., packing tint into atlas .gba), update both contracts in lockstep. Reviewer's checklist for any inject/integrate-style split: "are the units in A and B documented as a matching pair?"
 
@@ -589,10 +617,9 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Material SSBO | 16384 × 176B = 2.75 MB |
 | Light SSBO + Cluster grid + Light index (Set 3) | per-view, dynamic from `GPUTaggedPageAllocator` (replaced the 64-light UBO in `forward-plus`) |
 | Global UBO | view/proj + prevViewProj + IBL/GTAO/RT/restir params ≈ <1 KB |
-| CSM shadow array | 2048² × D32 × 4 cascades = 64 MB (raster path; RT sun-shadow R8 mask is default) |
 | Slim G-buffer | normal RG16F + rough R8 + motion RG16F + matID R16U ≈ 23 MB |
 | HDR sceneColor | RGBA16F ≈ 16.6 MB |
-| Volumetric froxel volume | 160×90×128 RGBA16F ≈ 14 MB/atlas, per view |
+| Volumetric froxel volume | 160×90×128 RGBA16F, 14.7 MB per atlas × 3 (raw/integrated, history A/B) ≈ 44 MB, per view |
 | TAA history | RGBA16F A/B ping-pong, per view ≈ 33 MB |
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
 | OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |

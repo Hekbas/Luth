@@ -28,12 +28,10 @@ namespace Luth
         #define LH_GU(f) MaterialLayoutGuard::CppField{ #f, offsetof(GlobalUniforms, f) }
         static constexpr MaterialLayoutGuard::CppField kGuFields[] = {
             LH_GU(viewProjection), LH_GU(prevViewProjection), LH_GU(view), LH_GU(projection),
-            LH_GU(cameraPos), LH_GU(time), LH_GU(lightSpaceMatrix), LH_GU(cascadeSplitsViewZ),
-            LH_GU(shadowBias), LH_GU(shadowNormalBias), LH_GU(cascadeTexelSize), LH_GU(iblIntensity),
-            LH_GU(skyboxIntensity), LH_GU(debugVisualizeCascades), LH_GU(cascadeBlendWidth), LH_GU(viewportSize),
-            LH_GU(nearZ), LH_GU(farZ), LH_GU(distanceFogColorDensity), LH_GU(distanceFogParams),
-            LH_GU(heightFogColorDensity), LH_GU(heightFogParams), LH_GU(volTemporalParams), LH_GU(prevViewParams),
-            LH_GU(volNoiseParams), LH_GU(volNoiseWind), LH_GU(volScatterParams), LH_GU(specAaParams),
+            LH_GU(cameraPos), LH_GU(time), LH_GU(iblIntensity), LH_GU(skyboxIntensity), LH_GU(viewportSize),
+            LH_GU(nearZ), LH_GU(farZ), LH_GU(fogMedium), LH_GU(fogAlbedoG), LH_GU(fogGrid), LH_GU(prevFogGrid),
+            LH_GU(fogFrame),
+            LH_GU(volNoiseParams), LH_GU(volNoiseWind), LH_GU(fogScatter), LH_GU(fogBounds), LH_GU(fogSun), LH_GU(specAaParams),
             LH_GU(taaParams), LH_GU(prevJitter), LH_GU(rtShadowParams), LH_GU(restirParams),
             LH_GU(pathTraceParams), LH_GU(reflParams), LH_GU(invViewProjection),
             LH_GU(prevInvViewProjection), LH_GU(prevCameraPos), LH_GU(exposureParams),
@@ -132,11 +130,9 @@ namespace Luth
     // slot; the two writes MUST stay in one batched call to avoid double-allocating per frame, and both must
     // use the same `slot` so the next frame's allocator doesn't overwrite a region the previous frame's
     // Grid binding still references (see arch/rendering-pipeline.md).
-    void GlobalSubsystem::UpdateUBO(const CameraParams& camera, const CascadeData& cascades,
-                                    const DirectionalLightShadowParams& shadowParams)
+    void GlobalSubsystem::UpdateUBO(const CameraParams& camera, const DirectionalLightShadowParams& shadowParams)
     {
         LH_PROFILE_FUNCTION();
-        m_FrameCascades     = cascades;
         m_FrameShadowParams = shadowParams;
 
         GlobalUniforms ubo{};
@@ -192,8 +188,6 @@ namespace Luth
             vr->prevViewProj         = ubo.viewProjection;
             vr->prevViewProjNoJitter = projNoJitter * ubo.view;
             vr->prevCameraPos        = camera.position;
-            vr->prevNearZ            = camera.nearZ;
-            vr->prevFarZ             = camera.farZ;
             vr->currentJitter        = thisFrameJitter;
         }
         if (vr) {
@@ -209,13 +203,6 @@ namespace Luth
             ubo.prevCameraPos         = Vec4(vr->prevCameraPos, 0.0f);
             vr->prevCameraPos         = camera.position;
             ubo.viewportSize       = Vec2(static_cast<float>(vr->width), static_cast<float>(vr->height));
-            // Cross-frame near/far cache, read for the resolve pass's reprojection. Bootstrap to
-            // current frame's values if uninitialized so frame 0's slice reconstruction is sane.
-            const f32 pNearZ = (vr->prevNearZ != 0.0f) ? vr->prevNearZ : camera.nearZ;
-            const f32 pFarZ  = (vr->prevFarZ  != 0.0f) ? vr->prevFarZ  : camera.farZ;
-            ubo.prevViewParams = Vec4(pNearZ, pFarZ, 0.0f, 0.0f);
-            vr->prevNearZ      = camera.nearZ;
-            vr->prevFarZ       = camera.farZ;
             // Cache prev/curr jitter. ubo.prevJitter feeds slim_gbuffer.slang's source-side de-jitter
             // and the ReSTIR passes' prev-surface DejitterReconUV; the resolve carries no jitter PC.
             vr->prevJitter    = vr->currentJitter;
@@ -227,20 +214,12 @@ namespace Luth
             m_CachedSkyReproj      = Mat4(1.0f);
             ubo.prevCameraPos      = Vec4(camera.position, 0.0f);
             ubo.viewportSize       = Vec2(0.0f);
-            ubo.prevViewParams     = Vec4(camera.nearZ, camera.farZ, 0.0f, 0.0f);
             ubo.prevJitter         = Vec4(0.0f);
         }
         ubo.nearZ = camera.nearZ;
         ubo.farZ  = camera.farZ;
         ubo.cameraPos = camera.position;
         ubo.time = Time::GetTime();
-        for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-            ubo.lightSpaceMatrix[i] = cascades.lightSpaceMatrix[i];
-        ubo.cascadeSplitsViewZ = cascades.splitsViewZ;
-        // Negative bias (sentinel) disables shadows entirely in the PBR shader.
-        ubo.shadowBias       = shadowParams.castShadows ? shadowParams.shadowBias : Vec4(-1.0f);
-        ubo.shadowNormalBias = shadowParams.shadowNormalBias;
-        ubo.cascadeTexelSize = cascades.texelSize;
         // One sky radiance: what the camera sees is what lights the scene.
         const f32 sky = snap.environment.sky.intensity * iso.sky * iso.scale * es.preExposure;
         ubo.iblIntensity    = sky;
@@ -272,38 +251,52 @@ namespace Luth
             ubo.geomTableHi = static_cast<u32>(gt >> 32);
             ubo.frameIndex  = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
         }
-        ubo.debugVisualizeCascades = shadowParams.debugVisualizeCascades ? 1.0f : 0.0f;
-        ubo.cascadeBlendWidth      = shadowParams.cascadeBlendWidth;
 
-        // Volumetric fog params: distance fog + height fog + multi-scatter + temporal/sun-absorption/sky
-        // tunables. heightFogParams.w carries multiScatterIntensity for std140 packing.
-        const VolumetricSettings& vs = m_Pipeline->GetSystem().GetVolumetricSettings();
-        ubo.distanceFogColorDensity = Vec4(vs.distanceFogColor, vs.distanceFogDensity);
-        ubo.distanceFogParams       = Vec4(vs.distanceFogStart, vs.distanceFogMaxOpacity,
-                                           vs.distanceFogEnabled ? 1.0f : 0.0f, 0.0f);
-        ubo.heightFogColorDensity   = Vec4(vs.heightFogColor, vs.heightFogDensity);
-        ubo.heightFogParams         = Vec4(vs.heightFogRefHeight, vs.heightFogFalloff,
-                                           vs.heightFogEnabled ? 1.0f : 0.0f, vs.multiScatterIntensity);
-        ubo.volTemporalParams       = Vec4(vs.anisotropy,
-                                           vs.temporalAlpha,
-                                           static_cast<f32>(vs.sunFogAbsorptionSteps),
-                                           vs.skyFogStrength);
-        ubo.volNoiseParams          = Vec4(vs.noiseScale, vs.noiseStrength, 0.0f, 0.0f);
-        ubo.volNoiseWind            = Vec4(vs.noiseWind, 0.0f);
-        ubo.volScatterParams        = Vec4(vs.scatteringIntensity,
-                                           vs.blueNoiseDither ? 1.0f : 0.0f,
-                                           vs.rtShadows ? 1.0f : 0.0f,   // .z = RT fog shadows
-                                           0.0f);
+        // Participating medium (the scene's) + froxel fog controls. The medium is active for light paths only while
+        // this view renders fog, so raster, fog and the path tracer agree on whether light crosses it.
+        {
+            const VolumetricSettings&     vs  = m_Pipeline->GetSystem().GetVolumetricSettings();
+            const SceneEnvironment::Fog&  fog = snap.environment.fog;
+            const bool active = camera.enableVolumetricFog && fog.enabled && fog.extinction > 0.0f;
+            ubo.fogMedium  = Vec4(fog.extinction, fog.baseHeight, std::max(fog.falloff, 0.0f), active ? 1.0f : 0.0f);
+            ubo.fogBounds  = Vec4(fog.baseHeight + std::max(fog.height, 0.0f), 0.0f, 0.0f, 0.0f);
+            ubo.fogAlbedoG = Vec4(Math::Clamp(fog.albedo, Vec3(0.0f), Vec3(1.0f)), Math::Clamp(fog.anisotropy, -0.95f, 0.95f));
+
+            ubo.fogGrid = Volumetric::FogGrid(vs, camera.farZ, vr ? vr->volDimZ : 0u);
+            if (vr)
+            {
+                if (historyReset || vr->prevFogGrid.w <= 0.0f) vr->prevFogGrid = ubo.fogGrid;
+                ubo.prevFogGrid  = vr->prevFogGrid;
+                vr->prevFogGrid  = ubo.fogGrid;
+            }
+            else ubo.prevFogGrid = ubo.fogGrid;
+
+            // Zero-mean froxel jitter from the R3 sequence (Roberts), per render frame: the temporal filter
+            // integrates it into a supersampled froxel. The dither offset is the R1 sequence of the same frame.
+            const f64 n  = static_cast<f64>(Renderer::GetFrameData()->GetSeedFrameIndex());
+            auto frac = [](f64 v) { return static_cast<f32>(v - std::floor(v)); };
+            const f64 phi3 = 1.2207440846057596;
+            ubo.fogFrame   = Vec4(frac(0.5 + n / phi3) - 0.5f, frac(0.5 + n / (phi3 * phi3)) - 0.5f,
+                                  frac(0.5 + n / (phi3 * phi3 * phi3)) - 0.5f, Math::Clamp(vs.temporalAlpha, 0.001f, 1.0f));
+            ubo.volNoiseParams = Vec4(vs.noiseScale, vs.noiseStrength, 0.0f, 0.0f);
+            ubo.volNoiseWind   = Vec4(vs.noiseWind, 0.0f);
+            ubo.fogScatter     = Vec4(std::max(vs.scatteringIntensity, 0.0f), vs.blueNoiseDither ? 1.0f : 0.0f,
+                                      frac(n * 0.6180339887498949), std::max(vs.skyScattering, 0.0f));
+            ubo.fogSun = Vec4(0.0f);
+            if (snap.directionalLight.present)
+            {
+                const auto& dl = snap.directionalLight;
+                ubo.fogSun = Vec4(dl.color * (dl.intensity * iso.sun * iso.scale * es.preExposure), dl.volumetricScattering);
+            }
+        }
 
         // Image-quality toggles. Tail of GlobalUniforms: pbr.frag's common/globals.glsl mirrors
         // the std140 layout exactly so offsets stay in lockstep.
         ubo.specAaParams = Vec4(pps.specularAaEnabled ? 1.0f : 0.0f, pps.specularAaSigma, 0.0f, 0.0f);
         ubo.taaParams    = Vec4(pps.taaEnabled ? 1.0f : 0.0f, pps.taaTemporalAlpha,
                                 thisFrameJitter.x, thisFrameJitter.y);
-        // Sun-shadow path selector + RT world-space epsilons. pbr.frag::ComputeShadow dispatches
-        // on .x; raygen reads .y/.z. Disabled-shadows sentinel (shadowBias.x < 0) takes precedence
-        // over the mode pick in pbr.frag.
-        ubo.rtShadowParams = Vec4(static_cast<f32>(shadowParams.mode),
+        // x = the sun casts shadows (the RT mask and transparent sun rays early-out on 0); y/z = RT ray epsilons.
+        ubo.rtShadowParams = Vec4(shadowParams.castShadows ? 1.0f : 0.0f,
                                   shadowParams.rtOriginEpsilon,
                                   shadowParams.rtNormalEpsilon,
                                   0.0f);

@@ -1,12 +1,12 @@
 // Shared transparent-surface shading (sorted-blend + PPLL-store paths). Bounded material decode
-// (RasterFetch) + sun (rayQuery / CSM) + cluster lights + IBL + per-fragment froxel fog. Twin of
+// (RasterFetch) + sun (rayQuery) + cluster lights + IBL + per-fragment froxel fog. Twin of
 // pbr_transparent_shading.glsl. Transparent fragments sit at depths the opaque prepass doesn't know, so
 // the opaque-coupled screen-space inputs are deliberately NOT consumed here. see arch/rendering-pipeline.md
 import globals;
 import material;
 import material_bindings_raster;  // GetMaterial + RasterFetch + RtConfirmAlphaCandidates (Set 1/2)
 import mat_graph_registry;        // EvalGraphVariant: stock decode (variant 0) or the project's graph override
-import pbr_lighting;              // ComputeShadowCSM / EvalClusteredLights / EvalIblAmbient / LoadDirLight + GI_PI
+import pbr_lighting;              // EvalClusteredLights / EvalIblAmbient / LoadDirLight + GI_PI
 import brdf;                      // SurfaceBRDF + EvalSurfBRDFTimesNdotL
 import restir_common;            // DirectionalLightData
 import froxel;
@@ -31,7 +31,7 @@ public static const uint TRANSPARENT_FLAG_FOG = 1u;
 // Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
 float TraceSunShadow(float3 worldPos, float3 N)
 {
-    if (ubo.shadowBias.x < 0.0) return 1.0;   // shadows globally disabled
+    if (ubo.rtShadowParams.x < 0.5) return 1.0;   // the sun casts no shadows
     float3 L = normalize(-LoadDirLight().direction);
     if (dot(N, L) <= 0.0) return 0.0;
     RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
@@ -66,7 +66,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     if (mi.clearcoat > 0.0) mi.clearcoatRoughness = SpecularAA(mi.clearcoatRoughness, nrm, ubo.specAaParams.xy);
 
     // ShadeMode debug overrides for the material-channel modes (alpha 1.0). Screen-space / opaque-coupled
-    // modes (AO, cascades, raw GI/DI/reflection, entityID) do not apply to transparent fragments: the
+    // modes (AO, sun mask, raw GI/DI/reflection, entityID) do not apply to transparent fragments: the
     // opaque-coupled inputs are not bound here (see the file header).
     if (shadeMode == 1u)  return float4(mi.baseColor.rgb, 1.0);    // Unlit
     if (shadeMode == 2u)  return float4(0.45, 0.85, 1.0, 1.0);     // Wireframe (flat)
@@ -85,8 +85,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
 
-    float sunVis = (ubo.rtShadowParams.x > 0.5) ? TraceSunShadow(worldPos, nrm)
-                                                : ComputeShadowCSM(worldPos, nrm).shadow;
+    float sunVis = TraceSunShadow(worldPos, nrm);
     DirectionalLightData dl = LoadDirLight();
     float3 dirRadiance = dl.color * dl.intensity;
     Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sunVis;
@@ -100,11 +99,11 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // Per-fragment froxel fog at the fragment's depth (the fullscreen composite already fogged opaque).
     if ((pc.flags & TRANSPARENT_FLAG_FOG) != 0u)
     {
-        float  viewZ = FroxelDepthToViewZ(fragCoord.z, ubo.nearZ, ubo.farZ);
-        float  slice = FroxelViewZToSlice(viewZ, ubo.nearZ, ubo.farZ);
-        float4 volS  = volInScatter.Sample(float3(fragCoord.xy / ubo.viewportSize, slice));
-        float  fogOpacity = clamp(1.0 - volS.a, 0.0, max(ubo.distanceFogParams.y, 0.001));
-        color = color * (1.0 - fogOpacity) + volS.rgb;
+        const float  viewZ = FroxelDepthToViewZ(fragCoord.z, ubo.nearZ, ubo.farZ);
+        const float3 toFrag = worldPos - ubo.cameraPos;
+        const float4 fog    = FogAlongRay(volInScatter, fragCoord.xy / ubo.viewportSize, normalize(toFrag),
+                                          length(toFrag) / max(viewZ, 1.0e-4), viewZ, 0.0);
+        color = color * fog.a + fog.rgb;
     }
 
     // Screen-space refraction (documented deviation, Option-A shape): sample the pre-transparent scene copy

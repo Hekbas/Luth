@@ -159,6 +159,7 @@
 | v3.18.0 | `editor-control-channel` | Opt-in localhost JSON-RPC channel in Luthien (`--control-port`, own socket thread, lock-free handoff, never blocks the main thread) wrapped by a stdlib MCP server (`tools/mcp/`, project `.mcp.json`): scene load/save, registry get/set (undoable), camera, LDR/HDR capture, logs, validation, GPU timers, shader reload, and UI introspection (panels, popups, dock layout, labelled items, click by label, window screenshot). Closes #185 | 2026-12-09 |
 | v3.19.0 | `single-path-contracts` | Fidelity Phase 2: one GGX with multiscatter and albedo layering on every path, one point/spot record (sphere lights, stable slots) and visibility module, stochastic blended coverage, slim G-buffer F0, unbiased DI reuse. Gates: PT metal furnace within 0.4% (was up to -63%), layers 0.2%, DI +0.8%. Closes #183| 2026-12-10 |
 | v3.20.0 | `persistence-slice` | Fidelity Phase 3a: scene-global resource class, scene content epoch, one per-view history reset (cut, scene, realloc, settings, request) obeyed by every temporal consumer, per-view render parity. Gates: every transition equals a reset at its destination bit-exactly, every channel control fails. Closes #186 | 2026-12-10 |
+| v3.21.0 | `volumetrics` | Fidelity Phase 6: scene-owned exponential height medium with closed forms shared by froxel fog and path tracer, ray-queried sun/local/sky fog visibility with cutouts, temporal filter before integration, raster CSM deleted. Gates: closed forms within 0.4% (PT 0.04%), furnace -0.05%, sealed room 0.1%; fog 1.05 ms and 44 MB at 1440p (was 5 ms, 263 MB). Closes #188 | 2026-12-10 |
 
 ---
 
@@ -178,7 +179,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | 4 | `persistence-slice` ✅ | [#186](https://github.com/Hekbas/Luth/issues/186) | M | v3.20.0: scene-global resources, per-view history reset event, history validity per consumer |
 | 5 | `world-space-lighting` | NEW | XL | Radiance cache with feedback, environment importance sampling, rough-specular from the cache |
 | 6 | `denoise-reconstruct` | NEW | XL | Internal/output extents, NRD, temporal upscaler, auto exposure |
-| 7 | `volumetrics` | NEW | L | Ray-query fog visibility, height medium, media in the PT |
+| 7 | `volumetrics` ✅ | [#188](https://github.com/Hekbas/Luth/issues/188) | L | v3.21.0: scene height medium shared with the PT, ray-queried froxel fog, raster CSM deleted |
 | 8 | `geometry-scale` | NEW | XL | GPU scene, geometry cook + LODs, HZB culling, VRAM budget |
 
 Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5). Tooling in the 2-3 window: `reflection-registry` ✅ (v3.17.0, [#184](https://github.com/Hekbas/Luth/issues/184)), then `editor-control-channel` ✅ (v3.18.0, [#185](https://github.com/Hekbas/Luth/issues/185)).

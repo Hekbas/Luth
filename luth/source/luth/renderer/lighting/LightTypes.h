@@ -7,28 +7,13 @@
 
 namespace Luth
 {
-    // Cascaded shadow maps for directional lights. Cascade count and per-cascade resolution
-    // must stay in sync with the GLSL counterparts in pbr.frag and shadowDepth.* shaders.
-    inline constexpr u32 k_ShadowCascadeCount = 4;
-    inline constexpr u32 k_ShadowResolution   = 2048;
-
-    // Sun shadowing path selector. RT is the default; CSM stays as opt-in compare mode.
-    // Both paths consume identical inputs (sun direction, world-space
-    // position, surface normal) and produce a per-fragment shadow factor in [0,1]; the dispatch
-    // happens at the pbr.frag::ComputeShadow wrapper.
-    enum class ShadowingMode : i32
-    {
-        RasterCSM = 0,
-        RtShadows = 1,
-    };
-
     // ---- Light records: mirror lights.slang (MaterialLayoutGuard checks field offsets at boot) ----
 
     struct DirectionalLightData {
         Vec3 direction;   // 12
         float     intensity;   // 4
         Vec3 color;       // 12
-        float     _pad;        // 4
+        float     volumetricScale;   // 4  art scale on fog in-scatter (1 = physical)
     };  // 32 bytes
 
     enum class LocalLightType : u32 { None = 0, Point = 1, Spot = 2 };
@@ -41,7 +26,7 @@ namespace Luth
         Vec3 intensity;  u32 flags;      // 16  colour x luminous intensity (cd); flags = type | cast-shadow bit
         Vec3 direction;  f32 cosOuter;   // 32  spot beam axis (normalized)
         f32  cosInner;   f32 radius;     // 48  radius > 0 = sphere light
-        u32  stableId;   f32 _pad;       // 56
+        u32  stableId;   f32 volumetricScale;   // 56  art scale on fog in-scatter (1 = physical)
     };  // 64 bytes
 
     // Emissive triangle light in WORLD space. Sampled uniformly by area: a barycentric uv maps to
@@ -117,35 +102,12 @@ namespace Luth
     };
     static_assert(sizeof(GPUCluster) == 8, "GPUCluster std430 layout");
 
-    // Per-frame directional-light shadow config, snapshot from the first Component::DirectionalLight
-    // each frame. Sticky: last-known values remain when no directional light is present.
+    // Per-frame sun shadow config from the first Component::DirectionalLight. Sun visibility is ray traced only;
+    // the epsilons offset every RT shadow ray's origin (RT Gems ch. 6, Waechter and Binder 2019).
     struct DirectionalLightShadowParams
     {
-        Vec4 shadowBias            = Vec4(0.005f, 0.008f, 0.012f, 0.02f);
-        Vec4 shadowNormalBias      = Vec4(1.0f);
-        float     splitLambda           = 0.5f;
-        float     shadowDistance        = 200.0f;
-        float     cascadeBlendWidth     = 0.2f;
-        bool      castShadows           = true;
-        bool      stabilizeCascades     = true;
-        bool      debugVisualizeCascades = false;
-
-        // RT-shadows path (consumed when mode == RtShadows). RT epsilons are world-space, semantically
-        // distinct from CSM's shadowBias/shadowNormalBias (which are NDC depth biases). See Wächter &
-        // Binder 2019 "A Fast and Robust Method for Avoiding Self-Intersection" (RT Gems Ch. 6).
-        ShadowingMode mode             = ShadowingMode::RtShadows;
-        float         rtOriginEpsilon  = 0.001f;   // World-space offset along sun direction (avoids self-int at origin)
-        float         rtNormalEpsilon  = 0.05f;    // Normal-offset multiplier scaled by (1-NdotL) for grazing-angle correctness
-    };
-
-    // CSM output produced each frame. PBR shader needs view-Z splits + world-space
-    // texel size (for normal-bias scaling) alongside the light-space matrices.
-    struct CascadeData
-    {
-        Mat4 lightSpaceMatrix[k_ShadowCascadeCount] = {
-            Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f)
-        };
-        Vec4 splitsViewZ = Vec4(0.0f);  // Per-cascade far view-Z (absolute)
-        Vec4 texelSize   = Vec4(1.0f);  // World-space size of one shadow texel per cascade
+        bool  castShadows     = true;
+        float rtOriginEpsilon = 0.001f;   // world-space offset along the ray (avoids self-intersection at the origin)
+        float rtNormalEpsilon = 0.05f;    // normal-offset multiplier scaled by (1 - NdotL) toward grazing
     };
 }

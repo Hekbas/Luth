@@ -23,7 +23,7 @@ namespace Luth
     class RenderPipeline;
     namespace fs = std::filesystem;
 
-    // Owns Set 3, shadow map, IBL maps, skybox VB + shadow/skybox pipelines.
+    // Owns Set 3, IBL maps, skybox VB + skybox pipeline.
     // invariant: Init() must precede BuildPipelines(geoLayouts); the latter needs Set 5.
     class LightingSubsystem
     {
@@ -45,7 +45,6 @@ namespace Luth
                               const std::vector<VkDescriptorSetLayout>& geoLayouts);
 
         // Render-graph contributions.
-        RG::ResourceHandle AddShadowPass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle, u32 cascadeIndex);
         RG::ResourceHandle AddSkyboxPass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor, RG::ResourceHandle sceneDepth);
 
         // Forward+ cluster build. Returns BufferHandles + the underlying SubRegions so consumers can
@@ -74,14 +73,14 @@ namespace Luth
         Memory::GPUSubRegion UploadLightSSBO(const GatheredLights& lights);
 
         // Per-view Set 3 b0/b1/b2 write. Called from BuildGraph after the cluster + assign passes
-        // have produced their outputs. b3 (shadow sampler) is stable, written at view-alloc time.
+        // have produced their outputs. b4-b8 (per-view images) are written at view-alloc time.
         void WriteSet3PerView(const Memory::GPUSubRegion& lightSSBORegion,
                               const Memory::GPUSubRegion& clusterGridRegion,
                               const Memory::GPUSubRegion& lightIndexRegion);
 
-        // Writes Set 3 b3 (shadow sampler) to every slot of the per-view lightDescSet[]. Called
-        // from AllocateViewResources after the descriptor pool has allocated the set.
-        void WriteShadowView(struct ViewResources& vr);
+        // Writes Set 3 b4-b8 (sun mask, denoised DI / GI / reflections / DI specular) to every slot of the per-view
+        // lightDescSet[]. Called from AllocateViewResources after the descriptor pool has allocated the set.
+        void WriteLightSetView(struct ViewResources& vr);
 
         // Cluster debug viz, gated by ShadeMode::ClustersDensity in BuildGraph. Samples SceneDepth
         // to derive the per-fragment Olsson slice, then reads the per-view cluster grid and heat-maps
@@ -101,13 +100,7 @@ namespace Luth
         VkDescriptorSetLayout GetSetLayout() const          { return m_LightSetLayout; }
         // Delegates to the active ViewResources; Set 3 is per-view.
         VkDescriptorSet       GetLightDescSet(u32 slot) const;
-        VkSampler             GetShadowSampler() const      { return m_ShadowSampler; }
-        const std::shared_ptr<Texture>& GetShadowMap() const { return m_ShadowMap; }
-        VkImageView           GetShadowLayerView(u32 i) const { return m_ShadowLayerViews[i]; }
-        VKPipeline*           GetShadowPipeline() const     { return m_ShadowPipeline.get(); }
-        VKPipeline*           GetShadowSkinnedPipeline() const { return m_ShadowSkinnedPipeline.get(); }
-
-        // Depth-prepass + selection pipelines reuse this null-fragment SPV.
+        // Depth-prepass + selection pipelines reuse this null-fragment SPV (shadowDepth.slang).
         // Temp accessor; folds away once those pipelines move into Geometry/EditorOverlays.
         const std::vector<u32>& GetShadowFragSpv() const { return m_ShadowFragSpv; }
 
@@ -119,29 +112,21 @@ namespace Luth
         bool IsIBLReady() const { return m_IrradianceMap && m_PrefilteredMap && m_EnvironmentMap && m_BRDFLut && m_IBLSampler; }
 
     private:
-        void CreateShadowResources(VkDevice device);
+        void CreateLightSetResources(VkDevice device);
         void LoadIBL(const fs::path& hdrPath, f32 sunThreshold = 0.0f);
         ExtractedSun m_SkySun;
         u32 m_SkyGeneration = 0;
-        void BuildShadowPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts);
         void BuildSkyboxPipeline(const std::vector<VkDescriptorSetLayout>& geoLayouts);
 
         RenderPipeline* m_Pipeline = nullptr;
 
-        // Set 3 + shadow map. m_LightSetLayout shared across views; per-view lightDescSet[] lives
-        // on ViewResources and is allocated from vr.descPool in AllocateViewResources.
-        std::shared_ptr<Texture> m_ShadowMap;
-        VkImageView              m_ShadowLayerViews[k_ShadowCascadeCount] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
-        VkSampler                m_ShadowSampler        = VK_NULL_HANDLE;
+        // Set 3. m_LightSetLayout shared across views; per-view lightDescSet[] lives on ViewResources and is
+        // allocated from vr.descPool in AllocateViewResources.
         VkSampler                m_SunShadowMaskSampler = VK_NULL_HANDLE;  // Set 3 binding 4: RT sun shadow mask (linear, clamp-to-edge, no compare)
         VkDescriptorSetLayout    m_LightSetLayout = VK_NULL_HANDLE;
 
-        // Shadow pipelines + SPV.
-        std::unique_ptr<VKPipeline> m_ShadowPipeline;
-        std::unique_ptr<VKPipeline> m_ShadowSkinnedPipeline;
-        std::vector<u32>            m_ShadowVertSpv;
+        // Null-fragment SPV for the depth-only pipelines.
         std::vector<u32>            m_ShadowFragSpv;
-        std::vector<u32>            m_ShadowSkinnedVertSpv;
 
         // IBL.
         std::shared_ptr<Texture> m_IrradianceMap;

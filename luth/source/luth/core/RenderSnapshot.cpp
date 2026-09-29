@@ -128,18 +128,9 @@ namespace Luth
             out.directionalLight.color                  = color;
             out.directionalLight.intensity              = intensity;
             out.directionalLight.castShadows            = dl.CastShadows;
-            out.directionalLight.shadowBias             = Vec4(dl.ShadowBias[0], dl.ShadowBias[1],
-                                                               dl.ShadowBias[2], dl.ShadowBias[3]);
-            out.directionalLight.shadowNormalBias       = Vec4(dl.ShadowNormalBias[0], dl.ShadowNormalBias[1],
-                                                               dl.ShadowNormalBias[2], dl.ShadowNormalBias[3]);
-            out.directionalLight.splitLambda            = Math::Clamp(dl.SplitLambda, 0.0f, 1.0f);
-            out.directionalLight.shadowDistance         = dl.ShadowDistance;
-            out.directionalLight.stabilizeCascades      = dl.StabilizeCascades;
-            out.directionalLight.cascadeBlendWidth      = Math::Clamp(dl.CascadeBlendWidth, 0.0f, 1.0f);
-            out.directionalLight.debugVisualizeCascades = dl.DebugVisualizeCascades;
-            out.directionalLight.shadowing              = dl.Shadowing;
             out.directionalLight.rtOriginEpsilon        = dl.RtOriginEpsilon;
             out.directionalLight.rtNormalEpsilon        = dl.RtNormalEpsilon;
+            out.directionalLight.volumetricScattering   = std::max(dl.VolumetricScattering, 0.0f);
         };
         {
             auto view = registry.view<Component::WorldTransform, Component::DirectionalLight>();
@@ -185,6 +176,7 @@ namespace Luth
                 dst->range     = pl.Range;
                 dst->radius    = pl.Radius;
                 dst->castShadows = pl.CastShadows;
+                dst->volumetricScattering = std::max(pl.VolumetricScattering, 0.0f);
                 dst->entity    = static_cast<u32>(entity);
                 ++count;
             }
@@ -215,6 +207,7 @@ namespace Luth
                 dst->outerConeAngleDeg  = sl.OuterConeAngleDeg;
                 dst->radius             = sl.Radius;
                 dst->castShadows        = sl.CastShadows;
+                dst->volumetricScattering = std::max(sl.VolumetricScattering, 0.0f);
                 dst->entity             = static_cast<u32>(entity);
                 ++count;
             }

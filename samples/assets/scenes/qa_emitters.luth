@@ -247,8 +247,7 @@
      0.85
     ],
     "intensity": 3.0,
-    "castShadows": true,
-    "shadowing": 1
+    "castShadows": true
    }
   },
   {

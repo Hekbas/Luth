@@ -301,27 +301,6 @@ namespace Luth
         m_PerDrawPreviewKey    = UINT64_MAX;
     }
 
-    namespace
-    {
-        // Trailing integer of "ShadowPass.C0" / "ShadowPass.C12" etc.
-        // Returns -1 if the pass name doesn't match the cascade prefix.
-        int CascadeIndexFromPassName(const std::string& name)
-        {
-            constexpr const char* k_Prefix = "ShadowPass.C";
-            const size_t prefixLen = std::char_traits<char>::length(k_Prefix);
-            if (name.size() <= prefixLen) return -1;
-            if (name.compare(0, prefixLen, k_Prefix) != 0) return -1;
-            int v = 0;
-            for (size_t i = prefixLen; i < name.size(); ++i)
-            {
-                char c = name[i];
-                if (c < '0' || c > '9') return -1;
-                v = v * 10 + (c - '0');
-            }
-            return v;
-        }
-    }
-
     bool FrameDebuggerContext::ValidateCapturedView()
     {
         auto& sys = m_Pipeline.GetSystem();
@@ -353,10 +332,6 @@ namespace Luth
         if (pass.name == "GeometryPass")
         {
             ReplayGeometry(passIdx, localDrawIdx);
-        }
-        else if (const int cascadeIdx = CascadeIndexFromPassName(pass.name); cascadeIdx >= 0)
-        {
-            ReplayShadow(passIdx, localDrawIdx, cascadeIdx);
         }
         else if (pass.name == "DepthPrepass")
         {
@@ -648,306 +623,6 @@ namespace Luth
         });
 
         m_PerDrawPreviewKey = key;
-    }
-
-    void FrameDebuggerContext::ReplayShadow(u32 passIdx, u32 localDrawIdx, int cascadeIdx)
-    {
-        auto& sys = m_Pipeline.GetSystem();
-        auto& cf  = sys.GetFrameDebugger().capturedFrame;
-        if (cascadeIdx < 0 || cascadeIdx >= (int)k_ShadowCascadeCount) return;
-
-        const u64 key = ((u64)passIdx << 32) | (u64)localDrawIdx;
-        if (key == m_PerDrawPreviewKey) return;
-
-        ViewResources* capturedVr = m_Pipeline.GetViewResources(cf.capturedView.targets);
-        if (!capturedVr) return;
-
-        auto& lighting = m_Pipeline.GetLighting();
-        VkImageView shadowLayerView = lighting.GetShadowLayerView((u32)cascadeIdx);
-        auto vkShadowMap = std::static_pointer_cast<VKTexture>(lighting.GetShadowMap());
-        VKPipeline* shadowPipeline = lighting.GetShadowPipeline();
-        VKPipeline* shadowSkinnedPipeline = lighting.GetShadowSkinnedPipeline();
-        if (!shadowPipeline || !vkShadowMap || shadowLayerView == VK_NULL_HANDLE) return;
-
-        VkImage shadowImg = vkShadowMap->GetImage();
-
-        // invariant: live RG halts in Frozen, so writing through the cascade-layer view into m_ShadowMap
-        // doesn't race the renderer. Next ExitCapture -> live frame fully clears+rewrites this cascade.
-        InitDebugBlitResources();
-        if (!sys.GetFrameDebugger().depthPipeline) return;
-
-        EnsureDepthPreviewTexture(k_ShadowResolution, k_ShadowResolution);
-        EnsurePerDrawPreviewTexture(k_ShadowResolution, k_ShadowResolution);
-        if (m_DepthPreviewImage == VK_NULL_HANDLE || m_PerDrawPreviewImage == VK_NULL_HANDLE) return;
-
-        // Update fd.descSet to sample the shadow cascade view. ImmediateSubmit's fence makes
-        // back-to-back rewrites safe (no in-flight cmd buffer on the descSet).
-        VkDescriptorImageInfo imgInfo{};
-        imgInfo.sampler     = sys.GetFrameDebugger().sampler;
-        imgInfo.imageView   = shadowLayerView;
-        imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-        write.dstSet          = sys.GetFrameDebugger().descSet;
-        write.dstBinding      = 0;
-        write.descriptorCount = 1;
-        write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo      = &imgInfo;
-        vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 1, &write, 0, nullptr);
-
-        const u32 cascade = (u32)cascadeIdx;
-        const u32 maxDraws = localDrawIdx + 1;
-
-        VulkanContext::Get().ImmediateSubmit([&, this, cascade, maxDraws](VkCommandBuffer cmd)
-        {
-            auto& rp = m_Pipeline;
-
-            // Shadow cascade slice -> DEPTH_ATTACHMENT (UNDEFINED to discard prior).
-            VkImageMemoryBarrier2 prep{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-            prep.srcStageMask        = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-            prep.dstStageMask        = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-            prep.dstAccessMask       = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            prep.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-            prep.newLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            prep.image               = shadowImg;
-            prep.subresourceRange    = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, cascade, 1 };
-            prep.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            prep.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            VkDependencyInfo depPrep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depPrep.imageMemoryBarrierCount = 1;
-            depPrep.pImageMemoryBarriers    = &prep;
-            vkCmdPipelineBarrier2(cmd, &depPrep);
-
-            AttachmentInfo depthAtt{};
-            depthAtt.ImageView  = shadowLayerView;
-            depthAtt.Format     = VK_FORMAT_D32_SFLOAT;
-            depthAtt.LoadOp     = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            depthAtt.StoreOp    = VK_ATTACHMENT_STORE_OP_STORE;
-            depthAtt.ClearValue.depthStencil = { 1.0f, 0 };
-            depthAtt.Layout     = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-            RenderPassInfo rpInfo{};
-            rpInfo.DepthAttachment = &depthAtt;
-            rpInfo.RenderArea      = { {0, 0}, { k_ShadowResolution, k_ShadowResolution } };
-
-            DynamicRendering::BeginRendering(cmd, rpInfo);
-
-            const u32 slot = cf.capturedRenderFrameIndex % MAX_FRAMES_IN_FLIGHT;
-            VkDescriptorSet bindlessSet = VulkanContext::Get().GetBindlessSet().GetSet();
-            VkDescriptorSet sets[] = {
-                capturedVr->globalDescriptorSet[slot],
-                bindlessSet,
-                MaterialSystem::GetDescriptorSet(slot),
-                rp.GetLighting().GetLightDescSet(slot),
-                BoneMatrixBuffer::GetDescriptorSet(slot),
-                rp.GetGeometry().GetObjectSSBODescSet(slot)
-            };
-
-            shadowPipeline->Bind(cmd);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                shadowPipeline->GetLayout(), 0, 6, sets, 0, nullptr);
-            vkCmdPushConstants(cmd, shadowPipeline->GetLayout(),
-                VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(u32), &cascade);
-
-            VkViewport vp{}; vp.width = (float)k_ShadowResolution; vp.height = (float)k_ShadowResolution; vp.maxDepth = 1.0f;
-            vkCmdSetViewport(cmd, 0, 1, &vp);
-            VkRect2D sc{}; sc.extent = { k_ShadowResolution, k_ShadowResolution };
-            vkCmdSetScissor(cmd, 0, 1, &sc);
-
-            u32 drawsRemaining = maxDraws;
-            bool currentSkinned = false;
-
-            auto ReplayBatch = [&](const std::vector<DrawCommand>& draws)
-            {
-                if (drawsRemaining == 0) return;
-                for (const auto& dc : draws)
-                {
-                    if (drawsRemaining == 0) return;
-                    if (dc.isSkinned != currentSkinned)
-                    {
-                        currentSkinned = dc.isSkinned;
-                        VKPipeline* p = currentSkinned ? shadowSkinnedPipeline : shadowPipeline;
-                        if (!p) { drawsRemaining--; continue; }
-                        p->Bind(cmd);
-                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            p->GetLayout(), 0, 6, sets, 0, nullptr);
-                        vkCmdPushConstants(cmd, p->GetLayout(),
-                            VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(u32), &cascade);
-                    }
-                    auto mesh = dc.model->GetMesh(dc.meshIndex);
-                    if (!mesh) { drawsRemaining--; continue; }
-                    auto vb = std::static_pointer_cast<VKVertexBuffer>(mesh->GetVertexBuffer());
-                    auto ib = std::static_pointer_cast<VKIndexBuffer >(mesh->GetIndexBuffer ());
-                    if (!vb || !ib) { drawsRemaining--; continue; }
-
-                    VkBuffer vbuf[] = { vb->GetVulkanBuffer() };
-                    VkDeviceSize offsets[] = { 0 };
-                    vkCmdBindVertexBuffers(cmd, 0, 1, vbuf, offsets);
-                    vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
-
-                    const u32 viewBaseRegion = cf.capturedView.viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = (viewBaseRegion + cascade + 1) * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
-                    VkDeviceSize indirectOffset = rp.GetGeometry().GetIndirectRegion().offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
-                    vkCmdDrawIndexedIndirect(cmd, rp.GetGeometry().GetIndirectRegion().buffer, indirectOffset, 1,
-                        sizeof(VkDrawIndexedIndirectCommand));
-                    --drawsRemaining;
-                }
-            };
-
-            // No transparent batch; the live ShadowPass excludes it (RT-excluded tier).
-            ReplayBatch(sys.GetDrawList().opaque);
-            ReplayBatch(sys.GetDrawList().cutout);
-
-            DynamicRendering::EndRendering(cmd);
-
-            // Cascade slice DEPTH_WRITE -> SHADER_READ for the tonemap pass.
-            VkImageMemoryBarrier2 toRead{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-            toRead.srcStageMask        = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-            toRead.srcAccessMask       = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            toRead.dstStageMask        = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            toRead.dstAccessMask       = VK_ACCESS_2_SHADER_READ_BIT;
-            toRead.oldLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            toRead.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            toRead.image               = shadowImg;
-            toRead.subresourceRange    = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, cascade, 1 };
-            toRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            // m_DepthPreviewImage UNDEFINED -> COLOR_ATTACHMENT for tonemap output.
-            VkImageMemoryBarrier2 dpPrep{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-            dpPrep.srcStageMask        = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-            dpPrep.dstStageMask        = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dpPrep.dstAccessMask       = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-            dpPrep.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-            dpPrep.newLayout           = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            dpPrep.image               = m_DepthPreviewImage;
-            dpPrep.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            dpPrep.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            dpPrep.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            VkImageMemoryBarrier2 mid[2] = { toRead, dpPrep };
-            VkDependencyInfo depMid{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depMid.imageMemoryBarrierCount = 2;
-            depMid.pImageMemoryBarriers    = mid;
-            vkCmdPipelineBarrier2(cmd, &depMid);
-
-            // Tonemap shadow depth -> m_DepthPreviewImage (RGBA8).
-            AttachmentInfo dpAtt{};
-            dpAtt.ImageView  = m_DepthPreviewView;
-            dpAtt.Format     = VK_FORMAT_R8G8B8A8_UNORM;
-            dpAtt.LoadOp     = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            dpAtt.StoreOp    = VK_ATTACHMENT_STORE_OP_STORE;
-            dpAtt.ClearValue = { { {0.f, 0.f, 0.f, 1.f} } };
-            dpAtt.Layout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-            RenderPassInfo dpRp{};
-            dpRp.ColorAttachments = std::span<AttachmentInfo>(&dpAtt, 1);
-            dpRp.RenderArea       = { {0, 0}, { k_ShadowResolution, k_ShadowResolution } };
-
-            DynamicRendering::BeginRendering(cmd, dpRp);
-            VkViewport dpVp{}; dpVp.width = (float)k_ShadowResolution; dpVp.height = (float)k_ShadowResolution; dpVp.maxDepth = 1.0f;
-            vkCmdSetViewport(cmd, 0, 1, &dpVp);
-            VkRect2D dpSc{}; dpSc.extent = { k_ShadowResolution, k_ShadowResolution };
-            vkCmdSetScissor(cmd, 0, 1, &dpSc);
-
-            sys.GetFrameDebugger().depthPipeline->Bind(cmd);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                sys.GetFrameDebugger().depthPipeline->GetLayout(), 0, 1, &sys.GetFrameDebugger().descSet, 0, nullptr);
-
-            const u32 prevSplitIdx = (cascade == 0) ? 0 : (cascade - 1);
-            const float nearZ = (cascade == 0) ? 0.1f : cf.cascadeSplitsViewZ[prevSplitIdx];
-            const float farZ  = cf.cascadeSplitsViewZ[cascade];
-            float pc[2] = { nearZ, farZ <= nearZ ? nearZ + 1.0f : farZ };
-            vkCmdPushConstants(cmd, sys.GetFrameDebugger().depthPipeline->GetLayout(),
-                VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            DynamicRendering::EndRendering(cmd);
-
-            // Blit m_DepthPreviewImage (RGBA8) -> m_PerDrawPreviewImage (RGBA16F)
-            // so the panel reads progressive shadow depth via GetPerDrawPreviewView.
-            VkImageMemoryBarrier2 toBlit[2]{};
-            toBlit[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            toBlit[0].srcStageMask        = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-            toBlit[0].srcAccessMask       = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-            toBlit[0].dstStageMask        = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-            toBlit[0].dstAccessMask       = VK_ACCESS_2_TRANSFER_READ_BIT;
-            toBlit[0].oldLayout           = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            toBlit[0].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            toBlit[0].image               = m_DepthPreviewImage;
-            toBlit[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            toBlit[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toBlit[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            toBlit[1].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            toBlit[1].srcStageMask        = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            toBlit[1].srcAccessMask       = VK_ACCESS_2_SHADER_READ_BIT;
-            toBlit[1].dstStageMask        = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-            toBlit[1].dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            toBlit[1].oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-            toBlit[1].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toBlit[1].image               = m_PerDrawPreviewImage;
-            toBlit[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            toBlit[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toBlit[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            VkDependencyInfo depBlit{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depBlit.imageMemoryBarrierCount = 2;
-            depBlit.pImageMemoryBarriers    = toBlit;
-            vkCmdPipelineBarrier2(cmd, &depBlit);
-
-            VkImageBlit2 blit{ VK_STRUCTURE_TYPE_IMAGE_BLIT_2 };
-            blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-            blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-            blit.srcOffsets[0] = { 0, 0, 0 };
-            blit.srcOffsets[1] = { (i32)k_ShadowResolution, (i32)k_ShadowResolution, 1 };
-            blit.dstOffsets[0] = { 0, 0, 0 };
-            blit.dstOffsets[1] = { (i32)m_PerDrawPreviewWidth, (i32)m_PerDrawPreviewHeight, 1 };
-
-            VkBlitImageInfo2 blitInfo{ VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2 };
-            blitInfo.srcImage       = m_DepthPreviewImage;
-            blitInfo.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            blitInfo.dstImage       = m_PerDrawPreviewImage;
-            blitInfo.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            blitInfo.regionCount    = 1;
-            blitInfo.pRegions       = &blit;
-            blitInfo.filter         = VK_FILTER_LINEAR;
-            vkCmdBlitImage2(cmd, &blitInfo);
-
-            // Final transitions: previews -> SHADER_READ; shadow stays SHADER_READ
-            // (next live frame's ShadowPass clear-load resets it).
-            VkImageMemoryBarrier2 fin[2]{};
-            fin[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            fin[0].srcStageMask        = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-            fin[0].srcAccessMask       = VK_ACCESS_2_TRANSFER_READ_BIT;
-            fin[0].dstStageMask        = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            fin[0].dstAccessMask       = VK_ACCESS_2_SHADER_READ_BIT;
-            fin[0].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            fin[0].newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            fin[0].image               = m_DepthPreviewImage;
-            fin[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            fin[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            fin[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            fin[1].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            fin[1].srcStageMask        = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-            fin[1].srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            fin[1].dstStageMask        = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            fin[1].dstAccessMask       = VK_ACCESS_2_SHADER_READ_BIT;
-            fin[1].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            fin[1].newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            fin[1].image               = m_PerDrawPreviewImage;
-            fin[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            fin[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            fin[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-            VkDependencyInfo depFin{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depFin.imageMemoryBarrierCount = 2;
-            depFin.pImageMemoryBarriers    = fin;
-            vkCmdPipelineBarrier2(cmd, &depFin);
-        });
-
-        m_PerDrawPreviewKey = key;
-        m_DepthPreviewKey   = UINT64_MAX;  // archive depth blit cache invalid
     }
 
     void FrameDebuggerContext::ReplayDepthPrepass(u32 passIdx, u32 localDrawIdx)
@@ -1504,7 +1179,7 @@ namespace Luth
         ci.mipLevels     = 1;
         ci.arrayLayers   = 1;
         // RGBA8: depth blit shader writes a tonemapped grayscale that ImGui can sample directly
-        // without HDR clipping concerns. TRANSFER_SRC for ReplayShadow / ReplayDepthPrepass:
+        // without HDR clipping concerns. TRANSFER_SRC for ReplayDepthPrepass:
         // tonemap here then blit to the shared RGBA16F per-draw preview with format conversion.
         ci.format        = VK_FORMAT_R8G8B8A8_UNORM;
         ci.tiling        = VK_IMAGE_TILING_OPTIMAL;
@@ -1567,12 +1242,7 @@ namespace Luth
 
         // Resolve the source view.
         // - Multi-layer archive + layer in range -> per-layer view (sampled as 2D).
-        // - Single-layer archive (e.g. cascade "ShadowMap.C<i>": each cascade pass owns its own single-layer
-        //   archive backed by the layer-i view of the shared 4-layer image) -> archive.view, already 2D.
-        // - layer < 0 -> whole image (only meaningful for non-array archives).
-        // Falling back to archive.view when (layer >= archive.layers) is what makes cascade slices
-        // renderable: the EventNode's archiveLayer holds the *cascade index* (0..3) for detail-panel
-        // lookups, even though the underlying archive only has 1 layer.
+        // - layer < 0, or a single-layer archive -> archive.view, already 2D.
         VkDevice device = VulkanContext::Get().GetDevice();
         VkImageView srcView = (layer < 0 || archive.layers <= 1 || (u32)layer >= archive.layers)
             ? archive.view

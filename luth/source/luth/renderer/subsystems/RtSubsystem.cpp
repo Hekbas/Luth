@@ -389,7 +389,7 @@ namespace Luth
                 // with AsyncCompute, unlike plain Read which uses FRAGMENT_SHADER_BIT and would error on this
                 // queue. Despite the name, the descriptor type is COMBINED_IMAGE_SAMPLER, not storage; the
                 // "StorageImage" suffix is about queue affinity (same convention used by
-                // VolumetricSubsystem::AddInjectScatterPass for the cascade shadow reads).
+                // VolumetricSubsystem::AddInjectScatterPass for its scene-depth read).
                 if (sceneDepth.IsValid()) data.depth  = builder.ReadStorageImage(sceneDepth);
                 if (slimNormal.IsValid()) data.normal = builder.ReadStorageImage(slimNormal);
                 outputHandle = data.mask;
