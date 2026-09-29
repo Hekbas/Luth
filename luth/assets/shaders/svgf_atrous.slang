@@ -2,7 +2,8 @@
 // dispatched N times with a doubling step size for a 65x65 effective footprint. The 5x5 cross-bilateral
 // filter is gated by depth (gradient-normalized), world-normal (power), luminance (driven by the moment
 // variance), and - on the specular channels - roughness edge-stops. Variance is co-filtered with the
-// SQUARED weights; the luminance weight uses a 3x3 gaussian prefilter of the variance (not propagated).
+// SQUARED weights; the luminance weight takes the smaller of the pair's variances (the center's through a 3x3
+// gaussian prefilter, not propagated), so highlights keep their energy (see the weight below).
 // Pure post-filter: temporal feedback is the reproject's integrated color (feedbackTap = -1); the final
 // level writes the consumed image. see arch/rendering-pipeline.md
 import globals;
@@ -73,7 +74,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float dzdx = 0.5 * (linZAt(min(pixel + int2(1, 0), size - int2(1))) - linZAt(max(pixel - int2(1, 0), int2(0))));
     float dzdy = 0.5 * (linZAt(min(pixel + int2(0, 1), size - int2(1))) - linZAt(max(pixel - int2(0, 1), int2(0))));
 
-    // 3x3 gaussian of the variance: drives the luminance weight only (not propagated).
+    // 3x3 gaussian of the center variance: drives the luminance weight only (not propagated).
     float gaussVar = 0.0, gaussW = 0.0;
     const float g2[3] = { 1.0, 2.0, 1.0 };
     for (int yy = -1; yy <= 1; ++yy)
@@ -84,7 +85,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         gaussVar += gw * u_AtrousIn[q].a;
         gaussW   += gw;
     }
-    float phiL = pc.phiColor * sqrt(max(0.0, gaussVar / gaussW)) + 1e-8;
+    float varC = max(0.0, gaussVar / gaussW);
 
     float3 sumColor = c.rgb;
     float  sumVar   = c.a;
@@ -107,6 +108,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         float  expectedDz = abs(dzdx * off.x + dzdy * off.y);
         float  wz = exp(-abs(lzc - lzq) / (pc.phiDepth * expectedDz + 1e-4));
         float  wn = pow(max(0.0, dot(Nc, Nq)), pc.phiNormal);
+        // The luminance edge-stop uses the pair's smaller variance, so a pair trades energy both ways or
+        // neither (near-symmetric: only the center's side is prefiltered). The paper's center-only sigma
+        // deletes energy: variance grows with the signal, so a bright pixel's wide sigma averages in its dim
+        // neighbours while their narrow sigma refuses it back. The cost is firefly suppression: a lone hot
+        // pixel now keeps its value instead of losing it (contracts suite: DI and GI denoise energy rows).
+        float  phiL = pc.phiColor * sqrt(min(varC, max(cq.a, 0.0))) + 1e-8;
         float  wl = exp(-abs(lc - lq) / phiL);
         float  wr = exp(-abs(rc - u_Rough.Load(int3(SvgfGuide(q), 0)).r) * invPhiRough);
 
