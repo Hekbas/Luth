@@ -1,0 +1,34 @@
+{
+ "alpha_cutoff": 0.5,
+ "alpha_from_diffuse": 0,
+ "blend_dst": 3,
+ "blend_src": 2,
+ "color": [
+  0.0,
+  0.0,
+  0.0,
+  1.0
+ ],
+ "cull_mode": 0,
+ "emissive": [
+  0.0,
+  0.0,
+  0.0,
+  1.0
+ ],
+ "metalness": 0.0,
+ "render_mode": 1,
+ "roughness": 1.0,
+ "specular": 0.0,
+ "version": 2,
+ "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+ "textures": [
+  {
+   "type": 0,
+   "useTexture": true,
+   "uuid": "fc000000-0000-4000-7000-000000000001",
+   "uv": 0
+  }
+ ],
+ "uniforms": null
+}

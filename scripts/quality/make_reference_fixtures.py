@@ -94,8 +94,14 @@ def camera(n, pos, rot, fov):
                        "orthographicSize": 10.0, "projection": 0, "verticalFOV": fov}}
 
 
-def scene(name, n, ents):
-    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": FIXTURE_ENV, "entities": ents})
+# The scene medium of the fixtures that also run with fog (--fog on): the spot-shadow and history-reset gates.
+FIXTURE_FOG = {"enabled": True, "extinction": 0.08, "baseHeight": 0.0, "falloff": 0.0, "height": 20.0,
+               "albedo": [0.9, 0.9, 0.9], "anisotropy": 0.3}
+
+
+def scene(name, n, ents, fog=False):
+    env = dict(FIXTURE_ENV, fog=FIXTURE_FOG) if fog else FIXTURE_ENV
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": env, "entities": ents})
     write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
         "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n), "version": 1})
 
@@ -254,7 +260,7 @@ ents = [camera(n_ent, [0.0, 2.2, 6.5], [-14.0, 0.0, 0.0], 55.0),
         mesh(n_ent + 5, 'Panel', PLANE, panel_mat, [-1.0, 2.6, -2.95], [0.0, 0.0, 0.0], [0.8, 0.4, 1.0]),
         mesh(n_ent + 6, 'TexPanel', PLANE, tpanel_mat, [1.2, 2.6, -2.95], [0.0, 0.0, 0.0], [1.0, 0.2, 1.0]),
         light(n_ent + 7, 'Sun', [0.0, 5.0, 0.0], [-50.0, 30.0, 0.0], 'directionalLight',
-              {"color": [1.0, 0.95, 0.85], "intensity": 3.0, "castShadows": True, "shadowing": 1}),
+              {"color": [1.0, 0.95, 0.85], "intensity": 3.0, "castShadows": True}),
         light(n_ent + 8, 'Point', [0.0, 1.2, 1.5], [0.0, 0.0, 0.0], 'pointLight',
               {"color": [1.0, 0.6, 0.3], "intensity": 6.0, "range": 20.0}),
         light(n_ent + 9, 'Spot', [2.5, 3.0, 1.0], [-60.0, 40.0, 0.0], 'spotLight',
@@ -327,7 +333,7 @@ for name, threshold, with_light in (('qa_sun_extract', SUN_THRESHOLD, False), ('
         yaw = math.degrees(math.atan2(sun_dir[0], sun_dir[2]))
         pitch = -math.degrees(math.asin(sun_dir[1]))
         ents.append(light(n_ent + 2, 'Sun', [0.0, 5.0, 0.0], [pitch, yaw, 0.0], 'directionalLight',
-                          {"color": [1.0, 1.0, 1.0], "intensity": e_sun, "castShadows": True, "shadowing": 1}))
+                          {"color": [1.0, 1.0, 1.0], "intensity": e_sun, "castShadows": True}))
     n_ent += 3
     env = dict(FIXTURE_ENV); env['sky'] = dict(env['sky']); env['sky']['sunThreshold'] = threshold
     write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": env, "entities": ents})
@@ -420,7 +426,7 @@ for name, casts in (('qa_spot_shadow', True), ('qa_spot_noshadow', False)):
                   {"color": [1.0, 1.0, 1.0], "intensity": 60.0, "range": 20.0, "innerCone": 25.0, "outerCone": 35.0,
                    "castShadows": casts})]
     n_ent += 6
-    scene(name, n_scene, ents); n_scene += 1
+    scene(name, n_scene, ents, fog=True); n_scene += 1
     print('scene   ', name)
 rois['spot'] = {"floor": project(cam, pitch, fov, [0.9, 0.0, 0.6]) + [0.04],
                 "quad": project(cam, pitch, fov, [-1.2, 1.2, 0.0]) + [0.03],
@@ -469,7 +475,7 @@ for name, lights in history_lights.items():
         ents.append(light(n_ent + k, tag, pos, [0.0, 0.0, 0.0], 'pointLight',
                           {"color": col, "intensity": inten, "range": 12.0})); k += 1
     n_ent += k
-    scene(name, n_scene, ents); n_scene += 1
+    scene(name, n_scene, ents, fog=True); n_scene += 1
     print('scene   ', name)
 
 write(os.path.join(FIXDIR, 'qa_contract_rois.json'), rois)

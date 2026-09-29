@@ -1,0 +1,93 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 1.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": -0.2630344058337938
+  },
+  "fog": {
+   "enabled": true,
+   "extinction": 0.04,
+   "baseHeight": 0.0,
+   "falloff": 0.0,
+   "height": 30.0,
+   "albedo": [
+    0.8,
+    0.8,
+    0.8
+   ],
+   "anisotropy": 0.6
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fc000000-0000-4000-9000-000000000005",
+   "transform": {
+    "position": [
+     0.0,
+     2.0,
+     0.0
+    ],
+    "rotation": [
+     10.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.05,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 60.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Sun",
+   "uuid": "fc000000-0000-4000-9000-000000000006",
+   "transform": {
+    "position": [
+     0.0,
+     50.0,
+     0.0
+    ],
+    "rotation": [
+     -55.0,
+     155.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "directionalLight": {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "intensity": 10.0,
+    "castShadows": true
+   }
+  }
+ ]
+}
