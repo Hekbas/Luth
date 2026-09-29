@@ -166,10 +166,9 @@ TEST_CASE("Reflection: fields read and write by key through JSON [scene]")
 
     const ComponentInfo* dl = ComponentRegistry::Of<DirectionalLight>();
     DirectionalLight d;
-    CHECK(dl->Find("shadowBias")->Set(&d, 0.25));   // legacy scalar splats
-    CHECK(d.ShadowBias[3] == doctest::Approx(0.25f));
-    CHECK(dl->Find("shadowing")->Set(&d, "Raster CSM"));
-    CHECK(d.Shadowing == ShadowingMode::RasterCSM);
+    CHECK(dl->Find("shadowBias") == nullptr);      // the retired cascade fields are gone; old scenes ignore them
+    CHECK(dl->Find("volumetricScattering")->Set(&d, 2.5));
+    CHECK(d.VolumetricScattering == doctest::Approx(2.5f));
 
     // Load fallbacks of the old loader survive for records that omit a key.
     PointLight pl;

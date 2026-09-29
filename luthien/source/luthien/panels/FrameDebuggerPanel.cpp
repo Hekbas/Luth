@@ -191,20 +191,10 @@ namespace Luth
 
         if (archive.isDepth)
         {
-            // Depth archives go through BlitArchivedDepthToPreview which
-            // tonemaps the depth into an RGBA8 preview texture. Cascade
-            // slices use the matching cascade's view-Z far split so each
-            // slice gets a sensible contrast range; non-cascade depth uses
-            // a generic 0.1..200 m window (matches the panel thumbnail).
-            float nearZ = 0.1f;
-            float farZ  = 200.0f;
-            if (m_SelArchiveLayer >= 0 && m_SelArchiveLayer < 4)
-            {
-                farZ = capture.cascadeSplitsViewZ[m_SelArchiveLayer];
-                if (m_SelArchiveLayer > 0)
-                    nearZ = capture.cascadeSplitsViewZ[m_SelArchiveLayer - 1];
-                if (farZ <= nearZ) farZ = nearZ + 1.0f;
-            }
+            // Depth archives go through BlitArchivedDepthToPreview, which tonemaps depth into an RGBA8
+            // preview over a generic 0.1..200 m window (matches the panel thumbnail).
+            const float nearZ = 0.1f;
+            const float farZ  = 200.0f;
 
             m_RS->BlitArchivedDepthToPreview((u32)m_SelArchiveIdx, m_SelArchiveLayer, nearZ, farZ);
 
@@ -750,7 +740,7 @@ namespace Luth
         m_SelArchiveLayer = node.archiveLayer;
 
         // Unity-style scrub semantics: clicking a Draw node lands on it
-        // exactly; clicking a Group/Pass/Cascade snaps the slider to the
+        // exactly; clicking a Group/Pass snaps the slider to the
         // last leaf draw under that node (precomputed in BuildEventTree).
         // Draw-less subtrees (e.g. an empty Group) leave the slider where
         // it was so the user doesn't lose their scrub position.
@@ -769,7 +759,6 @@ namespace Luth
         switch (node.kind)
         {
             case RG::EventNodeKind::Pass:
-            case RG::EventNodeKind::Cascade:
                 isSelected = (m_SelKind != RG::EventNodeKind::Group &&
                               m_SelPassIndex == (int)node.passIndex &&
                               m_SelDrawIndex == -1);
@@ -822,9 +811,6 @@ namespace Luth
             case RG::EventNodeKind::Pass:
                 stableId = ((u64)2 << 60) | node.passIndex;
                 break;
-            case RG::EventNodeKind::Cascade:
-                stableId = ((u64)3 << 60) | node.passIndex;
-                break;
             case RG::EventNodeKind::Draw:
                 stableId = ((u64)4 << 60) | node.drawIndex;
                 break;
@@ -838,8 +824,7 @@ namespace Luth
         const bool clickedThisNode = ImGui::IsItemClicked(ImGuiMouseButton_Left);
 
         // ---- Right-aligned annotation: GPU time for passes, idx count for draws ----
-        if ((node.kind == RG::EventNodeKind::Pass || node.kind == RG::EventNodeKind::Cascade)
-            && node.gpuTimeMs >= 0.0f)
+        if (node.kind == RG::EventNodeKind::Pass && node.gpuTimeMs >= 0.0f)
         {
             char buf[32];
             snprintf(buf, sizeof(buf), "%.2f ms", node.gpuTimeMs);
@@ -1003,10 +988,7 @@ namespace Luth
         if (archive.isDepth)
         {
             // ---- Depth archive visualization ----
-            // For cascade slices (m_SelArchiveLayer >= 0) we use the matching cascade's far
-            // view-Z so each slice gets a sensible contrast range instead of clipping against
-            // the camera's full draw distance. For non-array depth archives we fall back to a
-            // generic 0.1..200 m window matching the existing AddDebugBlitPass default.
+            // A generic 0.1..200 m window (depth archives carry no per-slice range).
             if (sampler == VK_NULL_HANDLE)
             {
                 ImGui::TextDisabled("(debug sampler not initialized)");
@@ -1014,18 +996,8 @@ namespace Luth
                 return;
             }
 
-            float nearZ = 0.1f;
-            float farZ  = 200.0f;
-            if (m_SelArchiveLayer >= 0 && m_SelArchiveLayer < 4)
-            {
-                // cascadeSplitsViewZ holds absolute view-space distances; pair
-                // each slice with [prev_split..this_split] so blacks/whites
-                // map to that cascade's actual depth range.
-                farZ = capture.cascadeSplitsViewZ[m_SelArchiveLayer];
-                if (m_SelArchiveLayer > 0)
-                    nearZ = capture.cascadeSplitsViewZ[m_SelArchiveLayer - 1];
-                if (farZ <= nearZ) farZ = nearZ + 1.0f;  // sanity fallback
-            }
+            const float nearZ = 0.1f;
+            const float farZ  = 200.0f;
 
             m_RS->BlitArchivedDepthToPreview((u32)m_SelArchiveIdx, m_SelArchiveLayer, nearZ, farZ);
 
@@ -1169,8 +1141,8 @@ namespace Luth
 
     void FrameDebuggerPanel::DrawSelectedDetailTables(const RG::CapturedFrame& capture)
     {
-        // ---- Pass / Cascade selected ----
-        if (m_SelKind == RG::EventNodeKind::Pass || m_SelKind == RG::EventNodeKind::Cascade)
+        // ---- Pass selected ----
+        if (m_SelKind == RG::EventNodeKind::Pass)
         {
             if (m_SelPassIndex < 0 || m_SelPassIndex >= (int)capture.passes.size()) return;
             const auto& pass = capture.passes[m_SelPassIndex];
@@ -1196,9 +1168,6 @@ namespace Luth
                     ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("First Draw");  ImGui::TableNextColumn(); ImGui::Text("%u", pass.firstDrawIndex);
                     if (pass.gpuTimeMs >= 0.0f) {
                         ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("GPU Time"); ImGui::TableNextColumn(); ImGui::Text("%.3f ms", pass.gpuTimeMs);
-                    }
-                    if (m_SelKind == RG::EventNodeKind::Cascade) {
-                        ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("Cascade Layer"); ImGui::TableNextColumn(); ImGui::Text("%d", m_SelArchiveLayer);
                     }
                     ImGui::EndTable();
                 }
@@ -1226,55 +1195,6 @@ namespace Luth
                 UI::EndCollapsingHeader();
             }
 
-            // ---- CSM cascade detail block ----
-            // Surfaces GPU-true values captured at the snapshot (cascadeSplitsViewZ, biases,
-            // per-cascade texel footprint, light-space matrix). All values are read from
-            // CapturedFrame, NOT live RenderingSystem state, so editing light parameters while
-            // frozen doesn't desync the readout.
-            if (m_SelKind == RG::EventNodeKind::Cascade &&
-                m_SelArchiveLayer >= 0 && m_SelArchiveLayer < 4 &&
-                UI::BeginCollapsingHeader("Cascade", true))
-            {
-                const int  ci    = m_SelArchiveLayer;
-                const float prev = (ci > 0) ? capture.cascadeSplitsViewZ[ci - 1] : 0.0f;
-                const float cur  = capture.cascadeSplitsViewZ[ci];
-
-                ImGui::Indent(4.0f);
-                if (ImGui::BeginTable("##CascadeInfo", 2)) {
-                    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-                    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("Cascade Index");      ImGui::TableNextColumn(); ImGui::Text("%d", ci);
-                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("Range (view-Z, m)");  ImGui::TableNextColumn(); ImGui::Text("%.2f .. %.2f", prev, cur);
-                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("Slice Depth (m)");    ImGui::TableNextColumn(); ImGui::Text("%.2f", cur - prev);
-                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("Depth Bias");         ImGui::TableNextColumn(); ImGui::Text("%.6f%s", capture.shadowBias[ci], capture.shadowBias[ci] < 0.0f ? "  (disabled)" : "");
-                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("Normal Bias (texels)"); ImGui::TableNextColumn(); ImGui::Text("%.4f", capture.shadowNormalBias[ci]);
-                    ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextDisabled("World Texel Size");   ImGui::TableNextColumn(); ImGui::Text("%.4f m", capture.cascadeTexelSize[ci]);
-                    ImGui::EndTable();
-                }
-                ImGui::Unindent(4.0f);
-                UI::EndCollapsingHeader();
-
-                // Optional collapsible: full light-space matrix (16 floats,
-                // verbose, hidden by default for casual inspection).
-                if (UI::BeginCollapsingHeader("Light-space Matrix"))
-                {
-                    ImGui::Indent(4.0f);
-                    const Mat4& M = capture.lightSpaceMatrix[ci];
-                    if (ImGui::BeginTable("##LSM", 4)) {
-                        for (int row = 0; row < 4; ++row)
-                        {
-                            ImGui::TableNextRow();
-                            for (int col = 0; col < 4; ++col) {
-                                ImGui::TableNextColumn();
-                                ImGui::Text("%8.3f", M[col][row]);
-                            }
-                        }
-                        ImGui::EndTable();
-                    }
-                    ImGui::Unindent(4.0f);
-                    UI::EndCollapsingHeader();
-                }
-            }
             return;
         }
 

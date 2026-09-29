@@ -41,6 +41,7 @@ namespace Luth
                 { "direction", offsetof(LocalLightData, direction) }, { "cosOuter", offsetof(LocalLightData, cosOuter) },
                 { "cosInner", offsetof(LocalLightData, cosInner) }, { "radius", offsetof(LocalLightData, radius) },
                 { "stableId", offsetof(LocalLightData, stableId) },
+                { "volumetricScale", offsetof(LocalLightData, volumetricScale) },
             };
             static constexpr G kTri[] = {
                 { "v0", offsetof(TriLightData, v0) }, { "area", offsetof(TriLightData, area) },
@@ -61,17 +62,14 @@ namespace Luth
             auto sh = ShaderLibrary::LoadEngine(relPath);
             return sh ? sh->GetSpirV() : std::vector<u32>{};
         };
-        m_ShadowVertSpv        = loadSpv("shaders/shadowDepth_vert.slang");
-        m_ShadowFragSpv        = loadSpv("shaders/shadowDepth.slang");
-        m_ShadowSkinnedVertSpv = loadSpv("shaders/shadowDepth_skinned.slang");
-
-        if (m_ShadowVertSpv.empty() || m_ShadowFragSpv.empty() || m_ShadowSkinnedVertSpv.empty())
+        m_ShadowFragSpv = loadSpv("shaders/shadowDepth.slang");   // the depth-only pipelines' null fragment
+        if (m_ShadowFragSpv.empty())
         {
-            LH_LOG(Renderer, error, "LightingSubsystem: shadow shader SPIR-V empty after asset load!");
+            LH_LOG(Renderer, error, "LightingSubsystem: shadowDepth.slang SPIR-V empty after asset load!");
             return;
         }
 
-        CreateShadowResources(device);
+        CreateLightSetResources(device);
         LoadIBL(hdrPath);
 
         // Forward+ cluster build pipeline. Layout has 2 SSBO bindings (AABB write, Grid write).
@@ -211,7 +209,6 @@ namespace Luth
     void LightingSubsystem::BuildPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts)
     {
         LH_PROFILE_FUNCTION();
-        BuildShadowPipelines(geoLayouts);
         BuildSkyboxPipeline(geoLayouts);
     }
 
@@ -222,8 +219,6 @@ namespace Luth
 
         m_SkyboxPipeline.reset();
         m_SkyboxVB.reset();
-        m_ShadowSkinnedPipeline.reset();
-        m_ShadowPipeline.reset();
 
         m_IrradianceMap.reset();
         m_PrefilteredMap.reset();
@@ -231,14 +226,7 @@ namespace Luth
         m_BRDFLut.reset();
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
 
-        if (m_ShadowSampler)        { vkDestroySampler(device, m_ShadowSampler, nullptr);        m_ShadowSampler        = VK_NULL_HANDLE; }
         if (m_SunShadowMaskSampler) { vkDestroySampler(device, m_SunShadowMaskSampler, nullptr); m_SunShadowMaskSampler = VK_NULL_HANDLE; }
-        for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-        {
-            if (m_ShadowLayerViews[i]) vkDestroyImageView(device, m_ShadowLayerViews[i], nullptr);
-            m_ShadowLayerViews[i] = VK_NULL_HANDLE;
-        }
-        m_ShadowMap.reset();
 
         if (m_LightSetLayout) { vkDestroyDescriptorSetLayout(device, m_LightSetLayout, nullptr); m_LightSetLayout = VK_NULL_HANDLE; }
 
@@ -341,24 +329,12 @@ namespace Luth
             return true;
         }
 
-        if (name == "shadowDepth_vert.slang")           m_ShadowVertSpv        = spv;
-        else if (name == "shadowDepth.slang")      m_ShadowFragSpv        = spv;
-        else if (name == "shadowDepth_skinned.slang") m_ShadowSkinnedVertSpv = spv;
-        else if (name == "skybox_vert.slang")           m_SkyboxVertSpv        = spv;
-        else if (name == "skybox.slang")           m_SkyboxFragSpv        = spv;
+        if (name == "skybox_vert.slang")      m_SkyboxVertSpv = spv;
+        else if (name == "skybox.slang")      m_SkyboxFragSpv = spv;
         else return false;
 
-        if (name == "skybox_vert.slang" || name == "skybox.slang")
-        {
-            deferGfx(m_SkyboxPipeline);
-            BuildSkyboxPipeline(geoLayouts);
-        }
-        else
-        {
-            deferGfx(m_ShadowPipeline);
-            deferGfx(m_ShadowSkinnedPipeline);
-            BuildShadowPipelines(geoLayouts);
-        }
+        deferGfx(m_SkyboxPipeline);
+        BuildSkyboxPipeline(geoLayouts);
         return true;
     }
 
@@ -370,22 +346,14 @@ namespace Luth
         return vr->lightDescSet[slot];
     }
 
-    void LightingSubsystem::WriteShadowView(ViewResources& vr)
+    void LightingSubsystem::WriteLightSetView(ViewResources& vr)
     {
         LH_PROFILE_FUNCTION();
-        if (!m_ShadowMap || vr.lightDescSet[0] == VK_NULL_HANDLE) return;
+        if (vr.lightDescSet[0] == VK_NULL_HANDLE) return;
 
-        auto vkShadowTex = std::static_pointer_cast<VKTexture>(m_ShadowMap);
-        VkDescriptorImageInfo shadowImgInfo{};
-        shadowImgInfo.sampler     = m_ShadowSampler;
-        shadowImgInfo.imageView   = vkShadowTex->GetImageView();
-        shadowImgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        // Binding 4 (RT sun shadow mask): per-view. The mask image view comes from
-        // vr.sunShadowMask (allocated in RecreateViewTextures). pbr.frag reads it only when
-        // rtShadowParams.x > 0.5 (RT mode); CSM-mode pixels take the cascade-PCF branch and
-        // don't dynamically access binding 4. Layout is SHADER_READ_ONLY_OPTIMAL; the RG
-        // transitions the image to this from the RT pass's GENERAL via the consumer's Read.
+        // Binding 4 (RT sun shadow mask): per-view. The mask image view comes from vr.sunShadowMask (allocated in
+        // RecreateViewTextures); the forward pass reads it only while the sun casts shadows (rtShadowParams.x).
+        // Layout is SHADER_READ_ONLY_OPTIMAL; the RG transitions it from the RT pass's GENERAL via the Read.
         VkDescriptorImageInfo maskImgInfo{};
         if (vr.sunShadowMask)
         {
@@ -448,18 +416,10 @@ namespace Luth
         }
 
         VkDevice device = VulkanContext::Get().GetDevice();
-        VkWriteDescriptorSet writes[MAX_FRAMES_IN_FLIGHT * 6] = {};
+        VkWriteDescriptorSet writes[MAX_FRAMES_IN_FLIGHT * 5] = {};
         u32 writeCount = 0;
         for (u32 s = 0; s < MAX_FRAMES_IN_FLIGHT; ++s)
         {
-            writes[writeCount] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-            writes[writeCount].dstSet          = vr.lightDescSet[s];
-            writes[writeCount].dstBinding      = 3;
-            writes[writeCount].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            writes[writeCount].descriptorCount = 1;
-            writes[writeCount].pImageInfo      = &shadowImgInfo;
-            ++writeCount;
-
             if (maskImgInfo.imageView != VK_NULL_HANDLE)
             {
                 writes[writeCount] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -595,62 +555,11 @@ namespace Luth
         vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 3, writes, 0, nullptr);
     }
 
-    // ---- Internal: shadow map + Set 3 layout/pool/set ----
-    void LightingSubsystem::CreateShadowResources(VkDevice device)
+    // ---- Internal: Set 3 layout + the sun-mask sampler ----
+    void LightingSubsystem::CreateLightSetResources(VkDevice device)
     {
         LH_PROFILE_FUNCTION();
-        // Shadow map: k_ShadowResolution^2, D32_Float, k_ShadowCascadeCount-layer 2D array.
-        m_ShadowMap = std::make_shared<VKTexture>(
-            k_ShadowResolution, k_ShadowResolution, TextureFormat::D32_Float,
-            k_ShadowCascadeCount, /*createFlags*/ 0u, /*mipLevels*/ 1u, /*extraUsage*/ 0u);
-
-        auto shadowTexForViews = std::static_pointer_cast<VKTexture>(m_ShadowMap);
-        for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-            m_ShadowLayerViews[i] = shadowTexForViews->CreateLayerView(i);
-
-        // VKTexture's auto-init for depth images transitions to DEPTH_STENCIL_READ_ONLY_OPTIMAL.
-        // The Set 3 binding 3 descriptor writes declare SHADER_READ_ONLY_OPTIMAL: matched in CSM
-        // mode because ShadowPass writes + GeometryPass Read transitions through. In RT shadow
-        // mode, ShadowPass never runs and the cascade map sits in the initial layout forever,
-        // mismatching the descriptor. Override to SHADER_READ_ONLY_OPTIMAL at init so both modes
-        // agree. ShadowPass first-frame write does SHADER_READ_ONLY -> DSAO normally.
-        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
-            VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-            b.srcStageMask        = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-            b.srcAccessMask       = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-            b.dstStageMask        = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                                  | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
-                                  | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
-            b.dstAccessMask       = VK_ACCESS_2_SHADER_READ_BIT;
-            b.oldLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            b.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image               = shadowTexForViews->GetImage();
-            b.subresourceRange    = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, k_ShadowCascadeCount };
-            VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            dep.imageMemoryBarrierCount = 1;
-            dep.pImageMemoryBarriers    = &b;
-            vkCmdPipelineBarrier2(cmd, &dep);
-        });
-
-        // Shadow sampler (PCF compare: less).
-        VkSamplerCreateInfo samplerInfo{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-        samplerInfo.magFilter     = VK_FILTER_LINEAR;
-        samplerInfo.minFilter     = VK_FILTER_LINEAR;
-        samplerInfo.addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-        samplerInfo.addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-        samplerInfo.addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-        samplerInfo.borderColor   = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-        samplerInfo.compareEnable = VK_TRUE;
-        samplerInfo.compareOp     = VK_COMPARE_OP_LESS;
-        samplerInfo.mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        vkCreateSampler(device, &samplerInfo, nullptr, &m_ShadowSampler);
-
-        // Sun shadow mask sampler (Set 3 binding 4): linear clamp-to-edge, no compare. Matches the
-        // pbr.frag::ComputeShadowRT sample: `texture(sunShadowMask, uv).r`. Clamp-to-edge means
-        // off-screen UVs (cluster outside frustum) read the edge value (1.0 if the mask was written
-        // with no-shadow at the borders, but in practice pbr.frag clamps uv to [0,1] via gl_FragCoord).
+        // Sun shadow mask sampler (Set 3 binding 4), also reused by b5-b8: linear clamp-to-edge, no compare.
         VkSamplerCreateInfo maskSamplerInfo{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
         maskSamplerInfo.magFilter    = VK_FILTER_LINEAR;
         maskSamplerInfo.minFilter    = VK_FILTER_LINEAR;
@@ -660,85 +569,49 @@ namespace Luth
         maskSamplerInfo.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         vkCreateSampler(device, &maskSamplerInfo, nullptr, &m_SunShadowMaskSampler);
 
-        // Set 3 layout: b0 = LightSSBO (lights.slang buffer), b1 = ClusterGridSSBO,
-        // b2 = LightIndexSSBO, b3 = cascade shadow sampler (sampler2DArrayShadow, PCF), b4 = RT
-        // sun shadow mask (sampler2D R8, populated when ShadowingMode::RtShadows is active), b5 =
-        // ReSTIR DI demodulated irradiance (sampler2D RGBA16F, sampled when restirParams.x > 0.5),
-        // b6 = ReSTIR GI demodulated indirect diffuse (sampler2D RGBA16F, added when restirParams.y > 0.5).
-        VkDescriptorSetLayoutBinding bindings[9] = {};
-        bindings[0].binding = 0;
-        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[0].descriptorCount = 1;
-        // COMPUTE added so the ReSTIR DI passes (restir_initial/shade.comp) + rt_sun_shadows.comp can
-        // read the light buffer (lights.slang) when this layout binds as their Set 1.
-        // Cluster grid + light index (b1, b2) intentionally stay fragment-only; neither ReSTIR nor the
-        // shadow pass iterates clusters.
-        bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        bindings[1].binding = 1;
-        bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[1].descriptorCount = 1;
-        bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        bindings[2].binding = 2;
-        bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[2].descriptorCount = 1;
-        bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        bindings[3].binding = 3;
-        bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[3].descriptorCount = 1;
-        bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        bindings[4].binding = 4;
-        bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[4].descriptorCount = 1;
-        bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT
-                               | VK_SHADER_STAGE_RAYGEN_BIT_KHR;  // raygen may also read for ReSTIR DI
-        bindings[5].binding = 5;
-        bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[5].descriptorCount = 1;
-        bindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;  // ReSTIR DI image; pbr.frag only
-        bindings[6].binding = 6;
-        bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[6].descriptorCount = 1;
-        bindings[6].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;  // ReSTIR GI image; pbr.frag only
-        bindings[7].binding = 7;
-        bindings[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[7].descriptorCount = 1;
-        bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;  // RT reflections image; pbr.frag only
-        bindings[8].binding = 8;
-        bindings[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[8].descriptorCount = 1;
-        bindings[8].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;  // ReSTIR DI specular; pbr.frag only
+        // Set 3 layout: b0 = LightSSBO (lights.slang buffer), b1 = ClusterGridSSBO, b2 = LightIndexSSBO, b4 = RT sun
+        // shadow mask (R8), b5 = ReSTIR DI demodulated irradiance, b6 = ReSTIR GI demodulated indirect diffuse,
+        // b7 = RT reflections, b8 = ReSTIR DI specular. b3 is unused (it held the retired cascade shadow array).
+        const u32 numbers[8] = { 0, 1, 2, 4, 5, 6, 7, 8 };
+        VkDescriptorSetLayoutBinding bindings[8] = {};
+        for (u32 i = 0; i < 8; ++i)
+        {
+            bindings[i].binding         = numbers[i];
+            bindings[i].descriptorCount = 1;
+            bindings[i].descriptorType  = (i < 3) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            bindings[i].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        // COMPUTE on b0 so the ReSTIR DI passes + rt_sun_shadows can read the light buffer (lights.slang) when this
+        // layout binds as their Set 1. The cluster grid + light index stay fragment-only.
+        bindings[0].stageFlags |= VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[3].stageFlags |= VK_SHADER_STAGE_RAYGEN_BIT_KHR;   // b4: raygen may also read for ReSTIR DI
 
         // b0/b1/b2 are SSBOs rebound per-frame and are bound by BOTH graphics passes (PBR fragment)
         // AND the AsyncCompute RT raygen (set=1 in the RT pipeline-layout). The cycled-slot protocol
         // alone is no longer sufficient: the second pending reference from the compute submission
         // means vkUpdateDescriptorSets sees the set as in-use even when writing the "next" slot.
         // UAB on the rewritten bindings satisfies VUID-vkUpdateDescriptorSets-None-03047 cleanly.
-        // b3-b8 (samplers) stay flag-less; they're per-view stable, not rewritten per frame.
-        VkDescriptorBindingFlags bindingFlags[9] = {
+        // b4-b8 (samplers) stay flag-less; they're per-view stable, not rewritten per frame.
+        VkDescriptorBindingFlags bindingFlags[8] = {
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,  // b0 LightSSBO
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,  // b1 ClusterGrid
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,  // b2 LightIndex
-            0,                                            // b3 cascade sampler
-            0,                                            // b4 sun shadow mask sampler
-            0,                                            // b5 ReSTIR DI sampler
-            0,                                            // b6 ReSTIR GI sampler
-            0,                                            // b7 RT reflections sampler
-            0,                                            // b8 ReSTIR DI specular sampler
+            0, 0, 0, 0, 0,                                // b4-b8 samplers
         };
         VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsCI{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        bindingFlagsCI.bindingCount  = 9;
+        bindingFlagsCI.bindingCount  = 8;
         bindingFlagsCI.pBindingFlags = bindingFlags;
 
         VkDescriptorSetLayoutCreateInfo lightLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         lightLayoutInfo.pNext        = &bindingFlagsCI;
         lightLayoutInfo.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        lightLayoutInfo.bindingCount = 9;
+        lightLayoutInfo.bindingCount = 8;
         lightLayoutInfo.pBindings    = bindings;
         vkCreateDescriptorSetLayout(device, &lightLayoutInfo, nullptr, &m_LightSetLayout);
 
         // Descriptor sets themselves move to ViewResources (per-view x MAX_FRAMES_IN_FLIGHT slots).
-        // AllocateViewResources allocates from vr.descPool and calls WriteShadowView to populate b3.
+        // AllocateViewResources allocates from vr.descPool and calls WriteLightSetView to populate b4-b8.
     }
 
     // ---- Internal: IBL precompute (irradiance + prefiltered + BRDF LUT + skybox VB/SPVs) ----
@@ -759,49 +632,7 @@ namespace Luth
         // Per-view set rewrite is the orchestrator's job (RenderPipeline iterates m_ViewResources).
     }
 
-    // ---- Internal: build shadow + skybox pipelines ----
-    void LightingSubsystem::BuildShadowPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts)
-    {
-        LH_PROFILE_FUNCTION();
-        // 4-byte VERTEX push constant carries cascadeIndex.
-        VkPushConstantRange shadowCascadePC{};
-        shadowCascadePC.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-        shadowCascadePC.offset     = 0;
-        shadowCascadePC.size       = sizeof(u32);
-
-        // Position-only attribute at the real Vertex stride so the shadow pipeline reads the same VB as
-        // the PBR draws; a hand-counted stride drifts whenever Vertex grows.
-        BufferLayout posOnly = { { ShaderDataType::Float3, "a_Position" } };
-        auto shadowBindingDescs = posOnly.GetBindingDescriptions();
-        auto shadowAttribDescs  = posOnly.GetAttributeDescriptions();
-        if (!shadowBindingDescs.empty())
-            shadowBindingDescs[0].stride = sizeof(Vertex);
-
-        PipelineConfig shadowConfig;
-        shadowConfig.colorFormats = {};
-        shadowConfig.depthFormat = VK_FORMAT_D32_SFLOAT;
-        shadowConfig.depthTest = true; shadowConfig.depthWrite = true;
-        shadowConfig.blendEnabled = false;
-        shadowConfig.cullMode = VK_CULL_MODE_FRONT_BIT;
-        shadowConfig.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        shadowConfig.bindingDescriptions = shadowBindingDescs;
-        shadowConfig.attributeDescriptions = shadowAttribDescs;
-        shadowConfig.pushConstantRanges = { shadowCascadePC };
-
-        m_ShadowPipeline = std::make_unique<VKPipeline>(shadowConfig, m_ShadowVertSpv, m_ShadowFragSpv, geoLayouts);
-
-        if (!m_ShadowSkinnedVertSpv.empty())
-        {
-            // Empty vertex input: deformable VS fetch the deformed buffer by gl_VertexIndex.
-            PipelineConfig skinnedConfig = shadowConfig;
-            skinnedConfig.bindingDescriptions.clear();
-            skinnedConfig.attributeDescriptions.clear();
-
-            m_ShadowSkinnedPipeline = std::make_unique<VKPipeline>(
-                skinnedConfig, m_ShadowSkinnedVertSpv, m_ShadowFragSpv, geoLayouts);
-        }
-    }
-
+    // ---- Internal: build the skybox pipeline ----
     void LightingSubsystem::BuildSkyboxPipeline(const std::vector<VkDescriptorSetLayout>& geoLayouts)
     {
         LH_PROFILE_FUNCTION();
@@ -826,169 +657,6 @@ namespace Luth
     }
 
     // ---- Render-graph passes ----
-    RG::ResourceHandle LightingSubsystem::AddShadowPass(
-        RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle, u32 cascadeIndex)
-    {
-        LH_PROFILE_FUNCTION();
-        struct ShadowPassData {
-            RG::ResourceHandle shadowTex;
-            RG::BufferHandle   indirectBuf;
-            u32                cascadeIndex;
-        };
-
-        RG::ResourceHandle shadowHandle;
-        const std::string passName = "ShadowPass.C" + std::to_string(cascadeIndex);
-        const std::string resName  = "ShadowMap.C" + std::to_string(cascadeIndex);
-
-        rg.AddPass<ShadowPassData>(passName,
-            [&](ShadowPassData& data, RG::RenderPassBuilder& builder)
-            {
-                data.cascadeIndex = cascadeIndex;
-
-                auto vkShadowTex = std::static_pointer_cast<VKTexture>(m_ShadowMap);
-
-                RG::TextureDesc desc;
-                desc.name   = resName;
-                desc.width  = k_ShadowResolution;
-                desc.height = k_ShadowResolution;
-                desc.format = RG::TextureFormat::D32_Float;
-
-                // Per-layer view targets cascade `i` only. Barriers carry baseArrayLayer=cascadeIndex, layerCount=1.
-                data.shadowTex = rg.ImportResource(desc,
-                    (void*)vkShadowTex->GetImage(),
-                    (void*)m_ShadowLayerViews[cascadeIndex],
-                    RG::ResourceState::Undefined,
-                    /*baseArrayLayer*/ cascadeIndex,
-                    /*layerCount*/     1);
-
-                VkClearValue depthClear{};
-                depthClear.depthStencil = { 1.0f, 0 };
-                data.shadowTex = builder.WriteDepth(data.shadowTex,
-                    VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, depthClear);
-
-                data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
-
-                shadowHandle = data.shadowTex;
-            },
-            [this, passName, resName](ShadowPassData& data, RG::RenderPassContext& ctx)
-            {
-                VkCommandBuffer cmd = ctx.commandBuffer;
-                auto& sys = m_Pipeline->GetSystem();
-
-                sys.GetFrameDebugger().BeginCapturePass(ctx.passIndex, passName, resName, true,
-                    { "shadowDepth", 0, VK_CULL_MODE_FRONT_BIT, VK_POLYGON_MODE_FILL, false, true, true, false });
-
-                if (!m_ShadowPipeline) { LH_LOG(Renderer, error, "Shadow pipeline is null!"); sys.GetFrameDebugger().EndCapturePass(); return; }
-
-                // Bind all 6 descriptor sets (Set 5 = GPUObjectData SSBO, owned by Geometry).
-                const u32 slot = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()) % MAX_FRAMES_IN_FLIGHT;
-                VkDescriptorSet bindlessSet = VulkanContext::Get().GetBindlessSet().GetSet();
-                VkDescriptorSet sets[] = {
-                    m_Pipeline->GetCurrentViewResources()->globalDescriptorSet[slot],
-                    bindlessSet,
-                    MaterialSystem::GetDescriptorSet(slot),
-                    m_Pipeline->GetCurrentViewResources()->lightDescSet[slot],
-                    BoneMatrixBuffer::GetDescriptorSet(slot),
-                    m_Pipeline->GetGeometry().GetObjectSSBODescSet(slot)
-                };
-
-                m_ShadowPipeline->Bind(cmd);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    m_ShadowPipeline->GetLayout(), 0, 6, sets, 0, nullptr);
-
-                const u32 cascadeIdxVal = data.cascadeIndex;
-                vkCmdPushConstants(cmd, m_ShadowPipeline->GetLayout(),
-                    VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(u32), &cascadeIdxVal);
-
-                VkViewport viewport{};
-                viewport.width    = (float)k_ShadowResolution;
-                viewport.height   = (float)k_ShadowResolution;
-                viewport.maxDepth = 1.0f;
-                vkCmdSetViewport(cmd, 0, 1, &viewport);
-
-                VkRect2D scissor{};
-                scissor.extent = { k_ShadowResolution, k_ShadowResolution };
-                vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-                bool currentSkinned = false;
-
-                auto DrawBatch = [&](const std::vector<DrawCommand>& draws)
-                {
-                    for (const auto& dc : draws)
-                    {
-                        auto mesh = dc.model->GetMesh(dc.meshIndex);
-                        auto vb = std::static_pointer_cast<VKVertexBuffer>(mesh->GetVertexBuffer());
-                        auto ib = std::static_pointer_cast<VKIndexBuffer>(mesh->GetIndexBuffer());
-                        if (!vb || !ib) continue;
-                        // Deformed draws need the empty-input pipeline; skip if absent (static binds no VB).
-                        if (dc.isDeformed && !m_ShadowSkinnedPipeline) continue;
-
-                        if (dc.isDeformed != currentSkinned)
-                        {
-                            currentSkinned = dc.isDeformed;
-                            if (currentSkinned && m_ShadowSkinnedPipeline)
-                            {
-                                m_ShadowSkinnedPipeline->Bind(cmd);
-                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_ShadowSkinnedPipeline->GetLayout(), 0, 6, sets, 0, nullptr);
-                                vkCmdPushConstants(cmd, m_ShadowSkinnedPipeline->GetLayout(),
-                                    VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(u32), &cascadeIdxVal);
-                            }
-                            else
-                            {
-                                m_ShadowPipeline->Bind(cmd);
-                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_ShadowPipeline->GetLayout(), 0, 6, sets, 0, nullptr);
-                                vkCmdPushConstants(cmd, m_ShadowPipeline->GetLayout(),
-                                    VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(u32), &cascadeIdxVal);
-                            }
-                        }
-
-                        // Deformable draws bind no VB; the VS fetches the deformed buffer by gl_VertexIndex.
-                        if (!dc.isDeformed)
-                        {
-                            VkBuffer vbuf[] = { vb->GetVulkanBuffer() };
-                            VkDeviceSize offsets[] = { 0 };
-                            vkCmdBindVertexBuffers(cmd, 0, 1, vbuf, offsets);
-                        }
-                        vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
-
-                        // Per-view region layout: [camera | C0 | C1 | C2 | C3]. View N starts at
-                        // region (N * k_IndirectRegionsPerView); cascade i lives at offset (i+1).
-                        const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                        const u32 cmdIndex = (viewBaseRegion + data.cascadeIndex + 1) * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
-                        const auto& indirectRegion = m_Pipeline->GetGeometry().GetIndirectRegion();
-                        VkDeviceSize indirectOffset = indirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
-                        vkCmdDrawIndexedIndirect(cmd, indirectRegion.buffer, indirectOffset, 1,
-                            sizeof(VkDrawIndexedIndirectCommand));
-
-                        if (sys.GetFrameDebugger().state == DebuggerState::CaptureRequested)
-                        {
-                            std::string entName = "Entity";
-                            const auto& tags = sys.GetActiveSnapshot().tagsByEntity;
-                            u32 idx = entt::to_entity(dc.entity);
-                            if (idx < tags.size() && tags[idx])
-                                entName = tags[idx];
-                            sys.GetFrameDebugger().CaptureIndirectDraw(passName,
-                                dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
-                                entName, dc.entityIndex, ib->GetCount(), dc.gpuObjectIndex, indirectOffset,
-                                { "shadowDepth", 0, static_cast<u32>(VK_CULL_MODE_FRONT_BIT),
-                                  VK_POLYGON_MODE_FILL, dc.isSkinned, true, true, false });
-                        }
-                    }
-                };
-
-                // Transparent casts no shadows; matches its TLAS exclusion (RT-excluded tier).
-                DrawBatch(sys.GetDrawList().opaque);
-                DrawBatch(sys.GetDrawList().cutout);
-
-                sys.GetFrameDebugger().EndCapturePass();
-            }
-        );
-
-        return shadowHandle;
-    }
-
     RG::ResourceHandle LightingSubsystem::AddSkyboxPass(
         RG::RenderGraph& rg, RG::ResourceHandle sceneColor, RG::ResourceHandle sceneDepth)
     {

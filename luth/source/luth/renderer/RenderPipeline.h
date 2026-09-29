@@ -117,17 +117,13 @@ namespace Luth
         std::shared_ptr<Texture> gtaoEdges;
         std::shared_ptr<Texture> gtaoFinal;
 
-        // Volumetric fog atlases (RGBA16F). View-frustum-aligned; persistent across frames so the
-        // resolve pass can reproject + blend with prev frame's resolved output. Allocated via the
-        // 3D VKTexture ctor (STORAGE + SAMPLED, null internal sampler; VolumetricSubsystem owns
-        // the shared linear-clamp sampler). Dims pulled from VolumetricSettings::quality preset.
+        // Volumetric fog atlases (RGBA16F), view-aligned over the fog-owned grid. Allocated via the 3D VKTexture
+        // ctor (STORAGE + SAMPLED, null internal sampler; VolumetricSubsystem owns the linear-clamp sampler). Dims
+        // from VolumetricSettings::quality.
         //
-        // volInScatter is the scratch atlas: inject writes pre-integrate per-voxel scatter, then
-        // integrate reads + writes the post-integrate cumulative in-place. volInScatterHistA/B
-        // ping-pong as the temporal-resolve I/O pair: each frame the resolve pass reads one as
-        // "prev resolved" and writes the other as "current resolved". Composite + viz sample the
-        // "current resolved" atlas of the active frame parity.
-        std::shared_ptr<Texture> volDensity;
+        // volInScatter first holds the inject pass's raw (albedo * J, sigma_t) sample, then integrate overwrites it
+        // with (in-scatter, transmittance): composite, transparents and viz read that. volInScatterHistA/B are the
+        // temporal filter's ping-pong pair (read prev, write curr, by ViewHistory parity), before integration.
         std::shared_ptr<Texture> volInScatter;
         std::shared_ptr<Texture> volInScatterHistA;
         std::shared_ptr<Texture> volInScatterHistB;
@@ -160,27 +156,21 @@ namespace Luth
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> clusterBuildDescSet{};
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightAssignDescSet{};
 
-        // Volumetric inject density pass. Cycled: b1 (FogVolume SSBO) rewrites per frame against
-        // a fresh tagged-heap region; b0 + b2 are stable per-view.
-        std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> volInjectDensityDescSet{};
-
-        // Volumetric inject scatter pass. Cycled: b2-b4 (Light, ClusterGrid, LightIndex SSBOs)
-        // rewrite per frame; b0/b1/b5 stable. Reads volDensity written by the density pass via the
-        // shared ResourceNode (RG inserts the barrier).
+        // Volumetric inject pass. Cycled: b2-b5 (Light, ClusterGrid, LightIndex, FogVolume SSBOs) rewrite per
+        // frame; b0/b1 stable.
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> volInjectScatterDescSet{};
 
-        // Volumetric integrate pass. Cycled; reads + writes volInScatter (scratch) in-place.
+        // Volumetric integrate pass. Cycled; b0 follows the history parity, b1 (volInScatter) is stable.
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> volIntegrateDescSet{};
 
         // Volumetric resolve pass. Cycled; reads scratch + prev history (parity), writes curr
-        // history (parity). Temporal accumulation happens here, post-integrate.
+        // history (parity). Temporal filtering happens here, before integration.
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> volResolveDescSet{};
 
-        // Volumetric composite. Cycled: b1 (in-scatter sampler) parity-picks the resolved history
-        // atlas (HistA or HistB). b0 (sceneDepth sampler) is stable across slots.
+        // Volumetric composite. Cycled: b0 (sceneDepth), b1 (integrated volInScatter), b2 (blue noise).
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> volCompositeDescSet{};
 
-        // Volumetric debug viz. Cycled: b2 follows the same ping-pong parity as composite.
+        // Volumetric debug viz. Cycled: b1 follows the history parity.
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> volVizDescSet{};
 
         // Set 3 (Lighting). Per-view because cluster grid + light index are per-view; LightSSBO
@@ -240,10 +230,9 @@ namespace Luth
         // (prevVP * inv(currVP)) for the TAA resolve's depth==1 fallback (sky rasterizes no motion).
         Mat4 prevViewProjNoJitter{ 1.0f };
 
-        // Prev-frame near/far for the resolve pass's reprojection slice math; needed because the
-        // current frame's nearZ/farZ may differ if camera FOV/clip planes animate.
-        f32 prevNearZ = 0.0f;
-        f32 prevFarZ  = 0.0f;
+        // Last render's fog grid (ubo.fogGrid): the froxel history reprojects through it when the fog range or
+        // slice count changes. w = 0 until the first fog render.
+        Vec4 prevFogGrid{ 0.0f };
 
         // Volumetric atlas dimensions live here so changing VolumetricSettings::quality at runtime
         // re-allocates the atlases (mirrors width/height resize handling). volQualityCached tracks
@@ -267,8 +256,7 @@ namespace Luth
         std::shared_ptr<Texture> refractionBackdrop;
 
         // RT sun-shadow mask: viewport-sized R8 storage image, written by raygen on
-        // AsyncCompute and sampled by pbr.frag (Set 3 binding 4) when ShadowingMode::RtShadows is
-        // active. Lifetime mirrors taaHistoryA/B: persistent, recreated on resize. The cycled
+        // AsyncCompute and sampled by the forward pass (Set 3 binding 4). Lifetime mirrors taaHistoryA/B: persistent, recreated on resize. The cycled
         // descriptor set carries the pass-local bindings (SceneDepth + slimNormal + mask storage).
         std::shared_ptr<Texture> sunShadowMask;
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> rtShadowPassDescSet{};
@@ -464,10 +452,9 @@ namespace Luth
         const ExtractedSun& GetSkySun() const { return m_Lighting.GetSkySun(); }
 
         // Per-frame CPU-side GPU state prep. Called from RenderingSystem::RenderToView before the graph
-        // executes. The CascadeData + DirectionalLightShadowParams are produced by LightingSystem and cached
-        // on this Pipeline for the remainder of the view (Execute + CaptureSnapshot read them through
-        // m_FrameCascades / m_FrameShadowParams).
-        void UpdateGlobalUniforms(const CameraParams& camera, const CascadeData& cascades, const DirectionalLightShadowParams& shadowParams);
+        // executes. The DirectionalLightShadowParams come from LightingSystem and are cached on GlobalSubsystem
+        // for the remainder of the view.
+        void UpdateGlobalUniforms(const CameraParams& camera, const DirectionalLightShadowParams& shadowParams);
 
         // Frame scope, once per render frame before any view records: scene change, scene-global allocations.
         void BeginFrame(const RenderSnapshot& snapshot);
@@ -559,7 +546,7 @@ namespace Luth
     public:
         static constexpr u32 k_MaxGPUObjects          = 4096;
         static constexpr u32 k_MaxViews               = 2; // scene + game; bump for PIP / reflections later
-        static constexpr u32 k_IndirectRegionsPerView = 1 + k_ShadowCascadeCount;
+        static constexpr u32 k_IndirectRegionsPerView = 1;
         static constexpr u32 k_IndirectRegionCount    = k_MaxViews * k_IndirectRegionsPerView;
         static constexpr u32 k_IndirectRegionStride   = k_MaxGPUObjects;
 

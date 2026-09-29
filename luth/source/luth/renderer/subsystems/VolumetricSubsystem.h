@@ -21,25 +21,16 @@ namespace Luth
     struct ViewResources;
     struct GatheredFogVolumes;
 
-    // Wronski frustum voxel volumetric fog. Five-pass chain:
-    //   InjectDensity: per-voxel density + tint accumulation (FogVolume + analytic distance +
-    //                  analytic height + Worley-FBM noise modulation). Writes vec4(density,
-    //                  tint.rgb) to volDensity.
-    //   InjectScatter: reads volDensity (sampler3D), computes CSM-shadowed dir light + clustered
-    //                  point lights + IBL multi-scatter. Sun-ray absorption samples the density
-    //                  atlas along the ray (proper density-aware extinction; restores god rays
-    //                  through varying fog). Writes vec4(inScatter, 0) to volInScatter scratch.
-    //   Integrate:     front-to-back Beer-Lambert ray march; writes accumulated transmittance
-    //                  + in-scatter in-place over volInScatter scratch.
-    //   Resolve:       temporal reprojection + Karis 3x3x3 clamp + history blend. Reads scratch +
-    //                  prev-frame's resolved (parity ping-pong over HistA/B); writes this frame's
-    //                  resolved. Decouples temporal from inject so history domain matches resolve
-    //                  output (post-integrate), avoiding the energy-non-conservation that an
-    //                  inject-time temporal blend produced.
-    //   Composite:     graphics fullscreen blend onto sceneColor. Samples the resolved atlas.
-    //
-    // The viz pass (Vol Density / Vol In-Scatter ShadeMode) samples density + the resolved atlas
-    // for diagnostic overlays.
+    // Froxel volumetric fog over a fog-owned log grid (common/froxel.slang). Four passes:
+    //   InjectScatter: per froxel at a jittered point, the medium (scene height medium + FogVolumes + noise) and its
+    //                  ray-queried single scattering (sun, one RIS local light, one phase-sampled sky ray). Writes
+    //                  (albedo * J, sigma_t) to volInScatter.
+    //   Resolve:       temporal filter before integration: blends with the history reprojected through last frame's
+    //                  view and grid (ping-pong HistA/B by ViewHistory parity).
+    //   Integrate:     front-to-back march of the filtered history into (in-scatter, transmittance), written over
+    //                  volInScatter.
+    //   Composite:     fullscreen blend onto sceneColor; transparents read the same atlas per fragment.
+    // The viz pass (Vol Density / Vol In-Scatter ShadeMode) reads sigma_t from the history and the integrated atlas.
     //
     // Atlases live on ViewResources (persistent VMA). Per-frame FogVolume SSBO routes through
     // GPUTaggedPageAllocator, mirroring LightingSubsystem::UploadLightSSBO.
@@ -51,62 +42,33 @@ namespace Luth
 
         bool OnShaderReloaded(const std::string& name, const std::vector<u32>& spv);
 
-        // RT fog shadows toggle gate (VolumetricSettings::rtShadows). Read by RenderPipeline's needTlas
-        // gate + the scatter pass's AS-build->read barrier. Out-of-line: needs the RenderingSystem def.
-        bool IsRtShadowsEnabled() const;
-
         // Allocates a FogVolume SSBO region from GPUTaggedPageAllocator and copies the gathered
         // header + flexible array. Returns the region; caches m_LastFogVolumeRegion for the
         // injection pass binding. Returns an empty region when no JobContext (off the fiber path)
         // or when allocation fails.
         Memory::GPUSubRegion UploadFogVolumeSSBO(const GatheredFogVolumes& volumes);
 
-        // Stable per-view writes for the density pass: b0 (volDensity storage), b2 (noise sampler).
-        // b1 (FogVolume SSBO) rewrites per-frame.
-        void WriteInjectDensityView(ViewResources& vr);
+        // Stable per-view writes for the inject pass: b0 (noise sampler), b1 (volInScatter storage), b6 (scene depth).
+        void WriteInjectScatterView(ViewResources& vr, FrameTargets& targets);
 
-        // Per-frame rewrite of the density set's FogVolume SSBO (b1) against this frame's tagged-heap region.
-        void WriteInjectDensityPerFrame(const Memory::GPUSubRegion& fogVolumeRegion);
-
-        // Stable per-view writes for the scatter pass: b0 (volDensity sampler3D), b1 (volInScatter
-        // storage), b5 (shadow array sampler). SSBO bindings b2-b4 rewrite per-frame.
-        void WriteInjectScatterView(ViewResources& vr);
-
-        // Per-frame rewrite of the scatter set's SSBO bindings (Light b2, ClusterGrid b3,
-        // LightIndex b4). b0/b1/b5 are stable (WriteInjectScatterView).
-        void WriteInjectScatterPerFrame(const Memory::GPUSubRegion& lightSSBORegion,
+        // Per-frame rewrite of the inject set's SSBOs (Light b2, ClusterGrid b3, LightIndex b4, FogVolume b5). False
+        // when a region is missing: the caller skips the fog chain rather than read a stale binding.
+        bool WriteInjectScatterPerFrame(const Memory::GPUSubRegion& lightSSBORegion,
                                         const Memory::GPUSubRegion& clusterGridRegion,
-                                        const Memory::GPUSubRegion& lightIndexRegion);
+                                        const Memory::GPUSubRegion& lightIndexRegion,
+                                        const Memory::GPUSubRegion& fogVolumeRegion);
 
-        // Inject pass outputs: handles threaded into downstream passes so RG resolves barriers on
-        // the same ResourceNode (re-import hazard: no fresh ImportResource). Scatter reads density via
-        // the handle returned by AddInjectDensityPass; integrate consumes both density + scatter.
-        struct InjectOutputs
-        {
-            RG::ResourceHandle density;
-            RG::ResourceHandle inScatter;
-        };
+        // Inject pass: writes volInScatter (raw per-frame sample). Async-compute; reads the TLAS and the scene depth.
+        RG::ResourceHandle AddInjectScatterPass(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth);
 
-        // Density pass: per-voxel density + tint accumulation + noise modulation. Async-compute.
-        // Returns the volDensity handle (scatter pass reads it, integrate reads it).
-        RG::ResourceHandle AddInjectDensityPass(RG::RenderGraph& rg);
-
-        // Scatter pass: reads volDensity (via density handle) and writes volInScatter. Sun-ray
-        // absorption samples the density atlas along the ray. Takes per-cascade shadow handles so
-        // RG transitions them to SHADER_READ_ONLY before sampling (binding 5). Returns inScatter
-        // handle for integrate; InjectOutputs is reassembled by the caller for AddIntegratePass.
-        RG::ResourceHandle AddInjectScatterPass(RG::RenderGraph& rg,
-                                                RG::ResourceHandle density,
-                                                const RG::ResourceHandle (&shadowHandles)[k_ShadowCascadeCount]);
-
-        // Stable per-view writes for the integrate pass: both b0 (density sampler) and b1
-        // (in-scatter storage write target = volInScatter scratch) are stable. No per-frame.
+        // Stable per-view write for the integrate pass: b1 (volInScatter storage). b0 (filtered history) follows
+        // parity per frame.
         void WriteIntegrateView(ViewResources& vr);
+        void WriteIntegratePerFrame(ViewResources& vr, u32 frameAbs);
 
-        // Compute pass: front-to-back ray march; reads volDensity + volInScatter (pre-integrate),
-        // writes accumulated transmittance + in-scatter back to volInScatter (in-place). Returns
-        // post-integrate handle that the resolve pass consumes.
-        RG::ResourceHandle AddIntegratePass(RG::RenderGraph& rg, InjectOutputs injectOut);
+        // Integrate: reads the resolve's filtered history, writes the integrated atlas over volInScatter (scratch =
+        // the inject pass's handle, so RG orders it after the resolve's read).
+        RG::ResourceHandle AddIntegratePass(RG::RenderGraph& rg, RG::ResourceHandle filtered, RG::ResourceHandle scratch);
 
         // Stable per-view writes for the resolve pass: only b0 (volInScatter scratch sampler) is
         // stable. b1 (prev history sampler) + b2 (curr history storage write target) parity-rewrite
@@ -117,21 +79,18 @@ namespace Luth
         // for (read prev, write curr).
         void WriteResolvePerFrame(ViewResources& vr, u32 frameAbs);
 
-        // Compute pass: temporal accumulation. Reads scratch (this frame's post-integrate) + prev
-        // resolved (reprojected via prevViewProjection), applies Karis 3x3x3 min/max clamp on the
-        // 27 scratch neighbors, blends with temporalAlpha, writes curr resolved. Returns curr
-        // resolved handle so composite + viz can declare reads.
+        // Temporal filter before integration: reads the raw inject output + the previous filtered history (reprojected
+        // through last frame's view and fog grid), blends by temporalAlpha, writes the current history. Returns it.
         RG::ResourceHandle AddResolvePass(RG::RenderGraph& rg, RG::ResourceHandle scratchInScatter);
 
-        // Stable per-view writes for the composite pass: only b0 (sceneDepth sampler) is stable.
-        // b1 (resolved sampler3D) parity-cycles HistA / HistB.
+        // Per-view writes for the composite pass: b0 (sceneDepth), b2 (blue noise).
         void WriteCompositeView(ViewResources& vr, FrameTargets& targets);
 
-        // Per-frame rewrite of composite b1: samples this frame's resolved history atlas.
+        // Per-frame rewrite of composite b1: the integrated atlas.
         void WriteCompositePerFrame(ViewResources& vr, FrameTargets& targets, u32 frameAbs);
 
-        // Stable per-view write of the viz descriptor: b0 (sceneDepth), b1 (volDensity) are stable.
-        // b2 (resolved in-scatter sampler) parity-rewrites in WriteVizPerFrame.
+        // Viz descriptor: b0 (sceneDepth) and b2 (integrated atlas) stable; b1 (filtered history, sigma_t) follows
+        // parity in WriteVizPerFrame.
         void WriteVizView(ViewResources& vr, FrameTargets& targets);
         void WriteVizPerFrame(ViewResources& vr, u32 frameAbs);
 
@@ -148,7 +107,6 @@ namespace Luth
 
         VkSampler                   GetSampler()              const { return m_Sampler; }
         const Memory::GPUSubRegion& GetLastFogVolumeRegion()  const { return m_LastFogVolumeRegion; }
-        VkDescriptorSetLayout       GetInjectDensityLayout()  const { return m_InjectDensityDescLayout; }
         VkDescriptorSetLayout       GetInjectScatterLayout()  const { return m_InjectScatterDescLayout; }
         VkDescriptorSetLayout       GetIntegrateLayout()      const { return m_IntegrateDescLayout; }
         VkDescriptorSetLayout       GetResolveLayout()        const { return m_ResolveDescLayout; }
@@ -160,14 +118,9 @@ namespace Luth
         VkSampler            m_Sampler  = VK_NULL_HANDLE;
         Memory::GPUSubRegion m_LastFogVolumeRegion{};
 
-        // Inject density.
-        VkDescriptorSetLayout              m_InjectDensityDescLayout = VK_NULL_HANDLE;
-        std::unique_ptr<VKComputePipeline> m_InjectDensityPipeline;
-        std::vector<u32>                   m_InjectDensitySpv;
-
-        // Inject scatter. The scatter pipeline carries the cutout 5-set layout [global, scatter, EMPTY,
-        // Material, bindless]: material_bindings_rt.slang hardcodes Set 3/4, but scatter has no pass-local Set 2, so
-        // an empty layout fills index 2 (never bound; the shader doesn't reference it).
+        // Inject. The pipeline carries the cutout 5-set layout [global, inject, EMPTY, Material, bindless]:
+        // material_bindings_rt.slang hardcodes Set 3/4, but inject has no pass-local Set 2, so an empty layout fills
+        // index 2 (never bound; the shader doesn't reference it).
         VkDescriptorSetLayout              m_InjectScatterDescLayout = VK_NULL_HANDLE;
         VkDescriptorSetLayout              m_EmptySet2Layout         = VK_NULL_HANDLE;
         std::unique_ptr<VKComputePipeline> m_InjectScatterPipeline;
@@ -195,7 +148,7 @@ namespace Luth
         std::vector<u32>                   m_VizFragSpv;
 
         // 3D Worley-FBM noise (128^3 RGBA8). Single shared instance, baked once at Init; modulates
-        // inject density. Tile-friendly LINEAR+REPEAT sampler (m_Sampler is CLAMP_TO_EDGE).
+        // the inject's medium. Tile-friendly LINEAR+REPEAT sampler (m_Sampler is CLAMP_TO_EDGE).
         std::shared_ptr<Texture>           m_NoiseTexture;
         VkSampler                          m_NoiseSampler = VK_NULL_HANDLE;
 

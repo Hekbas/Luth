@@ -32,7 +32,7 @@ struct PC
 {
     float4 frustumPlanes[6];   // 96 B
     uint   objectCount;
-    uint   destOffset;         // command index offset (per-view-cascade region)
+    uint   destOffset;         // command index offset (per-view region)
 };
 [[vk::push_constant]] PC pc;
 

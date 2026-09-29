@@ -1,20 +1,30 @@
-// Volumetric fog inject, scatter pass. Per froxel: CSM/RT-shadowed dir light + clustered local lights +
-// IBL multi-scatter, HG phase-weighted + density-aware sun absorption, written as vec4(inScatter, 0).
-// scat = albedo x J; integrate supplies the sigma_t path factor; do NOT pre-multiply by density here.
+// Volumetric fog inject. Per froxel, at a zero-mean jittered point (ubo.fogFrame): the medium (the scene's height
+// medium + FogVolume rows + optional noise) and its single-scattered light, all visibility from ray queries:
+//   sun   - one ray, closed-form sun transmittance through the medium, HG phase;
+//   local - one light chosen by RIS over the froxel cluster's lights (enumerated) plus one alias-table triangle draw
+//           (disjoint domains), one ray, divided by its selection probability;
+//   sky   - one ray along an HG-sampled direction, sky radiance on a miss (phase / pdf = 1).
+// Writes (S, sigma_t) with S = sigma_s * J: both are linear in the medium, so the resolve's averages (over jitter,
+// time and the trilinear history fetch) stay exact where a froxel straddles a medium boundary. CONTRACT (Hillaire
+// 2015): integrate adds T * S * (1 - exp(-sigma_t dt)) / sigma_t.
 // see arch/rendering-pipeline.md
 import globals;
-import restir_common;       // the light model (lights.slang)
-import material;            // GtGeomEntry
+import restir_common;        // the light model (lights.slang) + PCG / Luminance / DrawLightCandidate
+import material;             // GtGeomEntry
 import material_bindings_rt; // RtAlphaConfirm (Set 3 material, Set 4 bindless)
-import visibility;          // TLAS (Set 0 b6) + the shared shadow-ray entry
+import visibility;           // TLAS (Set 0 b6) + the shared shadow-ray entry
+import media;
+import sky;
+import froxel;
 
-[[vk::binding(1, 0)]] SamplerCube irradianceMap;
-[[vk::binding(0, 1)]] Sampler3D volDensity;       // .r density, .gba tint
+[[vk::binding(0, 1)]] Sampler3D volNoise3D;
 [[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> volInScatter;
 [[vk::binding(2, 1)]] ByteAddressBuffer       g_Lights;
 [[vk::binding(3, 1)]] StructuredBuffer<uint2> g_ClusterGrid;
 [[vk::binding(4, 1)]] StructuredBuffer<uint>  g_LightIndex;
-[[vk::binding(5, 1)]] Sampler2DArrayShadow    shadowMap;
+// FogVolumeBuffer = header { uint count; uint3 _pad } (16 B) then FogVolumeRow[] (112 B std430 each) at offset 16.
+[[vk::binding(5, 1)]] ByteAddressBuffer       g_Fog;
+[[vk::binding(6, 1)]] Sampler2D               u_SceneDepth;    // the view's opaque depth (prepass)
 
 struct PC
 {
@@ -24,155 +34,170 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
-static const uint  k_ClusterTilesX  = 16u;
-static const uint  k_ClusterTilesY  =  9u;
-static const uint  k_ClusterSlicesZ = 48u;
-static const float PI = 3.14159265359;
+// Forward+ cluster grid (pbr_lighting.slang / light_assign.slang): 16 x 9 screen tiles, 48 log slices over the camera
+// planes.
+static const uint k_ClusterTilesX  = 16u;
+static const uint k_ClusterTilesY  =  9u;
+static const uint k_ClusterSlicesZ = 48u;
 
-float HenyeyGreenstein(float cosTheta, float g)
+uint ClusterIndex(float2 uv, float viewZ)
 {
-    float g2 = g * g;
-    float denom = 1.0 + g2 - 2.0 * g * cosTheta;
-    return (1.0 - g2) / (4.0 * PI * pow(max(denom, 1e-4), 1.5));
-}
-
-float SliceToViewZ(int i, float nearZ, float farZ)
-{
-    return nearZ * pow(farZ / nearZ, (float(i) + 0.5) / float(pc.volDimZ));
-}
-
-uint ComputeClusterIDForVoxel(int2 voxelXY, float viewZ)
-{
-    float sliceF = log(max(viewZ, ubo.nearZ) / ubo.nearZ) / log(ubo.farZ / ubo.nearZ) * float(k_ClusterSlicesZ);
-    uint  slice = uint(clamp(floor(sliceF), 0.0, float(k_ClusterSlicesZ - 1u)));
-    float2 tileScale = float2(float(pc.volDimX), float(pc.volDimY)) / float2(float(k_ClusterTilesX), float(k_ClusterTilesY));
-    uint2 tile = uint2(floor(float2(voxelXY) / tileScale));
-    tile.x = min(tile.x, k_ClusterTilesX - 1u);
-    tile.y = min(tile.y, k_ClusterTilesY - 1u);
+    const float sliceF = log(max(viewZ, ubo.nearZ) / ubo.nearZ) / log(ubo.farZ / ubo.nearZ) * float(k_ClusterSlicesZ);
+    const uint  slice  = uint(clamp(floor(sliceF), 0.0, float(k_ClusterSlicesZ - 1u)));
+    const uint2 tile   = min(uint2(saturate(uv) * float2(k_ClusterTilesX, k_ClusterTilesY)),
+                             uint2(k_ClusterTilesX - 1u, k_ClusterTilesY - 1u));
     return slice * k_ClusterTilesX * k_ClusterTilesY + tile.y * k_ClusterTilesX + tile.x;
 }
 
-uint SelectCascade(float viewDistance)
+// FogVolume rows: additive extinction with their colour as scattering albedo.
+void AddFogVolumes(float3 worldPos, inout float sigmaT, inout float3 sigmaS)
 {
-    for (uint i = 0u; i < 4u; ++i)
-        if (viewDistance < ubo.cascadeSplitsViewZ[i]) return i;
-    return 3u;
-}
-
-float SampleCSM(float3 worldPos, uint cascade)
-{
-    if (ubo.shadowBias[cascade] < 0.0) return 1.0;
-    float4 sc = mul(ubo.lightSpaceMatrix[cascade], float4(worldPos, 1.0));
-    float3 ndc = sc.xyz / sc.w;
-    if (ndc.x < -1.0 || ndc.x > 1.0 || ndc.y < -1.0 || ndc.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0)
-        return 1.0;
-    float2 uv = ndc.xy * 0.5 + 0.5;
-    float depthRef = ndc.z - ubo.shadowBias[cascade];
-    return shadowMap.SampleCmpLevelZero(float3(uv, float(cascade)), depthRef);
-}
-
-// World->atlas UVW for sun-ray density sampling; .w = 0 when outside the camera frustum atlas.
-float4 WorldToAtlasUVW(float3 worldPos)
-{
-    float3 vp = mul(ubo.view, float4(worldPos, 1.0)).xyz;
-    float  vz = -vp.z;
-    if (vz < ubo.nearZ || vz > ubo.farZ) return float4(0.0);
-    float2 uv = float2(vp.x * ubo.projection[0][0] / -vp.z, vp.y * ubo.projection[1][1] / -vp.z) * 0.5 + 0.5;
-    if (any(uv < 0.0) || any(uv > 1.0)) return float4(0.0);
-    float slice = log(vz / ubo.nearZ) / log(ubo.farZ / ubo.nearZ);
-    return float4(uv, slice, 1.0);
-}
-
-// Sun-fog absorption: N-step density-atlas march toward the sun (out-of-frustum samples contribute zero).
-float SunFogTransmittance(float3 worldPos, int steps)
-{
-    if (steps <= 0) return 1.0;
-    float3 toSun = -LoadDirLight(g_Lights).direction;
-    const float stepLen = 2.0;
-    float opticalDepth = 0.0;
-    for (int s = 1; s <= steps; ++s)
+    const uint count = g_Fog.Load(0u);
+    for (uint i = 0u; i < count; ++i)
     {
-        float4 uvw = WorldToAtlasUVW(worldPos + toSun * (float(s) * stepLen));
-        if (uvw.w < 0.5) continue;
-        opticalDepth += volDensity.SampleLevel(uvw.xyz, 0.0).r * stepLen;
-    }
-    return exp(-opticalDepth);
-}
+        const uint b = 16u + i * 112u;
+        const float4x4 worldToVolume = transpose(float4x4(asfloat(g_Fog.Load4(b + 0u)), asfloat(g_Fog.Load4(b + 16u)),
+                                                          asfloat(g_Fog.Load4(b + 32u)), asfloat(g_Fog.Load4(b + 48u))));
+        const float3 extents = asfloat(g_Fog.Load3(b + 64u));
+        const uint   type    = g_Fog.Load(b + 76u);
+        const float3 vColor  = asfloat(g_Fog.Load3(b + 80u));
+        const float  vDens   = asfloat(g_Fog.Load(b + 92u));
+        const float  fStart  = asfloat(g_Fog.Load(b + 96u));
+        const float  fEnd    = asfloat(g_Fog.Load(b + 100u));
 
-// RT shadow ray from the froxel centre itself (free space, no offset); cutouts carve god-ray holes.
-bool Visible(float3 x, float3 dir, float maxDist)
-{
-    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-    return VisibleFrom(alpha, x + dir * ubo.rtShadowParams.y, dir, maxDist);
+        const float3 localPos = mul(worldToVolume, float4(worldPos, 1.0)).xyz;
+        const float  d = (type == 0u) ? max(max(abs(localPos.x) / max(extents.x, 1e-4), abs(localPos.y) / max(extents.y, 1e-4)),
+                                            abs(localPos.z) / max(extents.z, 1e-4))
+                                      : length(localPos) / max(extents.x, 1e-4);
+        if (d > 1.0) continue;
+        const float fEndC   = max(fEnd, 1e-4);
+        const float fStartC = clamp(fStart, 0.0, fEndC);
+        const float dens    = vDens * clamp((fEndC - d) / max(fEndC - fStartC, 1e-4), 0.0, 1.0);
+        sigmaT += dens;
+        sigmaS += saturate(vColor) * dens;
+    }
 }
 
 [shader("compute")]
 [numthreads(8, 8, 4)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
-    int3 voxel  = int3(tid);
-    int3 volDim = int3(int(pc.volDimX), int(pc.volDimY), int(pc.volDimZ));
-    if (any(voxel >= volDim)) return;
+    const uint3 dim = uint3(pc.volDimX, pc.volDimY, pc.volDimZ);
+    if (any(tid >= dim)) return;
 
-    // Voxel center -> world (matches inject_density).
-    float2 uv    = (float2(voxel.xy) + 0.5) / float2(volDim.xy);
-    float2 ndcXY = uv * 2.0 - 1.0;
-    float  viewZ = SliceToViewZ(voxel.z, ubo.nearZ, ubo.farZ);
-    float  vsZ   = -viewZ;
-    float  vsX   = ndcXY.x * (-vsZ) / ubo.projection[0][0];
-    float  vsY   = ndcXY.y * (-vsZ) / ubo.projection[1][1];
-    float3 worldPos     = mul(pc.invView, float4(float3(vsX, vsY, vsZ), 1.0)).xyz;
-    float3 viewDirWorld = normalize(worldPos - ubo.cameraPos);
+    uint seed = PcgHash((tid.z * dim.y + tid.y) * dim.x + tid.x) ^ PcgHash(ubo.geomTable.z * 2654435761u + 0x9E3779B9u);
 
-    float4 d4 = volDensity.Load(int4(voxel, 0));
-    float  density = d4.r;
-    float3 tint    = d4.gba;
-    if (density < 1e-4) { volInScatter[uint3(voxel)] = float4(0.0); return; }
+    // Jittered point inside the cell (slice 0 spans camera .. face 1; it samples [fogNear, face 1]).
+    const float3 cell  = float3(tid) + 0.5 + ubo.fogFrame.xyz;
+    const float2 uv    = cell.xy / float2(dim.xy);
+    const float  viewZ = FroxelZFromSlice(cell.z, ubo.fogGrid);
+    const float2 ndcXY = uv * 2.0 - 1.0;
+    const float3 vsPos = float3(ndcXY.x * viewZ / ubo.projection[0][0], ndcXY.y * viewZ / ubo.projection[1][1], -viewZ);
+    const float3 x     = mul(pc.invView, float4(vsPos, 1.0)).xyz;
+    const float3 v     = normalize(x - ubo.cameraPos);
 
-    float gAniso   = ubo.volTemporalParams.x;
-    int   sunSteps = int(ubo.volTemporalParams.z);
-    bool  rtFog    = ubo.volScatterParams.z > 0.5;
-
-    DirectionalLightData dl = LoadDirLight(g_Lights);
-
-    // Dir light: CSM/RT shadow x HG forward-scatter x density-aware sun absorption.
-    float3 dirContrib = float3(0.0);
-    if (dl.intensity > 0.0)
+    // Medium.
+    const Medium med = LoadMedium();
+    float  sigmaT = MediumActive() ? MediumExtinction(med, x.y) : 0.0;
+    float3 sigmaS = med.albedo * sigmaT;
+    AddFogVolumes(x, sigmaT, sigmaS);
+    const float noiseStrength = ubo.volNoiseParams.y;
+    if (noiseStrength > 1e-4 && sigmaT > 0.0)
     {
-        float shadow = rtFog ? (Visible(worldPos, -dl.direction, 1.0e30) ? 1.0 : 0.0)
-                             : SampleCSM(worldPos, SelectCascade(viewZ));
-        float phase  = HenyeyGreenstein(dot(dl.direction, -viewDirWorld), gAniso);
-        float sunAbs = SunFogTransmittance(worldPos, sunSteps);
-        dirContrib = dl.color * dl.intensity * shadow * phase * sunAbs;
+        const float3 uvw = (x + ubo.volNoiseWind.xyz * ubo.time) * ubo.volNoiseParams.x;
+        const float  n   = lerp(1.0 - noiseStrength, 1.0 + noiseStrength, volNoise3D.SampleLevel(uvw, 0.0).a);
+        sigmaT *= n; sigmaS *= n;
+    }
+    // invariant: a sample hidden behind the surface at its own pixel is never seen there, and outside a sealed room
+    // it would carry the light beyond the wall into every pixel of its froxel. It is marked (alpha = -1 - sigma_t, a
+    // sentinel no fp16 flush can lose) and skipped by the temporal filter, so a froxel averages only the samples the
+    // camera sees; no rays are spent on it.
+    uint2 depthSize; u_SceneDepth.GetDimensions(depthSize.x, depthSize.y);
+    const float depth = u_SceneDepth.Load(int3(int2(min(uv * float2(depthSize), float2(depthSize - 1u))), 0)).r;
+    if (depth < 1.0 && viewZ > FroxelDepthToViewZ(depth, ubo.nearZ, ubo.farZ))
+    {
+        volInScatter[tid] = float4(0.0, 0.0, 0.0, -1.0 - sigmaT);
+        return;
+    }
+    if (sigmaT < 1.0e-7) { volInScatter[tid] = float4(0.0); return; }
+
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    const float g = med.g;
+    float3 J = float3(0.0);
+
+    // Sun.
+    const DirectionalLightData dl = LoadDirLight(g_Lights);
+    if (dl.intensity > 0.0 && dl.volumetricScale > 0.0)
+    {
+        const float3 Ls = normalize(-dl.direction);
+        if (ubo.rtShadowParams.x < 0.5 || VisibleFrom(alpha, x, Ls, 1.0e30))   // x = the sun casts shadows
+            J += dl.color * dl.intensity * dl.volumetricScale * SunTransmittance(x) * PhaseHG(dot(Ls, v), g);
     }
 
-    // Clustered local lights through the shared light model x HG phase; shadowed only with RT fog.
-    float3 pointContrib = float3(0.0);
+    // Local lights: RIS with target = luminance of the unshadowed contribution. Cluster lights are enumerated
+    // (weight = target); the triangle draw weighs target / source pdf. Estimate = f(y) * wSum / target(y).
     {
-        uint  cid = ComputeClusterIDForVoxel(voxel.xy, viewZ);
-        uint2 lc  = g_ClusterGrid[cid];
+        float  wSum = 0.0;
+        uint   selIndex = 0xFFFFFFFFu; uint selUv = 0u; float selTarget = 0.0;
+        const uint2 lc = g_ClusterGrid[ClusterIndex(uv, viewZ)];
         for (uint j = 0u; j < lc.y; ++j)
         {
-            LocalLightData l = LoadLocalLight(g_Lights, g_LightIndex[lc.x + j]);
-            l.radius = 0.0;
-            LightSample ls = EvalLocalLight(l, 0u, worldPos);
-            if (all(ls.Li <= 0.0)) continue;
-            float phase = HenyeyGreenstein(dot(-ls.L, -viewDirWorld), gAniso);
-            if (rtFog && (l.flags & LOCAL_LIGHT_CAST_SHADOWS) != 0u
-                && !Visible(worldPos, ls.L, ls.dist - 2.0 * ubo.rtShadowParams.y)) continue;
-            pointContrib += ls.Li * phase;
+            const uint li = g_LightIndex[lc.x + j] & LIGHT_INDEX_MASK;
+            LocalLightData l = LoadLocalLight(g_Lights, li);
+            if (l.volumetricScale <= 0.0) continue;
+            l.radius = 0.0;   // the selection weight uses the centre; the chosen light shades with an area sample
+            const LightSample ls = EvalLocalLight(l, 0u, x);
+            const float t = Luminance(ls.Li) * l.volumetricScale * PhaseHG(dot(ls.L, v), g);
+            if (t <= 0.0) continue;
+            wSum += t;
+            if (RandFromSeed(seed) * wSum < t) { selIndex = li; selUv = 0u; selTarget = t; }
+        }
+        if (LightTriCount(g_Lights) > 0u && LightAliasCount(g_Lights) > 0u)
+        {
+            uint idx; uint uvp; float invSourcePdf;
+            DrawLightCandidate(g_Lights, seed, idx, uvp, invSourcePdf);
+            if ((idx & LIGHT_TYPE_TRI) != 0u && invSourcePdf > 0.0)
+            {
+                const LightSample ls = ReSampleLight(g_Lights, idx, uvp, x);
+                const float t = Luminance(ls.Li) * PhaseHG(dot(ls.L, v), g);
+                const float w = t * invSourcePdf;
+                if (w > 0.0)
+                {
+                    wSum += w;
+                    if (RandFromSeed(seed) * wSum < w) { selIndex = idx; selUv = uvp; selTarget = t; }
+                }
+            }
+        }
+        if (selIndex != 0xFFFFFFFFu && selTarget > 0.0)
+        {
+            const bool isTri = (selIndex & LIGHT_TYPE_TRI) != 0u;
+            float scale = 1.0;
+            uint  uvShade = selUv;
+            if (!isTri)
+            {
+                // A sphere light shades with a fresh area sample; its selection weight used the centre point.
+                const LocalLightData l = LoadLocalLight(g_Lights, selIndex);
+                scale = l.volumetricScale;
+                if (l.radius > 0.0) uvShade = PackUV(float2(RandFromSeed(seed), RandFromSeed(seed)));
+            }
+            const LightSample ls = ReSampleLight(g_Lights, selIndex, uvShade, x);
+            const bool isArea = LightSampleIsArea(g_Lights, selIndex);
+            if (!LightCastsShadow(g_Lights, selIndex) || VisibleFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)))
+                J += ls.Li * SegmentTransmittance(x, x + ls.L * ls.dist) * scale * PhaseHG(dot(ls.L, v), g)
+                   * (wSum / selTarget);
         }
     }
 
-    float3 inScatter = tint * (dirContrib + pointContrib);
+    // Sky: phase-sampled direction, unattenuated by the medium (it stands in for multiple scattering; exact in the
+    // albedo-1 furnace). Occluders return 0, so a sealed room stays dark.
+    if (ubo.fogScatter.w > 0.0 && SkyReady())
+    {
+        const float3 Lsky = SamplePhaseHG(v, g, float2(RandFromSeed(seed), RandFromSeed(seed)));
+        if (VisibleFrom(alpha, x, Lsky, 1.0e30))
+            J += SkyRadiance(Lsky) * ubo.fogScatter.w;
+    }
 
-    // 2nd-order multi-scatter: IBL ambient x albedo (survives in shadow).
-    float msK = ubo.heightFogParams.w;
-    if (msK > 0.0)
-        inScatter += irradianceMap.SampleLevel(float3(0.0, 1.0, 0.0), 0.0).rgb * ubo.iblIntensity * msK * tint;
-
-    // Artistic post-canonical multiplier (UE5/Frostbite knob; energy non-conserving by design).
-    inScatter *= ubo.volScatterParams.x;
-
-    volInScatter[uint3(voxel)] = float4(inScatter, 0.0);
+    // Clamped below fp16 max: one overflowing froxel would otherwise stay in the history until a view reset.
+    const float3 S = min(sigmaS * J * ubo.fogScatter.x, float3(60000.0));
+    volInScatter[tid] = float4(all(S == S) ? S : float3(0.0), sigmaT);
 }

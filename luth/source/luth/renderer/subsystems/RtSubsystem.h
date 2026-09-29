@@ -26,7 +26,7 @@ namespace Luth
     //   - Sun-shadow pass: rt_sun_shadows.comp (rayQuery-in-compute) on VKComputePipeline, cutout
     //     alpha-tested via material_bindings_rt.slang (Set 3 Material + Set 4 bindless). No SBT/miss surface.
     //   - AddRtSunShadowsPass on AsyncCompute (writes per-view R8 shadow mask). Consumed by
-    //     pbr.frag (Set 3 binding 4) when ShadowingMode::RtShadows is active.
+    //     the forward pass (Set 3 binding 4).
     class RtSubsystem
     {
     public:

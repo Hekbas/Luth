@@ -11,7 +11,7 @@
 #include "luth/core/types/LuthMath.h"
 #include "luth/core/types/LuthTypes.h"
 #include "luth/core/UUID.h"
-#include "luth/renderer/lighting/LightTypes.h"  // ShadowingMode
+#include "luth/renderer/lighting/LightTypes.h"
 #include "luth/scene/SceneEnvironment.h"
 #include "luth/renderer/lighting/SkyExtraction.h"
 
@@ -72,18 +72,11 @@ namespace Luth
         Vec3 color{ 1.0f };
         f32  intensity = 1.0f;
         bool castShadows = false;
-        Vec4 shadowBias{ 0.0f };
-        Vec4 shadowNormalBias{ 0.0f };
-        f32  splitLambda = 0.5f;
-        f32  shadowDistance = 100.0f;
-        bool stabilizeCascades = false;
-        f32  cascadeBlendWidth = 0.0f;
-        bool debugVisualizeCascades = false;
 
-        // RT-shadow toggle + bias (consumed when shadowing == RtShadows).
-        ShadowingMode shadowing       = ShadowingMode::RtShadows;
+        // RT shadow-ray origin offsets.
         f32           rtOriginEpsilon = 0.001f;
         f32           rtNormalEpsilon = 0.05f;
+        f32           volumetricScattering = 1.0f;
     };
 
     struct PointLightSnapshot
@@ -95,6 +88,7 @@ namespace Luth
         f32  radius = 0.0f;
         u32  entity = 0;          // light identity for stable GPU slots (LightGatherer)
         bool castShadows = true;
+        f32  volumetricScattering = 1.0f;
     };
 
     struct SpotLightSnapshot
@@ -109,6 +103,7 @@ namespace Luth
         f32  radius = 0.0f;
         u32  entity = 0;                       // light identity for stable GPU slots (LightGatherer)
         bool castShadows = true;
+        f32  volumetricScattering = 1.0f;
     };
 
     // ---- Volumetric fog snapshots ----

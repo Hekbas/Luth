@@ -1,11 +1,11 @@
-// Volumetric fog debug viz. Mode 0 = density heat-map (R x scale); mode 1 = in-scatter HDR radiance
-// (log10-encoded). Both derive the per-fragment Wronski slice from SceneDepth and read the 3D atlas at
-// (screenUV, sliceW). Alpha-blended onto LDR. see arch/rendering-pipeline.md
+// Volumetric fog debug viz. Mode 0 = extinction heat-map (sigma_t x scale) at the surface's slice; mode 1 = the
+// integrated in-scatter in front of the surface (log10-encoded). Alpha-blended onto LDR. see arch/rendering-pipeline.md
 import globals;
+import froxel;
 
 [[vk::binding(0, 1)]] Sampler2D u_SceneDepth;
-[[vk::binding(1, 1)]] Sampler3D u_VolDensity;
-[[vk::binding(2, 1)]] Sampler3D u_VolInScatter;
+[[vk::binding(1, 1)]] Sampler3D u_VolFiltered;     // (S, sigma_t)
+[[vk::binding(2, 1)]] Sampler3D u_VolIntegrated;   // (in-scatter, transmittance)
 
 struct PC
 {
@@ -29,20 +29,17 @@ float4 main([[vk::location(0)]] float2 v_TexCoord, float4 fragCoord : SV_Positio
     float ndcDepth = u_SceneDepth.Sample(v_TexCoord).r;
     if (ndcDepth >= 0.9999) return float4(0.0);   // sky -> skip
 
-    // Inverse of glm::perspectiveRH_ZO (Vulkan depth range 0..1).
-    float viewZ  = (ubo.nearZ * ubo.farZ) / (ndcDepth * (ubo.nearZ - ubo.farZ) + ubo.farZ);
-    float sliceW = clamp(log(max(viewZ, ubo.nearZ) / ubo.nearZ) / log(ubo.farZ / ubo.nearZ), 0.0, 1.0);
-    float3 uvw = float3(v_TexCoord, sliceW);
-
+    const float viewZ = FroxelDepthToViewZ(ndcDepth, ubo.nearZ, ubo.farZ);
     if (pc.mode == 0u)
     {
-        float d = u_VolDensity.Sample(uvw).r * pc.scale;
+        const float s = clamp(FroxelSliceFromZ(viewZ, ubo.fogGrid), 0.5, ubo.fogGrid.w - 0.5);
+        float d = u_VolFiltered.Sample(float3(v_TexCoord, s / ubo.fogGrid.w)).a * pc.scale;
         return float4(HeatColor(clamp(d, 0.0, 1.0)), pc.overlayAlpha);
     }
     else
     {
         // In-scatter is HDR; log10-encode for diagnostic spread.
-        float3 s = u_VolInScatter.Sample(uvw).rgb * pc.scale;
+        float3 s = FroxelLookup(u_VolIntegrated, v_TexCoord, viewZ, 0.0).rgb * pc.scale;
         float3 log_s = log(s + float3(1.0)) * 0.434;  // log10(s+1)
         return float4(clamp(log_s, float3(0.0), float3(1.0)), pc.overlayAlpha);
     }

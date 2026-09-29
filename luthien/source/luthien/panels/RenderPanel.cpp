@@ -387,6 +387,34 @@ namespace Luth
                         else
                             ImGui::TextDisabled("none");
                         ImGui::PopItemWidth();
+                        // Participating medium: scene-owned like the sky, rendered by the fog and the path tracer.
+                        ImGui::Spacing();
+                        {
+                            bool on = env.fog.enabled;
+                            if (UI::Property("Fog", on)) { env.fog.enabled = on; commitEnv("Toggle Fog", "fog.enabled", !on); }
+                            Tip("The scene's height fog. Physically parametrized; the path tracer renders the same medium.");
+                        }
+                        envFloat("Fog Extinction (1/m)", "fog.extinction", env.fog.extinction, 0.001f, 0.0f, 10.0f);
+                        Tip("Extinction at the base height. Visibility distance ~ 3.912 / extinction (0.02 = ~200 m).");
+                        envFloat("Fog Base Height (m)", "fog.baseHeight", env.fog.baseHeight, 0.1f, -10000.0f, 10000.0f);
+                        envFloat("Fog Height Falloff (1/m)", "fog.falloff", env.fog.falloff, 0.001f, 0.0f, 10.0f);
+                        Tip("Density halves every ln(2) / falloff metres above the base. 0 = homogeneous.");
+                        envFloat("Fog Height (m)", "fog.height", env.fog.height, 1.0f, 0.0f, 100000.0f);
+                        Tip("No medium above base height + this.");
+                        {
+                            Vec3 before = env.fog.albedo;
+                            const UI::EditState st = UI::PropertyColorLinear("Fog Albedo", env.fog.albedo);
+                            Vec3 pre;
+                            if (st.changed && !UI::TryGetItemPreEdit<Vec3>(st.itemId, pre)) UI::SaveItemPreEdit<Vec3>(st.itemId, before);
+                            if (st.committed)
+                            {
+                                const Vec3 o = UI::TryGetItemPreEdit<Vec3>(st.itemId, pre) ? UI::ConsumeItemPreEdit<Vec3>(st.itemId) : before;
+                                commitEnv("Change Fog Albedo", "fog.albedo", Reflect::json::array({ o.x, o.y, o.z }));
+                            }
+                            Tip("Single-scattering albedo (scattering / extinction). Water fog ~0.95-1.");
+                        }
+                        envFloat("Fog Anisotropy (g)", "fog.anisotropy", env.fog.anisotropy, 0.01f, -0.95f, 0.95f);
+                        Tip("Henyey-Greenstein g. 0 isotropic; water fog ~0.85 (strong forward glow around lights).");
                     }
                     UI::Property("Volumetric Fog", vrs.enableVolumetricFog);
                     Tip("Master toggle for the froxel fog pass.");
@@ -405,56 +433,31 @@ namespace Luth
                     UI::EndProperties();
                 }
                 if (UI::BeginProperties("VolumetricQuality", k_LabelWeight)) {
-                    const char* kQualities[] = { "Low (80x45x64)", "Medium (160x90x128)", "High (240x135x192)" };
+                    const char* kQualities[] = { "Low (96x54x48)", "Medium (160x90x64)", "High (160x90x128)" };
                     int qIdx = static_cast<int>(vs.quality);
                     if (UI::PropertyCombo("Quality", qIdx, kQualities, IM_ARRAYSIZE(kQualities)))
                         vs.quality = static_cast<VolumetricSettings::Quality>(qIdx);
-                    ReallocHint("Atlas resolution preset. High uses ~50 MB GPU per view.");
+                    ReallocHint("Froxel grid. High is 3 x 14.7 MB per view.");
+                    UI::Property("Near (m)", vs.fogNear, 0.05f, 0.05f, 10.0f);
+                    UI::Property("Far (m)", vs.fogFar, 1.0f, 1.0f, 2000.0f);
+                    Tip("Froxel range. Past it the medium is integrated in closed form, unshadowed.");
                     UI::EndProperties();
                 }
                 if (UI::BeginProperties("VolumetricInScatter", k_LabelWeight)) {
-                    UI::Property("Anisotropy (g)", vs.anisotropy, 0.01f, -0.99f, 0.99f);
-                    Tip("Henyey-Greenstein phase parameter. 0 = isotropic; positive = forward scatter (god rays).");
-                    UI::Property("Scattering Intensity", vs.scatteringIntensity, 0.5f, 0.0f, 100.0f);
-                    Tip("Artistic multiplier on total in-scatter. 1.0 = energy-conserving; 10-50 = visible at default scenes.");
-                    UI::Property("Multi-Scatter", vs.multiScatterIntensity, 0.01f, 0.0f, 1.0f);
-                    Tip("2nd-order multi-scatter - lifts shadowed fog that single-scatter leaves black.");
-                    UI::Property("Sky Fog Strength", vs.skyFogStrength, 0.01f, 0.0f, 1.0f);
-                    UI::Property("Sun Absorption Steps", vs.sunFogAbsorptionSteps, 0, 16);
-                    Tip("Sun light-path absorption ray-march steps. 0 = disabled; 4 = quality default.");
-                    UI::Property("RT Shadows", vs.rtShadows);
-                    Tip("Ray-traced fog shadows (one ray per froxel per cluster light + sun). Costly - showcase only.");
-                    UI::EndProperties();
-                }
-                if (UI::BeginProperties("VolumetricTemporal", k_LabelWeight)) {
-                    UI::Property("Temporal Blend (alpha)", vs.temporalAlpha, 0.005f, 0.0f, 1.0f);
-                    Tip("Fresh-sample weight in the resolve blend. Wronski recommends 0.05 (95% history).");
+                    UI::Property("Scattering Intensity", vs.scatteringIntensity, 0.01f, 0.0f, 100.0f);
+                    Tip("Art scale on all fog in-scatter. 1 = physical. Per-light scales live on the lights.");
+                    UI::Property("Sky Scattering", vs.skyScattering, 0.01f, 0.0f, 100.0f);
+                    Tip("Art scale on the sky's in-scatter (traced sky visibility). 0 skips its ray.");
+                    UI::Property("Temporal Alpha", vs.temporalAlpha, 0.005f, 0.01f, 1.0f);
+                    Tip("Weight of the fresh froxel sample. Lower = smoother, slower to respond (~1 / alpha frames).");
                     UI::Property("Blue-Noise Dither", vs.blueNoiseDither);
-                    Tip("Jitters atlas slice with Roberts R2 noise to break Z-banding. Needs TAA on to integrate cleanly.");
                     UI::EndProperties();
                 }
                 if (UI::BeginProperties("VolumetricNoise", k_LabelWeight)) {
                     UI::Property("Noise Scale",    vs.noiseScale,    0.005f, 0.001f, 1.0f);
-                    Tip("World-space frequency (1/m). Larger = smaller clumps.");
+                    Tip("World-space frequency (1/m). Larger = smaller clumps. Raster only (art layer).");
                     UI::Property("Noise Strength", vs.noiseStrength, 0.01f,  0.0f,   1.0f);
                     UI::Property("Wind (m/s)",     vs.noiseWind,     0.05f);
-                    UI::EndProperties();
-                }
-                if (UI::BeginProperties("VolumetricDistanceFog", k_LabelWeight)) {
-                    UI::Property      ("Distance Fog",     vs.distanceFogEnabled);
-                    UI::PropertyColor ("  Color",          vs.distanceFogColor);
-                    UI::Property      ("  Density",        vs.distanceFogDensity,    0.001f, 0.0f,  1.0f);
-                    Tip("Extinction coefficient (1/m). Haze 0.005-0.02, light fog 0.05-0.1, dense 0.2+.");
-                    UI::Property      ("  Start (m)",      vs.distanceFogStart,      0.5f,   0.0f,  1000.0f);
-                    UI::Property      ("  Max Opacity",    vs.distanceFogMaxOpacity, 0.01f,  0.0f,  1.0f);
-                    UI::EndProperties();
-                }
-                if (UI::BeginProperties("VolumetricHeightFog", k_LabelWeight)) {
-                    UI::Property      ("Height Fog",       vs.heightFogEnabled);
-                    UI::PropertyColor ("  Color",          vs.heightFogColor);
-                    UI::Property      ("  Density",        vs.heightFogDensity,     0.001f, 0.0f,  1.0f);
-                    UI::Property      ("  Ref Height (m)", vs.heightFogRefHeight,   0.1f,  -1000.0f, 1000.0f);
-                    UI::Property      ("  Falloff",        vs.heightFogFalloff,     0.01f,  0.001f, 5.0f);
                     UI::EndProperties();
                 }
                 if (UI::BeginProperties("VolumetricViz", k_LabelWeight)) {

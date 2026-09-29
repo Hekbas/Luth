@@ -51,7 +51,7 @@ Lightweight handle wrapper: `entt::entity` handle + `Scene*` back-reference. Cop
 | Component | Fields |
 |-----------|--------|
 | **MeshRenderer** | `ModelUUID`, `MeshIndex`, `MaterialUUID`, `isSkinned` |
-| **DirectionalLight** | `Color`, `Intensity`, `CastShadows`, `ShadowBias` |
+| **DirectionalLight** | `Color`, `Intensity`, `CastShadows`, RT epsilons, `VolumetricScattering` |
 | **PointLight** | `Color`, `Intensity`, `Range` |
 
 ### Other
@@ -102,8 +102,8 @@ Drives `JPH::PhysicsSystem` for the active scene. EnTT signal-driven body + char
 - Calls `LightingSystem::UpdateFor` then `RenderPipeline::Execute` each frame.
 
 ### LightingSystem (since rendering-system-slim v2.6.0)
-- Owns `LightGatherer` (ECS → `LightUniforms`) and `CascadeBuilder` (PSSM cascade fit).
-- `UpdateFor(registry, camera)` is invoked from `RenderingSystem::Update` (its `ISystem::Update` is a no-op); `RenderingSystem` then hands the outputs to `RenderPipeline::UploadLightUBO` + `UpdateGlobalUniforms`.
+- Owns `LightGatherer` (ECS → the light buffer), the emissive and fog-volume gatherers.
+- `UpdateFor(snapshot, ...)` is invoked from `RenderingSystem::Update` (its `ISystem::Update` is a no-op); `RenderingSystem` then hands the outputs to `RenderPipeline::UploadLightUBO` + `UpdateGlobalUniforms`.
 
 ### PickingSystem (since rendering-system-slim v2.6.0)
 - Owns the single-pixel Vulkan readback from the `EntityID` target + the `RequestPick`/`HasResult`/`ConsumeResult` state.
@@ -133,7 +133,7 @@ LuthShot `--set` and the editor control channel.
 - **Load** builds a default `T`, applies the record and then `emplace_or_replace`s it, so EnTT `on_construct`
   listeners (PhysicsSystem) always see loaded values. A missing key keeps the struct default, or an explicit
   `LoadDefault` where the historical loader used a different fallback (unmigrated light intensity 1.0,
-  `playing` false, the pre-cascade scalar shadow bias).
+  `playing` false).
 - **`patch`** sets `IsDirty` when the component has one and fires `registry.patch<T>` (physics rebuilds).
 - **`ComponentRegistry::Apply`** writes a partial JSON object onto a live component (editor undo, paste,
   tools); **`PropertyAccess`** resolves `<entity>:<Component>.<field.path>` and `scene:environment.<path>`.

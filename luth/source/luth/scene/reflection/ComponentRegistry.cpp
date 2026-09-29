@@ -222,26 +222,14 @@ namespace Luth::Reflect
             }
             {
                 auto& c = Add<DirectionalLight>(out, "DirectionalLight", "directionalLight", "Directional Light");
-                auto csm = [](const DirectionalLight& l) { return l.Shadowing == ShadowingMode::RasterCSM; };
-                auto rt  = [](const DirectionalLight& l) { return l.Shadowing == ShadowingMode::RtShadows; };
                 TypeBuilder<DirectionalLight>(c)
                     .Field<&DirectionalLight::Color>("color", "Color", Default | Color)
                     .Field<&DirectionalLight::Intensity>("intensity", "Illuminance (lux)").Range(50.0f, 0.0f, 2.0e5f)
                         .LoadDefault(1.0f)
                     .Field<&DirectionalLight::CastShadows>("castShadows", "Cast Shadows")
-                    .Field<&DirectionalLight::Shadowing>("shadowing", "Shadowing")
-                        .Enum({ { "Raster CSM", 0 }, { "RT Shadows", 1 } })
-                    .Field<&DirectionalLight::ShadowOrthoSize>("shadowOrthoSize", "Shadow Size").Range(1.0f, 10.0f, 2000.0f).VisibleIf(csm)
-                    .Field<&DirectionalLight::ShadowDistance>("shadowDistance", "Shadow Distance").Range(1.0f, 10.0f, 2000.0f).VisibleIf(csm)
-                    .Field<&DirectionalLight::SplitLambda>("splitLambda", "Split Lambda").Range(0.01f, 0.0f, 1.0f).VisibleIf(csm)
-                    .Field<&DirectionalLight::ShadowBias>("shadowBias", "Shadow Bias").Range(0.0001f, 0.0f, 0.05f).VisibleIf(csm)
-                        .LoadDefault(0.005f)   // pre-cascade scenes: one bias for every cascade
-                    .Field<&DirectionalLight::ShadowNormalBias>("shadowNormalBias", "Normal Bias (texels)").Range(0.1f, 0.0f, 10.0f).VisibleIf(csm)
-                    .Field<&DirectionalLight::StabilizeCascades>("stabilizeCascades", "Stabilize Cascades").VisibleIf(csm)
-                    .Field<&DirectionalLight::CascadeBlendWidth>("cascadeBlendWidth", "Blend Width").Range(0.01f, 0.0f, 1.0f).VisibleIf(csm)
-                    .Field<&DirectionalLight::DebugVisualizeCascades>("debugVisualizeCascades", "Show Cascades").VisibleIf(csm)
-                    .Field<&DirectionalLight::RtOriginEpsilon>("rtOriginEpsilon", "RT Origin Epsilon").Range(0.0001f, 0.0f, 0.01f).VisibleIf(rt)
-                    .Field<&DirectionalLight::RtNormalEpsilon>("rtNormalEpsilon", "RT Normal Epsilon").Range(0.001f, 0.0f, 0.5f).VisibleIf(rt);
+                    .Field<&DirectionalLight::RtOriginEpsilon>("rtOriginEpsilon", "RT Origin Epsilon").Range(0.0001f, 0.0f, 0.01f)
+                    .Field<&DirectionalLight::RtNormalEpsilon>("rtNormalEpsilon", "RT Normal Epsilon").Range(0.001f, 0.0f, 0.5f)
+                    .Field<&DirectionalLight::VolumetricScattering>("volumetricScattering", "Volumetric Scattering").Range(0.01f, 0.0f, 100.0f);
             }
             {
                 auto& c = Add<PointLight>(out, "PointLight", "pointLight", "Point Light");
@@ -250,7 +238,8 @@ namespace Luth::Reflect
                     .Field<&PointLight::Intensity>("intensity", "Intensity (cd)").Range(50.0f, 0.0f, 1.0e7f).LoadDefault(1.0f)
                     .Field<&PointLight::Range>("range", "Range").Range(0.1f, 0.0f, 10000.0f)
                     .Field<&PointLight::Radius>("radius", "Radius (m)").Range(0.01f, 0.0f, 100.0f)
-                    .Field<&PointLight::CastShadows>("castShadows", "Cast Shadows");
+                    .Field<&PointLight::CastShadows>("castShadows", "Cast Shadows")
+                    .Field<&PointLight::VolumetricScattering>("volumetricScattering", "Volumetric Scattering").Range(0.01f, 0.0f, 100.0f);
             }
             {
                 auto& c = Add<SpotLight>(out, "SpotLight", "spotLight", "Spot Light");
@@ -261,7 +250,8 @@ namespace Luth::Reflect
                     .Field<&SpotLight::InnerConeAngleDeg>("innerCone", "Inner Cone").Range(0.5f, 0.0f, 89.9f)
                     .Field<&SpotLight::OuterConeAngleDeg>("outerCone", "Outer Cone").Range(0.5f, 0.0f, 89.9f)
                     .Field<&SpotLight::Radius>("radius", "Radius (m)").Range(0.01f, 0.0f, 100.0f)
-                    .Field<&SpotLight::CastShadows>("castShadows", "Cast Shadows");
+                    .Field<&SpotLight::CastShadows>("castShadows", "Cast Shadows")
+                    .Field<&SpotLight::VolumetricScattering>("volumetricScattering", "Volumetric Scattering").Range(0.01f, 0.0f, 100.0f);
             }
             {
                 auto& c = Add<FogVolume>(out, "FogVolume", "fogVolume", "Fog Volume");

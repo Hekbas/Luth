@@ -50,7 +50,7 @@ namespace Luth
         }
 
         // Allocate a fresh ArchivedImage matching the source's subresource extent.
-        // For per-layer imports (e.g. cascade slice) the archive is sized to layerCount layers.
+        // For per-layer imports the archive is sized to layerCount layers.
         u32 AllocateArchiveImage(VkDevice device, VmaAllocator /*allocator*/,
                                   const RG::RenderGraph::ResourceNode& src,
                                   RG::CapturedFrame& frame)

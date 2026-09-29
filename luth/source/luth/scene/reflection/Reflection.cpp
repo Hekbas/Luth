@@ -151,7 +151,33 @@ namespace Luth::Reflect
              .Property<f32>("exposure.ev100", "EV100",
                     [](const SceneEnvironment& e) { return e.exposure.ev100; },
                     [](SceneEnvironment& e, f32 v) { e.exposure.ev100 = v; })
-                .Range(0.05f, -10.0f, 25.0f);
+                .Range(0.05f, -10.0f, 25.0f)
+             .Property<bool>("fog.enabled", "Fog",
+                    [](const SceneEnvironment& e) { return e.fog.enabled; },
+                    [](SceneEnvironment& e, bool v) { e.fog.enabled = v; })
+             .Property<f32>("fog.extinction", "Fog Extinction (1/m)",
+                    [](const SceneEnvironment& e) { return e.fog.extinction; },
+                    [](SceneEnvironment& e, f32 v) { e.fog.extinction = v; })
+                .Range(0.001f, 0.0f, 10.0f)
+             .Property<f32>("fog.baseHeight", "Fog Base Height (m)",
+                    [](const SceneEnvironment& e) { return e.fog.baseHeight; },
+                    [](SceneEnvironment& e, f32 v) { e.fog.baseHeight = v; })
+                .Range(0.1f, -10000.0f, 10000.0f)
+             .Property<f32>("fog.falloff", "Fog Height Falloff (1/m)",
+                    [](const SceneEnvironment& e) { return e.fog.falloff; },
+                    [](SceneEnvironment& e, f32 v) { e.fog.falloff = v; })
+                .Range(0.001f, 0.0f, 10.0f)
+             .Property<f32>("fog.height", "Fog Height (m)",
+                    [](const SceneEnvironment& e) { return e.fog.height; },
+                    [](SceneEnvironment& e, f32 v) { e.fog.height = v; })
+                .Range(1.0f, 0.0f, 100000.0f)
+             .Property<Vec3>("fog.albedo", "Fog Albedo",
+                    [](const SceneEnvironment& e) { return e.fog.albedo; },
+                    [](SceneEnvironment& e, Vec3 v) { e.fog.albedo = v; }, Default | Color)
+             .Property<f32>("fog.anisotropy", "Fog Anisotropy (g)",
+                    [](const SceneEnvironment& e) { return e.fog.anisotropy; },
+                    [](SceneEnvironment& e, f32 v) { e.fog.anisotropy = v; })
+                .Range(0.01f, -0.95f, 0.95f);
             return t;
         }();
         return info;

@@ -100,34 +100,16 @@ namespace Luth::RG
                     maxDraw = childLast;
             }
             node.lastDrawIndex = maxDraw;
-            // Surface a badge on empty Pass/Cascade nodes so users can tell "no models in scene" from
+            // Surface a badge on empty Pass nodes so users can tell "no models in scene" from
             // "click for output." Skip on the root ("Frame") and on Group nodes that contain only empty children.
             if (maxDraw == UINT32_MAX &&
-                (node.kind == EventNodeKind::Pass || node.kind == EventNodeKind::Cascade))
+                node.kind == EventNodeKind::Pass)
             {
                 node.label += "  (no draws)";
             }
             return maxDraw;
         }
 
-        // Map "ShadowPass.C0" / "ShadowPass.C12" / etc. to its trailing integer.
-        // Returns -1 if the trailing characters are not a non-negative integer.
-        int CascadeIndexFromName(const std::string& name)
-        {
-            constexpr const char* k_Prefix = "ShadowPass.C";
-            const size_t prefixLen = std::char_traits<char>::length(k_Prefix);
-            if (name.compare(0, prefixLen, k_Prefix) != 0) return -1;
-            if (name.size() == prefixLen) return -1;
-
-            int v = 0;
-            for (size_t i = prefixLen; i < name.size(); ++i)
-            {
-                char c = name[i];
-                if (c < '0' || c > '9') return -1;
-                v = v * 10 + (c - '0');
-            }
-            return v;
-        }
     } // anonymous
 
     EventNode BuildEventTree(const CapturedFrame& frame)
@@ -139,13 +121,12 @@ namespace Luth::RG
         // invariant: root order matches graph-execution order regardless of group encounter order.
         struct Entry
         {
-            EventNode node;       // pass / cascade / group
+            EventNode node;       // pass / group
             u32       sortKey;    // for groups, min graphPassIndex across members
         };
         std::vector<Entry> entries;
         entries.reserve(frame.passes.size());
 
-        int shadowsEntryIdx = -1;
         int cullEntryIdx    = -1;
         int gtaoEntryIdx    = -1;
 
@@ -156,33 +137,6 @@ namespace Luth::RG
             EventNode passNode = BuildPassNode(frame, pi);
 
             // ---- Group routing (explicit prefix registry, not split-on-dot) ----
-            int cascadeIdx = CascadeIndexFromName(pass.name);
-            if (cascadeIdx >= 0)
-            {
-                if (shadowsEntryIdx < 0)
-                {
-                    EventNode g;
-                    g.kind  = EventNodeKind::Group;
-                    g.label = "Shadows";
-                    entries.push_back({ std::move(g), graphIdx });
-                    shadowsEntryIdx = (int)entries.size() - 1;
-                }
-                else if (graphIdx < entries[shadowsEntryIdx].sortKey)
-                {
-                    entries[shadowsEntryIdx].sortKey = graphIdx;
-                }
-                passNode.kind         = EventNodeKind::Cascade;
-                passNode.archiveLayer = cascadeIdx;
-                // "Cascade N (a-b m)"; splits cover [prev_split..this_split].
-                // First cascade starts at the camera's near plane (~0.1 m).
-                const float prevSplit = (cascadeIdx == 0) ? 0.1f : frame.cascadeSplitsViewZ[cascadeIdx - 1];
-                const float thisSplit = frame.cascadeSplitsViewZ[cascadeIdx];
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "Cascade %d  (%.1f-%.1f m)", cascadeIdx, prevSplit, thisSplit);
-                passNode.label = buf;
-                entries[shadowsEntryIdx].node.children.push_back(std::move(passNode));
-                continue;
-            }
 
             if (pass.name.compare(0, 12, "FrustumCull.") == 0)
             {

@@ -134,14 +134,13 @@ namespace Luth
                 currentProj[1][1] *= -1.0f;
                 Mat4 currentViewProj = currentProj * m_CameraParams.view;
 
-                // Camera motion only: sky and exposure now live on the scene, and cascade splits / shadow
-                // bias would need the lighting system to recompute during Frozen; out of scope.
+                // Camera motion only: sky and exposure live on the scene.
                 cameraMoved = std::memcmp(&currentViewProj, &m_FrameDebugger.capturedFrame.captureViewProj,
                                           sizeof(Mat4)) != 0;
 
-                // Throttle to ~10 Hz at 60 fps. Per-recapture GPU work (~10 vkCmdCopyImage + barriers,
-                // mostly cascade depth) saturates mid-tier GPUs at frame rate; 6x less keeps the editor
-                // smooth without visibly stale overlays.
+                // Throttle to ~10 Hz at 60 fps. Per-recapture GPU work (~10 vkCmdCopyImage + barriers)
+                // saturates mid-tier GPUs at frame rate; 6x less keeps the editor smooth without visibly
+                // stale overlays.
                 static constexpr u64 k_AutoRecaptureMinIntervalFrames = 6;
                 if (cameraMoved)
                 {
@@ -183,10 +182,10 @@ namespace Luth
         // BuildGPUObjectBuffer so gpuObjectIndex/entityIndex reference the freshly populated indirect buffer.
         m_DrawListBuilder.Build(snapshot, m_Pipeline->GetEntityToSSBOIndex(), m_DrawList);
 
-        // LightGatherer + CSM fit. Set 3 is per-view now (cluster grid + light index differ per
-        // view), so the LightSSBO upload + Set 3 binding writes happen inside BuildGraph per view.
+        // Light gathering is view-independent; the LightSSBO upload + Set 3 writes happen per view in BuildGraph
+        // (cluster grid + light index differ per view).
         if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
-            lighting->UpdateFor(snapshot, m_CameraParams, m_EmissiveLightSettings, m_RestirSettings.enabled);
+            lighting->UpdateFor(snapshot, m_EmissiveLightSettings, m_RestirSettings.enabled);
 
         // Primary view: always rendered, emits the per-frame ImGui pass.
         RenderView sceneView;
@@ -237,13 +236,7 @@ namespace Luth
         if (!view.targets || Renderer::GetBackend()->GetAPI() != RenderBackend::API::Vulkan)
             return false;
 
-        // Cascade fit is camera-dependent so this refits per view (~1 ms GPU with game panel open;
-        // frustum-union fit is backlog). m_Lights was already gathered once in Update before this loop;
-        // UpdateFor here only needs the cascade rebuild for view.camera. (Re-gathering m_Lights from
-        // the same snapshot is idempotent; left as a no-cost guard against future signature drift.)
         auto* lighting = SystemRegistry::GetSystem<LightingSystem>();
-        lighting->UpdateFor(Renderer::GetFrameData()->RenderFrame().Snapshot, view.camera,
-                            m_EmissiveLightSettings, m_RestirSettings.enabled);
 
         // Must precede the per-view UBO writes below; they read m_CurrentViewResources, which PrepareForTargets sets.
         m_Pipeline->PrepareForTargets(*view.targets);
@@ -256,7 +249,7 @@ namespace Luth
 
         // Light UBO (Set 3) is hoisted to Update: view-independent, and a single global Set 3 would
         // race across views otherwise.
-        m_Pipeline->UpdateGlobalUniforms(view.camera, lighting->GetCascades(), lighting->GetShadowParams());
+        m_Pipeline->UpdateGlobalUniforms(view.camera, lighting->GetShadowParams());
         m_Pipeline->UpdatePostProcessUBO();
         m_Pipeline->UpdateGTAOUBO();
 

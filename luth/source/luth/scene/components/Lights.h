@@ -3,7 +3,6 @@
 #include "luth/renderer/PhotometricUnits.h"
 
 #include "luth/core/types/LuthMath.h"
-#include "luth/renderer/lighting/LightTypes.h"  // ShadowingMode enum
 
 namespace Luth::Component
 {
@@ -11,24 +10,12 @@ namespace Luth::Component
         Vec3 Color = Vec3(1.0f);
         float Intensity = Units::kLegacyUnitScale;   // illuminance at normal incidence, lux
         bool CastShadows = true;
-        float ShadowOrthoSize = 200.0f;
-        float ShadowDistance = 200.0f;
 
-        // Sun-shadow path. Default RT; CSM kept as opt-in compare mode (see ShadowingMode).
-        ShadowingMode Shadowing = ShadowingMode::RtShadows;
-
-        // Cascaded Shadow Map tunables (consumed when Shadowing == RasterCSM).
-        float SplitLambda = 0.5f;                                        // 0 = uniform, 1 = logarithmic (practical split)
-        float ShadowBias[4]       = { 0.005f, 0.008f, 0.012f, 0.02f };   // per-cascade constant depth bias (NDC)
-        float ShadowNormalBias[4] = { 1.0f, 1.0f, 1.0f, 1.0f };          // per-cascade normal offset (shader scales by texel size)
-        bool  StabilizeCascades = true;                                  // texel-snap ortho origin to kill shimmer
-        float CascadeBlendWidth = 0.2f;                                  // fraction of slice depth for cross-cascade blend (0-1)
-        bool  DebugVisualizeCascades = false;                            // tint fragments by cascade index
-
-        // RT-shadow tunables (consumed when Shadowing == RtShadows). World-space epsilons differ
-        // semantically from the CSM NDC biases above; kept as separate fields to avoid overload.
+        // Ray-traced sun shadows: world-space origin offsets for every RT shadow ray.
         float RtOriginEpsilon  = 0.001f;
         float RtNormalEpsilon  = 0.05f;
+
+        float VolumetricScattering = 1.0f;   // art scale on this light's fog in-scatter (1 = physical)
     };
 
     // Range bounds influence, not brightness; Radius > 0 makes a sphere light of the same power.
@@ -38,6 +25,7 @@ namespace Luth::Component
         float Range = 350.0f;
         float Radius = 0.0f;                         // metres
         bool  CastShadows = true;
+        float VolumetricScattering = 1.0f;           // art scale on this light's fog in-scatter (1 = physical)
     };
 
     // Beam direction is the entity's -Z axis (same convention as DirectionalLight). Cone angles are
@@ -50,5 +38,6 @@ namespace Luth::Component
         float OuterConeAngleDeg = 45.0f;
         float Radius = 0.0f;                         // metres
         bool  CastShadows = true;
+        float VolumetricScattering = 1.0f;           // art scale on this light's fog in-scatter (1 = physical)
     };
 }

@@ -2,59 +2,26 @@
 
 #include "luth/core/types/LuthMath.h"
 
+#include <cmath>
+
 namespace Luth
 {
-    // CPU authoring values for global volumetric parameters. Mirrored each frame into the Global UBO
-    // (distance fog + height fog + multi-scatter scalar) so the composite + inject shaders can read
-    // them without a separate binding. Persisted alongside PostProcessSettings on the project.
+    // Froxel fog rendering controls (project render.json). The medium itself is the scene's
+    // (SceneEnvironment::Fog), shared with the path tracer; everything here only shapes how the raster renders it.
     struct VolumetricSettings
     {
-        // Exponential distance extinction (camera->fragment). sigma_t in 1/m (Beer-Lambert);
-        // integrate's (1 - exp(-sigma_t * dt)) supplies the slice integral.
-        // Typical: atmospheric haze 0.005-0.02, light fog 0.05-0.1, dense fog 0.2+.
-        bool distanceFogEnabled    = true;
-        f32  distanceFogDensity    = 0.1f;
-        f32  distanceFogStart      = 0.0f;
-        f32  distanceFogMaxOpacity = 0.85f;
-        Vec3 distanceFogColor      = Vec3(0.5f, 0.6f, 0.7f);
+        // Fog-owned froxel range, independent of the camera planes. Beyond far the medium is integrated in closed
+        // form (unshadowed), so far only bounds where shafts and local volumes resolve.
+        f32  fogNear = 0.5f;
+        f32  fogFar  = 128.0f;
 
-        // Exponential height extinction (world-space Y vs reference). Same sigma_t unit (1/m);
-        // modulated by exp(-falloff * max(refH - y, 0)).
-        bool heightFogEnabled   = false;
-        f32  heightFogDensity   = 0.05f;
-        f32  heightFogRefHeight = 0.0f;
-        f32  heightFogFalloff   = 0.1f;
-        Vec3 heightFogColor     = Vec3(0.4f, 0.5f, 0.6f);
+        // Art scales on single scattering (1 = physical). Per-light scales live on the light components.
+        f32  scatteringIntensity = 1.0f;   // every source
+        f32  skyScattering       = 1.0f;   // the sky term; 0 skips its ray
 
-        // Henyey-Greenstein phase anisotropy. 0 = isotropic; positive = forward scatter (god rays);
-        // negative = backscatter. Typical fog: 0.3-0.7.
-        f32  anisotropy = 0.7f;
-
-        // Artistic multiplier on in-scatter (single + multi). 1 = physical single scattering, so fog
-        // brightness follows from the lights and the medium; anything else is a deliberate, visible override
-        // (energy non-conservative above 1).
-        f32  scatteringIntensity = 1.0f;
-
-        // 2nd-order multi-scatter: IBL ambient x extinction (Wronski/Frostbite). 0 = disabled.
-        f32  multiScatterIntensity = 0.15f;
-
-        // Temporal accumulation blend (resolve pass). Larger = less smoothing, more responsive;
-        // smaller = more smoothing, more ghosting. Wronski recommends 0.05.
-        f32  temporalAlpha = 0.05f;
-
-        // Number of shadow-ray steps from voxel toward sun, accumulating fog optical depth along
-        // the light path (proper sun-self-shadowing in dense fog). 0 = disabled; 2 = balanced.
-        i32  sunFogAbsorptionSteps = 2;
-
-        // RT fog shadows: one shadow ray per froxel per cluster point light + the sun, giving point-light +
-        // arbitrary-occluder fog shadows the CSM-only path lacks. Default off; it's a per-froxel ray cost
-        // (millions of rays at High); enable for the showcase.
-        bool rtShadows = false;
-
-        // Multiplier on volumetric fog opacity at sky pixels. 1.0 = full fog on sky (skybox can be
-        // entirely hidden in dense fog); 0.0 = sky bypasses volumetric fog. Decoupled from the
-        // analytic distance fog max opacity.
-        f32  skyFogStrength = 1.0f;
+        // History weight of the fresh froxel sample before integration (1 = no history). Lighting is one stochastic
+        // sample per froxel per frame, so this sets both noise and the response time (~1 / alpha frames).
+        f32  temporalAlpha = 0.1f;
 
         // Viz tunables: scaleDensity tunes the density heat-map's bright range, scaleInScatter
         // tunes the radiance overlay, opacity gates how much of the scene shows through.
@@ -62,17 +29,14 @@ namespace Luth
         f32  vizScaleInScatter = 0.5f;
         f32  vizOpacity        = 0.75f;
 
-        // 3D Worley-FBM noise modulating fog density per voxel (Larian/BG3 style wispy look). Scale
-        // is world-space frequency (units: 1/m); larger = smaller, more frequent clumps. Strength
-        // is the per-voxel modulation amplitude [0..1]: 0 disables, 1.0 swings density 0->2x around
-        // its mean. Wind animates the sample UV through time for a slow drift.
+        // 3D Worley-FBM noise modulating fog density per voxel (art layer, raster only: the path tracer renders the
+        // smooth medium). Scale is world-space frequency (1/m); strength swings density 0..2x around its mean;
+        // wind drifts the sample point over time.
         f32  noiseScale    = 0.3f;
-        f32  noiseStrength = 1.0f;
+        f32  noiseStrength = 0.0f;
         Vec3 noiseWind     = Vec3(0.25f, 0.0f, 0.20f);
 
-        // Blue-noise dither on the composite slice fetch. Breaks up Wronski log-slice Z-banding by
-        // jittering sliceW +-0.5 slices per fragment. Without TAA shows as grain; with TAA the
-        // dither integrates to smooth gradients over ~6 frames.
+        // Blue-noise dither on the composite slice fetch, offset per frame so TAA integrates it.
         bool blueNoiseDither = true;
 
         // Atlas resolution preset. Changing recreates the per-view atlases + descriptors.
@@ -89,10 +53,19 @@ namespace Luth::Volumetric
     inline AtlasDims GetAtlasDims(VolumetricSettings::Quality q)
     {
         switch (q) {
-            case VolumetricSettings::Quality::Low:    return { 80,  45, 64  };
-            case VolumetricSettings::Quality::High:   return { 240, 135, 192 };
+            case VolumetricSettings::Quality::Low:    return { 96,  54, 48  };
+            case VolumetricSettings::Quality::High:   return { 160, 90, 128 };
             case VolumetricSettings::Quality::Medium:
-            default:                                  return { 160, 90, 128 };
+            default:                                  return { 160, 90, 64  };
         }
+    }
+
+    // The fog grid the shaders see (ubo.fogGrid): near, far, log(far / near), slice count. far never exceeds the
+    // camera's far plane: froxels beyond it would clamp into the last light cluster.
+    inline Vec4 FogGrid(const VolumetricSettings& s, f32 cameraFar, u32 slices)
+    {
+        const f32 fogNear = Math::Max(s.fogNear, 0.01f);
+        const f32 fogFar  = Math::Max(Math::Min(s.fogFar, cameraFar), fogNear * 1.01f);
+        return Vec4(fogNear, fogFar, std::log(fogFar / fogNear), static_cast<f32>(slices));
     }
 }

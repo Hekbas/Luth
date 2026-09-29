@@ -20,29 +20,21 @@ namespace Luth
             outLights.dirLight.direction = dl.direction;
             outLights.dirLight.color     = dl.color;
             outLights.dirLight.intensity = dl.intensity * iso.sun * iso.scale;
-            outLights.dirLight._pad      = 0.0f;
+            outLights.dirLight.volumetricScale = dl.volumetricScattering;
 
             outShadow.castShadows           = dl.castShadows;
-            outShadow.shadowBias            = dl.shadowBias;
-            outShadow.shadowNormalBias      = dl.shadowNormalBias;
-            outShadow.splitLambda           = dl.splitLambda;
-            outShadow.shadowDistance        = dl.shadowDistance;
-            outShadow.stabilizeCascades     = dl.stabilizeCascades;
-            outShadow.cascadeBlendWidth     = dl.cascadeBlendWidth;
-            outShadow.debugVisualizeCascades = dl.debugVisualizeCascades;
-            outShadow.mode                  = dl.shadowing;
             outShadow.rtOriginEpsilon       = dl.rtOriginEpsilon;
             outShadow.rtNormalEpsilon       = dl.rtNormalEpsilon;
         }
         else
         {
             // No directional light in the scene: zero direct-sun contribution so only ambient/IBL
-            // lights the surface, and disable shadows (castShadows gates the CSM/RT passes in
+            // lights the surface, and disable shadows (castShadows gates the RT sun mask in
             // RenderPipeline). Direction/color are irrelevant at zero intensity but kept sane.
             outLights.dirLight.direction = Math::Normalize(Vec3(1.0f, 1.0f, 0.5f));
             outLights.dirLight.color     = Vec3(1.0f);
             outLights.dirLight.intensity = 0.0f;
-            outLights.dirLight._pad      = 0.0f;
+            outLights.dirLight.volumetricScale = 1.0f;
             outShadow.castShadows        = false;
         }
 
@@ -73,6 +65,7 @@ namespace Luth
             d.cosInner  = -1.0f;
             d.radius    = Math::Max(pl.radius, 0.0f);
             d.stableId  = pl.entity;
+            d.volumetricScale = pl.volumetricScattering;
         }
         for (const auto& sl : snapshot.spotLights)
         {
@@ -90,6 +83,7 @@ namespace Luth
             d.cosInner  = Math::Max(Math::Cos(Math::Radians(innerDeg)), d.cosOuter + 1e-3f);
             d.radius    = Math::Max(sl.radius, 0.0f);
             d.stableId  = sl.entity;
+            d.volumetricScale = sl.volumetricScattering;
         }
     }
 }

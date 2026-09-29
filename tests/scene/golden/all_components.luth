@@ -43,34 +43,16 @@
                 "verticalFOV": 60.0
             },
             "directionalLight": {
-                "cascadeBlendWidth": 0.10000000149011612,
                 "castShadows": false,
                 "color": [
                     1.0,
                     0.8999999761581421,
                     0.800000011920929
                 ],
-                "debugVisualizeCascades": true,
                 "intensity": 110000.0,
                 "rtNormalEpsilon": 0.03999999910593033,
                 "rtOriginEpsilon": 0.0020000000949949026,
-                "shadowBias": [
-                    0.004999999888241291,
-                    0.00800000037997961,
-                    0.029999999329447746,
-                    0.019999999552965164
-                ],
-                "shadowDistance": 120.0,
-                "shadowNormalBias": [
-                    1.0,
-                    2.0,
-                    1.0,
-                    1.0
-                ],
-                "shadowOrthoSize": 150.0,
-                "shadowing": 0,
-                "splitLambda": 0.699999988079071,
-                "stabilizeCascades": false
+                "volumetricScattering": 0.5
             },
             "fogVolume": {
                 "affectsAmbient": false,
@@ -291,7 +273,8 @@
                 ],
                 "intensity": 800.0,
                 "radius": 0.0,
-                "range": 12.0
+                "range": 12.0,
+                "volumetricScattering": 1.0
             },
             "spotLight": {
                 "castShadows": true,
@@ -304,7 +287,8 @@
                 "intensity": 1500.0,
                 "outerCone": 35.0,
                 "radius": 0.0,
-                "range": 30.0
+                "range": 30.0,
+                "volumetricScattering": 1.0
             },
             "tag": "Lamp",
             "transform": {
@@ -420,6 +404,19 @@
     "environment": {
         "exposure": {
             "ev100": 13.5
+        },
+        "fog": {
+            "albedo": [
+                0.8999999761581421,
+                0.8500000238418579,
+                0.800000011920929
+            ],
+            "anisotropy": 0.699999988079071,
+            "baseHeight": -2.0,
+            "enabled": true,
+            "extinction": 0.029999999329447746,
+            "falloff": 0.10000000149011612,
+            "height": 40.0
         },
         "sky": {
             "hdri": "0f000000-0000-0000-0f00-000000000000",

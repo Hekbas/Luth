@@ -60,7 +60,6 @@ namespace Luth
                                               RG::BufferHandle indirectBufferHandle,
                                               RG::ResourceHandle sceneDepth);
         GeometryOutput     AddGeometryPass(RG::RenderGraph& rg,
-                                           const RG::ResourceHandle (&shadowHandles)[k_ShadowCascadeCount],
                                            RG::BufferHandle indirectBufferHandle,
                                            RG::ResourceHandle sceneDepth,
                                            RG::ResourceHandle gtaoFinalAO,

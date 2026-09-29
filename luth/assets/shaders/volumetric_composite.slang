@@ -1,43 +1,33 @@
-// Volumetric fog composite. Samples the integrated + resolved atlas at the fragment's view-Z and emits a
-// (fogColor, fogOpacity) pair for the engine's standard alpha-blend (src*src.a + dst*(1-src.a));
-// equivalent to Beer-Lambert final = sceneColor*volTransmit + scatter. see arch/rendering-pipeline.md
+// Volumetric fog composite: fog along each camera ray (froxel atlas inside the grid, closed-form medium beyond it)
+// emitted as (fogColor, fogOpacity) for the standard alpha blend, i.e. scene * T + S. see arch/rendering-pipeline.md
 import globals;
 import froxel;
 
 [[vk::binding(0, 1)]] Sampler2D sceneDepth;
-[[vk::binding(1, 1)]] Sampler3D volInScatter;
+[[vk::binding(1, 1)]] Sampler3D volIntegrated;
 [[vk::binding(2, 1)]] Sampler2D blueNoise;   // 64^2 R8 NEAREST+REPEAT
-
-struct PC { float4x4 invView; };   // reserved for future view-space sampling; unused today
-[[vk::push_constant]] PC pc;
 
 [shader("fragment")]
 float4 main([[vk::location(0)]] float2 v_TexCoord, float4 fragCoord : SV_Position) : SV_Target
 {
-    float ndcDepth = sceneDepth.Sample(v_TexCoord).r;
-    float viewZ    = FroxelDepthToViewZ(ndcDepth, ubo.nearZ, ubo.farZ);
-    bool  isSky    = ndcDepth >= 0.9999;
+    const float ndcDepth = sceneDepth.Sample(v_TexCoord).r;
+    const bool  isSky    = ndcDepth >= 1.0;   // the clear value: far geometry is not sky (the tail would run to infinity)
+    const float viewZ    = isSky ? 0.0 : FroxelDepthToViewZ(ndcDepth, ubo.nearZ, ubo.farZ);
 
-    // Blue-noise jitter on sliceW breaks Wronski's log-slice Z-banding by +/-0.5 slices (TAA integrates it).
-    float sliceW = FroxelViewZToSlice(viewZ, ubo.nearZ, ubo.farZ);
-    if (ubo.volScatterParams.y != 0.0)
-    {
-        uint vw, vh, vd; volInScatter.GetDimensions(vw, vh, vd);
-        float dither = blueNoise.Sample(fragCoord.xy / 64.0).r;
-        sliceW += (dither - 0.5) * (1.0 / float(vd));
-        sliceW  = clamp(sliceW, 0.0, 1.0);
-    }
-    float4 volS = volInScatter.Sample(float3(v_TexCoord, sliceW));
-    float3 volScatter  = volS.rgb;
-    float  volTransmit = volS.a;
+    // A point on the far plane (ndc z = 1) sits at view depth farZ: its distance over farZ is the ray length per
+    // unit view depth.
+    const float4 farH    = mul(ubo.invViewProjection, float4(v_TexCoord * 2.0 - 1.0, 1.0, 1.0));
+    const float3 toFar   = farH.xyz / farH.w - ubo.cameraPos;
+    const float3 dir     = normalize(toFar);
+    const float  rayPerZ = length(toFar) / ubo.farZ;
 
-    float dfMaxOpa = ubo.distanceFogParams.y;   // distance-fog max-opacity cap
+    // Blue-noise slice dither (+/-0.5 slice), offset per frame so TAA integrates it.
+    float dither = 0.0;
+    if (ubo.fogScatter.y != 0.0)
+        dither = frac(blueNoise.Sample(fragCoord.xy / 64.0).r + ubo.fogScatter.z) - 0.5;
 
-    float fogOpacity = clamp(1.0 - volTransmit, 0.0, max(dfMaxOpa, 0.001));
-    // Sky-pixel fog strength cap: keeps the skybox visible in dense fog.
-    if (isSky)
-        fogOpacity *= ubo.volTemporalParams.w;
-
-    float3 fogColor = (fogOpacity > 1e-5) ? volScatter / fogOpacity : float3(0.0);
-    return float4(fogColor, fogOpacity);
+    const float4 f = FogAlongRay(volIntegrated, v_TexCoord, dir, rayPerZ, viewZ, dither);
+    const float opacity = saturate(1.0 - f.a);
+    const float3 color  = (opacity > 1.0e-6) ? f.rgb / opacity : float3(0.0);
+    return float4(color, opacity);
 }

@@ -133,13 +133,13 @@ The short tour. Full detail lives in [ARCHITECTURE.md](docs/development/ARCHITEC
 | **Node Material Editor** | Blender-style graph that generates Slang per material, identical raster and RT output, live recompile, exposed parameters |
 | **Shading Models** | Clear coat, anisotropy, dielectric transmission (glass), sheen (cloth), and subsurface scattering (skin), across the raster and path-traced paths |
 | **Surface Detail** | Parallax occlusion mapping and projected decals, authored in the node graph |
-| **Shadows** | RT ray-query sun shadows by default; 4-cascade PSSM kept as an A/B toggle |
-| **Volumetric Fog** | Froxel grid: inject, integrate, temporal resolve, composite. Optional per-froxel RT fog shadows |
+| **Shadows** | RT ray-query sun shadows (alpha-tested cutouts) |
+| **Volumetric Fog** | Physical height medium shared with the path tracer; froxel grid with ray-queried sun, local-light and sky visibility |
 | **Ambient Occlusion** | GTAO half-res compute (prefilter, horizon integral, bilateral denoise) |
 | **IBL** | HDR skybox, diffuse irradiance, pre-filtered specular, BRDF LUT, split-sum ambient |
 | **Anti-Aliasing** | TAA plus specular anti-aliasing |
 | **Vertex Deformation** | GPU compute deformation shared by raster and the RT BLAS, driven by procedural wind |
-| **GPU Culling** | Compute frustum culling per cascade and main scene, indirect draws throughout |
+| **GPU Culling** | Compute frustum culling per view, indirect draws throughout |
 | **Async Compute** | Three-queue Vulkan topology (graphics, async compute, transfer); GTAO and RT chains overlap on the compute queue |
 | **Bindless** | Buffer device addresses and one global 16k-texture array; integer material and texture indices |
 | **Post-Processing** | HDR pipeline: bloom, ACES and AgX tonemap operators, vignette, grain, chromatic aberration |

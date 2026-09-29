@@ -316,46 +316,19 @@ namespace Luth
 
         // Real-time geometry inputs, hoisted so the post chain + overlays can reference them; produced only
         // on the real-time path (PT traces its own primary rays, so it needs none of these).
-        RG::ResourceHandle shadowHandles[k_ShadowCascadeCount]{};
         RG::ResourceHandle prepassDepth{};
         SlimGBufferOutput  slimGB{};
         if (!ptEnabled)
         {
-            // Frustum cull: 5 dispatches per view (camera + 4 cascades). Each view owns a disjoint range within the indirect region.
+            // Frustum cull: one dispatch per view. Each view owns a disjoint range within the indirect region.
             {
                 const u32 baseRegion = view.viewIndex * k_IndirectRegionsPerView;
                 Frustum camFrustum = CreateFrustumFromCamera(m_Global.GetCachedViewProj());
                 m_Geometry.AddCullPass(rg, hObjectBuf, hIndirectBuf, camFrustum.planes, baseRegion * k_IndirectRegionStride, "FrustumCull.Cam");
 
-                // CSM cascade cull: needed when ShadowPass runs (CSM mode OR volumetric on,
-                // since volumetric_inject_scatter samples cascades in both shadow modes).
-                const bool runCsmCascades = m_Global.GetShadowParams().castShadows
-                                         && ((m_Global.GetShadowParams().mode == ShadowingMode::RasterCSM)
-                                             || view.camera.enableVolumetricFog);
-                if (runCsmCascades)
-                {
-                    for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-                    {
-                        Frustum cascadeFrustum = CreateFrustumFromCamera(m_Global.GetCascades().lightSpaceMatrix[i]);
-                        const u32 destOffset = (baseRegion + 1 + i) * k_IndirectRegionStride;
-                        const std::string name = "FrustumCull.C" + std::to_string(i);
-                        m_Geometry.AddCullPass(rg, hObjectBuf, hIndirectBuf, cascadeFrustum.planes, destOffset, name.c_str());
-                    }
-                }
             }
 
-            // Shadow pass renders cascade depth: needed for CSM mode AND for volumetric god-rays
-            // in either shadow mode (volumetric scatter samples shadowMap at Set 1 b5).
-            const bool runCsmShadowPasses = m_Global.GetShadowParams().castShadows
-                                         && ((m_Global.GetShadowParams().mode == ShadowingMode::RasterCSM)
-                                             || view.camera.enableVolumetricFog);
-            if (runCsmShadowPasses)
-            {
-                for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-                    shadowHandles[i] = m_Lighting.AddShadowPass(rg, hIndirectBuf, i);
-            }
-
-            // Z-prepass produces SceneDepth before forward shading. The render graph can schedule it in parallel with the shadow cascades.
+            // Z-prepass produces SceneDepth before forward shading.
             prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf);
 
             // Slim G-buffer: opaque normal/roughness/motion/matID. Reads prepass depth with EQUAL test;
@@ -375,44 +348,43 @@ namespace Luth
         m_Lighting.WriteSet3PerView(lightSSBORegion, clusters.gridRegion, assign.indexRegion);
 
         // RT acceleration structures: per-frame skinning + skinned BLAS refit + TLAS build, on AsyncCompute.
-        // Built BEFORE the volumetric chain so the inject-scatter pass's RT fog-shadow rayQuery reads a BUILT TLAS;
+        // Built BEFORE the volumetric chain so the fog inject's visibility rayQuery reads a BUILT TLAS;
         // passes execute in registration order on the shared compute primary; the inline AS barrier gives memory visibility,
         // not execution ordering. Multi-view guard inside RtSubsystem short-circuits the second view (TLAS is scene-global).
-        const bool runRtShadows = (m_Global.GetShadowParams().mode == ShadowingMode::RtShadows)
-                               && m_Global.GetShadowParams().castShadows;
-        const bool volumetricEnabled = view.camera.enableVolumetricFog;
+        const bool runRtShadows = m_Global.GetShadowParams().castShadows;
+        // The fog chain runs only when this view renders fog and there is a medium to render: the scene's (with
+        // fog on for the view, ubo.fogMedium.w) or any FogVolume.
+        const GatheredFogVolumes* fogVolumes = nullptr;
+        if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>()) fogVolumes = &lighting->GetFogVolumes();
+        const SceneEnvironment::Fog& sceneFog = m_System.GetActiveSnapshot().environment.fog;
+        bool volumetricEnabled = view.camera.enableVolumetricFog
+                              && ((sceneFog.enabled && sceneFog.extinction > 0.0f)
+                                  || (fogVolumes && !fogVolumes->volumes.empty()));
         if (NeedsTlas(view, m_Global.GetShadowParams()))
             m_Rt.AddTlasBuildPass(rg);
         AddSceneProbePass(rg);
 
-        // Volumetric chain: gated by per-view editor toggle. When off the inject + integrate + composite passes
-        // skip entirely; sceneColor flows through unchanged. injectOut hoisted to outer scope so the debug viz
-        // pass below can reference the density atlas handle.
-        VolumetricSubsystem::InjectOutputs injectOut{};
-        RG::ResourceHandle volInScatterHandle{};  // post-integrate scratch (viz mode 1 samples this)
-        RG::ResourceHandle volResolvedHandle{};   // post-resolve (composite + viz sample)
+        // Volumetric chain: inject (raw per-froxel sample) -> resolve (temporal filter) -> integrate (written over
+        // the inject atlas). Composite, transparents and viz read the integrated atlas.
+        RG::ResourceHandle volFilteredHandle{};    // this frame's filtered history (viz density reads sigma_t)
+        RG::ResourceHandle volResolvedHandle{};    // integrated (in-scatter, transmittance)
         if (volumetricEnabled && m_CurrentViewResources && !ptEnabled)
         {
             const u32 frameAbs = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
             Memory::GPUSubRegion fogVolumeRegion{};
-            if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
-                fogVolumeRegion = m_Volumetric.UploadFogVolumeSSBO(lighting->GetFogVolumes());
-            // Density pass binds FogVolume SSBO; scatter pass binds Light/ClusterGrid/LightIndex.
-            // Resolve/composite/viz b1-or-b2 parity-rewrite to ping-pong HistA/B for temporal
-            // accumulation. Cycled slots keep rewrites disjoint from in-flight prior frame reads.
-            m_Volumetric.WriteInjectDensityPerFrame(fogVolumeRegion);
-            m_Volumetric.WriteInjectScatterPerFrame(lightSSBORegion, clusters.gridRegion, assign.indexRegion);
-            m_Volumetric.WriteResolvePerFrame(*m_CurrentViewResources, frameAbs);
-            m_Volumetric.WriteCompositePerFrame(*m_CurrentViewResources, *view.targets, frameAbs);
-            m_Volumetric.WriteVizPerFrame(*m_CurrentViewResources, frameAbs);
-            // Density pass writes volDensity; scatter pass reads it (via shared ResourceNode so RG inserts the
-            // barrier) and samples it along the sun ray for proper density-aware absorption. Scatter samples
-            // shadow cascades via descriptor binding 5; per-cascade RG Reads emit the DSA -> SHADER_READ_ONLY
-            // transitions. Atlas handles chain through integrate + resolve so RG transitions are coherent end-to-end.
-            injectOut.density   = m_Volumetric.AddInjectDensityPass(rg);
-            injectOut.inScatter = m_Volumetric.AddInjectScatterPass(rg, injectOut.density, shadowHandles);
-            volInScatterHandle  = m_Volumetric.AddIntegratePass(rg, injectOut);
-            volResolvedHandle   = m_Volumetric.AddResolvePass(rg, volInScatterHandle);
+            if (fogVolumes) fogVolumeRegion = m_Volumetric.UploadFogVolumeSSBO(*fogVolumes);
+            volumetricEnabled = m_Volumetric.WriteInjectScatterPerFrame(lightSSBORegion, clusters.gridRegion,
+                                                                        assign.indexRegion, fogVolumeRegion);
+            if (volumetricEnabled)
+            {
+                m_Volumetric.WriteResolvePerFrame(*m_CurrentViewResources, frameAbs);
+                m_Volumetric.WriteIntegratePerFrame(*m_CurrentViewResources, frameAbs);
+                m_Volumetric.WriteCompositePerFrame(*m_CurrentViewResources, *view.targets, frameAbs);
+                m_Volumetric.WriteVizPerFrame(*m_CurrentViewResources, frameAbs);
+                const RG::ResourceHandle raw = m_Volumetric.AddInjectScatterPass(rg, prepassDepth);
+                volFilteredHandle = m_Volumetric.AddResolvePass(rg, raw);
+                volResolvedHandle = m_Volumetric.AddIntegratePass(rg, volFilteredHandle, raw);
+            }
         }
 
         // Path-traced reference mode: a megakernel that bypasses the entire raster + ReSTIR chain. When active,
@@ -527,7 +499,7 @@ namespace Luth
         RG::ResourceHandle  taaColor{};
         if (!ptEnabled)
         {
-            geoOutput  = m_Geometry.AddGeometryPass(rg, shadowHandles, hIndirectBuf, prepassDepth, gtaoFinalAO, rtShadowMaskHandle, denoisedDIHandle, denoisedGiHandle, denoisedReflHandle, denoisedDiSpecHandle);
+            geoOutput  = m_Geometry.AddGeometryPass(rg, hIndirectBuf, prepassDepth, gtaoFinalAO, rtShadowMaskHandle, denoisedDIHandle, denoisedGiHandle, denoisedReflHandle, denoisedDiSpecHandle);
             maskOutput = view.drawSelectionOutline
                          ? m_EditorOverlays.AddSelectionMaskPass(rg)
                          : SelectionMaskOutput{};
@@ -575,7 +547,7 @@ namespace Luth
                     });
             }
             // Transparent tier: after the fog composite so glass blends over the fogged background (its own
-            // fog is per-fragment at the glass depth, sampled from the resolved atlas inside pbr_transparent.frag).
+            // fog is per-fragment at the glass depth, sampled from the integrated atlas in pbr_transparent_shading.slang).
             RG::ResourceHandle transparentColor = fogColor;
             if (m_CurrentViewResources)
             {
@@ -637,7 +609,7 @@ namespace Luth
                  volumetricEnabled && m_CurrentViewResources)
         {
             const u32 vizMode = (shadeMode == ShadeMode::VolumetricDensity) ? 0u : 1u;
-            ldrOutput = m_Volumetric.AddVizPass(rg, ldrOutput, injectOut.density, volResolvedHandle, prepassDepth, vizMode);
+            ldrOutput = m_Volumetric.AddVizPass(rg, ldrOutput, volFilteredHandle, volResolvedHandle, prepassDepth, vizMode);
         }
         else if (shadeMode == ShadeMode::RestirGiReservoir && m_RestirGi.IsEnabled() && m_CurrentViewResources)
         {
@@ -709,18 +681,13 @@ namespace Luth
             // Invalidate per-draw and depth preview caches. Cache keys are (passIdx, drawIdx) / (archiveIdx,
             // layer+1), which can collide across captures even though the underlying scene state has changed
             // (camera moved -> recapture -> same indices, new content). Without this reset, re-clicking the
-            // same draw or cascade slice after recapture would hit stale cached previews.
+            // same draw after recapture would hit stale cached previews.
             m_Debugger->ResetPreviewCacheKeys();
 
             m_System.GetFrameDebugger().BeginCapture(VulkanContext::Get().GetDevice(),
                                             VulkanContext::Get().GetAllocator());
             m_System.GetFrameDebugger().RegisterTrackedRT("SceneColor");
             m_System.GetFrameDebugger().RegisterTrackedRT("SceneDepth");
-            // ShadowPass imports per-cascade resources named "ShadowMap.C<i>" (one per cascade, each a
-            // single-layer view onto the shared 4-layer array). Track each variant so the sink archives them;
-            // without this, cascade nodes have no primary output and the panel shows "no output preview".
-            for (u32 ci = 0; ci < k_ShadowCascadeCount; ++ci)
-                m_System.GetFrameDebugger().RegisterTrackedRT("ShadowMap.C" + std::to_string(ci));
             m_System.GetFrameDebugger().RegisterTrackedRT("LDROutput");
             m_System.GetFrameDebugger().RegisterTrackedRT("EntityID");
             m_System.GetFrameDebugger().RegisterTrackedRT("BloomAFinal");
@@ -801,15 +768,7 @@ namespace Luth
             // Snapshot capture-time camera viewProj for the Frozen-state auto-recapture comparison (see top of Update).
             m_System.GetFrameDebugger().FinalizeCapture(m_Global.GetCachedViewProj());
 
-            // Stamp CSM state into the captured frame so the cascade detail panel always shows GPU-true values
-            // from the moment of capture, even if the user later twiddles light settings on the live editor side.
             auto& cf = m_System.GetFrameDebugger().capturedFrame;
-            cf.cascadeSplitsViewZ = m_Global.GetCascades().splitsViewZ;
-            cf.shadowBias         = m_Global.GetShadowParams().shadowBias;
-            cf.shadowNormalBias   = m_Global.GetShadowParams().shadowNormalBias;
-            cf.cascadeTexelSize   = m_Global.GetCascades().texelSize;
-            for (u32 i = 0; i < k_ShadowCascadeCount; ++i)
-                cf.lightSpaceMatrix[i] = m_Global.GetCascades().lightSpaceMatrix[i];
 
             // Snapshot captured-view metadata + Set 0 binding sources for replay.
             // invariant: replay reads these instead of m_CurrentViewResources / live IBL
@@ -945,16 +904,7 @@ namespace Luth
         {
             if (ps.culled) continue;
 
-            if (ps.name == "ShadowPass")
-            {
-                ps.depthTest = true; ps.depthWrite = true;
-                ps.blendEnabled = false;
-                ps.cullMode = VK_CULL_MODE_FRONT_BIT;
-                ps.shaderName = "shadowDepth";
-                ps.drawCalls = totalDraws;
-                ps.indices = totalIndices;
-            }
-            else if (ps.name == "GeometryPass")
+            if (ps.name == "GeometryPass")
             {
                 ps.depthTest = true; ps.depthWrite = true;
                 ps.blendEnabled = false;
@@ -994,7 +944,6 @@ namespace Luth
     void RenderPipeline::RegisterNamedTextures()
     {
         m_NamedTextures.clear();
-        if (m_Lighting.GetShadowMap())                     m_NamedTextures["ShadowMap"]    = m_Lighting.GetShadowMap();
         if (m_System.GetSceneTargets().GetSceneColor())    m_NamedTextures["SceneColor"]   = m_System.GetSceneTargets().GetSceneColor();
         if (m_System.GetSceneTargets().GetSceneDepth())    m_NamedTextures["SceneDepth"]   = m_System.GetSceneTargets().GetSceneDepth();
         if (m_System.GetSceneTargets().GetLDROutput())     m_NamedTextures["LDROutput"]    = m_System.GetSceneTargets().GetLDROutput();
@@ -1003,7 +952,6 @@ namespace Luth
         if (auto it = m_ViewResources.find(&m_System.GetSceneTargets()); it != m_ViewResources.end()) {
             for (u32 i = 0; i < ViewResources::kBloomMipCount; ++i)
                 if (it->second.bloomMip[i]) m_NamedTextures["BloomMip" + std::to_string(i)] = it->second.bloomMip[i];
-            if (it->second.volDensity)          m_NamedTextures["VolDensity"]           = it->second.volDensity;
             if (it->second.volInScatter)        m_NamedTextures["VolInScatter"]         = it->second.volInScatter;
             if (it->second.volInScatterHistA)   m_NamedTextures["VolInScatterHistA"]   = it->second.volInScatterHistA;
             if (it->second.volInScatterHistB)   m_NamedTextures["VolInScatterHistB"]   = it->second.volInScatterHistB;
@@ -1060,11 +1008,9 @@ namespace Luth
 
     // ---- Public-API forwarders into subsystems (preserve caller compat) ----
 
-    void RenderPipeline::UpdateGlobalUniforms(const CameraParams& camera,
-                                              const CascadeData& cascades,
-                                              const DirectionalLightShadowParams& shadowParams)
+    void RenderPipeline::UpdateGlobalUniforms(const CameraParams& camera, const DirectionalLightShadowParams& shadowParams)
     {
-        m_Global.UpdateUBO(camera, cascades, shadowParams);
+        m_Global.UpdateUBO(camera, shadowParams);
     }
 
     void RenderPipeline::BuildGPUObjectBuffer(const RenderSnapshot& snapshot)

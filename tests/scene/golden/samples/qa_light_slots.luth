@@ -73,7 +73,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid00",
             "transform": {
@@ -107,7 +108,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid01",
             "transform": {
@@ -141,7 +143,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid02",
             "transform": {
@@ -175,7 +178,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid03",
             "transform": {
@@ -209,7 +213,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid04",
             "transform": {
@@ -243,7 +248,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid05",
             "transform": {
@@ -277,7 +283,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid06",
             "transform": {
@@ -311,7 +318,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid07",
             "transform": {
@@ -345,7 +353,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid08",
             "transform": {
@@ -379,7 +388,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid09",
             "transform": {
@@ -413,7 +423,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid10",
             "transform": {
@@ -447,7 +458,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid11",
             "transform": {
@@ -481,7 +493,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid12",
             "transform": {
@@ -515,7 +528,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid13",
             "transform": {
@@ -549,7 +563,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid14",
             "transform": {
@@ -583,7 +598,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Grid15",
             "transform": {
@@ -617,7 +633,8 @@
                 ],
                 "intensity": 1.0,
                 "radius": 0.0,
-                "range": 0.8999999761581421
+                "range": 0.8999999761581421,
+                "volumetricScattering": 1.0
             },
             "tag": "Spare",
             "transform": {
@@ -643,6 +660,19 @@
     "environment": {
         "exposure": {
             "ev100": -0.2630344033241272
+        },
+        "fog": {
+            "albedo": [
+                0.8999999761581421,
+                0.8999999761581421,
+                0.8999999761581421
+            ],
+            "anisotropy": 0.6000000238418579,
+            "baseHeight": 0.0,
+            "enabled": false,
+            "extinction": 0.019999999552965164,
+            "falloff": 0.05000000074505806,
+            "height": 100.0
         },
         "sky": {
             "hdri": "00000000-0000-0000-0000-000000000000",

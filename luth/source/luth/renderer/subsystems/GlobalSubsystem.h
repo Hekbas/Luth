@@ -39,10 +39,9 @@ namespace Luth
         void Init(RenderPipeline& pipeline);
         void Shutdown();
 
-        // Caches cascades + shadow params; computes viewProjection; rebinds Set 0 binding 0 + Grid set
-        // binding 0 to a fresh per-frame UBO region.
-        void UpdateUBO(const CameraParams& camera, const CascadeData& cascades,
-                       const DirectionalLightShadowParams& shadowParams);
+        // Caches shadow params; computes viewProjection; rebinds Set 0 binding 0 + Grid set binding 0 to a fresh
+        // per-frame UBO region.
+        void UpdateUBO(const CameraParams& camera, const DirectionalLightShadowParams& shadowParams);
 
         // Writes Set 0 bindings 1-4 (IBL irradiance/prefiltered/BRDF + GTAO sampler).
         // Bindings 0 + 5 are rewritten per render-stage in UpdateUBO / GTAO.UpdateUBO.
@@ -51,7 +50,6 @@ namespace Luth
         VkDescriptorSetLayout                  GetSetLayout()       const { return m_GlobalSetLayout; }
         const Mat4&                            GetCachedViewProj()  const { return m_CachedViewProj; }
         const Mat4&                            GetCachedSkyReproj() const { return m_CachedSkyReproj; }
-        const CascadeData&                     GetCascades()        const { return m_FrameCascades; }
         const DirectionalLightShadowParams&    GetShadowParams()    const { return m_FrameShadowParams; }
 
         // Copies the most-recent UpdateUBO call's GPU-true GlobalUniforms bytes into `out`. Used by the frame
@@ -63,7 +61,6 @@ namespace Luth
         VkDescriptorSetLayout m_GlobalSetLayout  = VK_NULL_HANDLE;
 
         // Per-frame scratch: set in UpdateUBO, read by Execute + frame-debugger CaptureSnapshot.
-        CascadeData                        m_FrameCascades{};
         DirectionalLightShadowParams       m_FrameShadowParams{};
         Mat4                               m_CachedViewProj{ 1.0f };
         // Un-jittered prevVP * inv(currVP) for the TAA resolve's sky (depth==1) reprojection; same

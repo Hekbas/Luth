@@ -269,15 +269,13 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (m_TransparentSetLayout == VK_NULL_HANDLE) return;
-        if (!vr.volInScatterHistA || !vr.volInScatterHistB) return;
+        if (!vr.volInScatter) return;
 
         const u32  slot   = frameAbs % MAX_FRAMES_IN_FLIGHT;
-        const bool parity = vr.history.Parity() != 0u;
         if (vr.transparentDescSet[slot] == VK_NULL_HANDLE) return;
 
-        // Same parity rule as the volumetric composite's b1: sample this frame's resolved atlas.
-        auto vkScat = std::static_pointer_cast<VKTexture>(
-            parity ? vr.volInScatterHistA : vr.volInScatterHistB);
+        // The integrated fog atlas, as the volumetric composite reads it.
+        auto vkScat = std::static_pointer_cast<VKTexture>(vr.volInScatter);
 
         VkDescriptorImageInfo scatInfo{};
         scatInfo.imageView   = vkScat->GetImageView();

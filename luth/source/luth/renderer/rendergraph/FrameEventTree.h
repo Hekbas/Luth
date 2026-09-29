@@ -17,7 +17,7 @@ namespace Luth::RG
     // Group routing uses an explicit prefix registry inside BuildEventTree (NOT a generic
     // split-on-dot, which would be brittle when a pass name happens to contain a period).
     // Today's groups: "Frustum Culling" and "Shadows".
-    enum class EventNodeKind : u8 { Group, Pass, Draw, Cascade };
+    enum class EventNodeKind : u8 { Group, Pass, Draw };
 
     struct EventNode
     {
@@ -27,11 +27,11 @@ namespace Luth::RG
         u32  passIndex          = UINT32_MAX;  // index into CapturedFrame::passes
         u32  drawIndex          = UINT32_MAX;  // index into CapturedFrame::drawCalls (Draw kind only)
         int  archivedImageIndex = -1;           // index into CapturedFrame::archivedImages
-        int  archiveLayer       = -1;           // -1 = whole image, else 2D-array slice (Cascade kind)
+        int  archiveLayer       = -1;           // -1 = whole image, else a 2D-array slice
         float gpuTimeMs         = -1.0f;
 
         // Last leaf draw index reachable in this subtree (Unity-style scrub semantics: clicking a
-        // Group/Pass/Cascade snaps the draw slider to this value). UINT32_MAX = no Draw descendants.
+        // Group/Pass snaps the draw slider to this value). UINT32_MAX = no Draw descendants.
         // For Draw nodes this equals drawIndex.
         u32  lastDrawIndex      = UINT32_MAX;
 
