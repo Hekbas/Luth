@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luth/scene/systems/ISystem.h"
+#include "luth/scene/systems/SimulationMode.h"
 #include "luth/core/UUID.h"
 #include "luth/jobs/SpinLock.h"
 #include "luth/physics/PhysicsEvents.h"
@@ -44,6 +45,19 @@ namespace Luth
         ~PhysicsSystem() override;
 
         void Update(Scene* scene) override;
+
+        // One frame of physics with an explicit frame delta; Update passes Time::DeltaTime().
+        void Advance(Scene* scene, f32 frameDt);
+
+        // Set by App on the main thread before the game stage; physics reads no editor state of its own.
+        void SetSimulationMode(SimulationMode mode) { m_Mode = mode; }
+        SimulationMode GetSimulationMode() const { return m_Mode; }
+
+        static constexpr f32 FixedStep() { return kFixedDt; }
+
+        // Collider wires, AABBs and centres of mass for the editor. App calls it after the post-simulation
+        // TransformSystem pass so the wires sit on the meshes drawn this frame.
+        void DrawDebug(Scene* scene) { DrawDebugBodies(scene); }
 
         // Collision queries. Safe to call between Update()s, NOT during Step() (Jolt's
         // NarrowPhaseQuery holds body locks while the broadphase mutates). Re-entry asserts.
@@ -148,8 +162,18 @@ namespace Luth
         // a full rebuild when they change.
         void ApplyRigidBodyTuning(JPH::BodyID id, const Component::RigidBody& rb);
 
-        void SyncTransformsToBodies(Scene* scene);
-        void SyncBodiesToTransforms(Scene* scene);
+        // Kinematic targets: one MoveKinematic per frame whose dt spans the whole substep block, so the body
+        // arrives at its target at the end of the block whatever the substep count.
+        void SyncTransformsToBodies(Scene* scene, f32 blockDt);
+
+        // Presentation poses. CapturePoses(prev) records the Jolt state before the last substep, CapturePoses(curr)
+        // after it. The write-backs put the simulated pose (when a step ran) in the Transform and the blend at
+        // alpha = leftover accumulator / kFixedDt in a PresentationPose.
+        void CapturePoses(Scene* scene, bool previous);
+        void SyncBodiesToTransforms(Scene* scene, f32 alpha, bool stepped);
+
+        // Inactive entities (Disabled, or under a Disabled ancestor) leave the Jolt world and come back on re-enable.
+        void SyncActivation(Scene* scene);
 
         // Substep character update. Runs inside the m_StepInFlight guard between body sync and the
         // JPH world step. Integrates gravity into velocity (JPH does not; see CharacterVirtual.h:322),
@@ -157,9 +181,9 @@ namespace Luth
         // WalkStairs settings), then writes groundState + currentVelocity back to the component.
         void UpdateCharacters(Scene* scene, f32 dt);
 
-        // Post-step pose write-back. Character::GetPosition is authoritative; flip Transform.IsDirty
-        // so TransformSystem rebuilds the local + world matrices next frame.
-        void SyncCharactersToTransforms(Scene* scene);
+        // Post-step pose write-back (interpolated like bodies). Flips Transform.IsDirty so the post-simulation
+        // TransformSystem pass carries the pose to the character's children this frame.
+        void SyncCharactersToTransforms(Scene* scene, f32 alpha, bool stepped);
 
         void Step(f32 fixedDt, int collisionSteps);
 
@@ -232,6 +256,7 @@ namespace Luth
         std::atomic<bool> m_StepInFlight{false};
 
         f32 m_Accumulator = 0.0f;
+        SimulationMode m_Mode = SimulationMode::Running;
 
         static constexpr f32 kFixedDt     = 1.0f / 60.0f;
         static constexpr int kMaxSubSteps = 4;

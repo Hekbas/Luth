@@ -82,21 +82,25 @@ PhysicsSystem::Update(scene)
 ├── DrainPendingDestroys         — remove bodies; clear m_EntityByBodyIndex slots
 ├── DrainPendingCharacterDestroys — delete CharacterVirtual ptrs
 ├── DrainPendingBuilds           — RB-vs-CC dispatch; fingerprint fast-path or rebuild
-├── DrawDebugBodies              — runs regardless of PlayState (authoring visibility)
+├── SyncActivation              : inactive entities' bodies leave the world (static/kinematic re-placed on return)
 │
-├── if (PlayState == Editing) return; m_Accumulator = 0
+├── if (m_Mode == Stopped) return;  (Editing, Paused, Frozen: accumulator kept)
 │
-├── m_Accumulator += Time::DeltaTime(); clamp to kMaxSubSteps * kFixedDt
-├── SyncTransformsToBodies       — Kinematic pre-step: MoveKinematic(target, dt)
+├── Running: m_Accumulator += frameDt; clamp to kMaxSubSteps * kFixedDt; substeps = acc / kFixedDt
+│   Step:    substeps = 1
+├── SyncTransformsToBodies      : Kinematic: MoveKinematic(authored target, substeps * kFixedDt)
 │
 ├── for substep in 0..substeps:
+│     (last substep) CapturePoses(prev)
 │     m_StepInFlight = true
 │     UpdateCharacters(kFixedDt) — character sweeps (see "Character integration")
 │     m_System.Update(kFixedDt, 1, &m_TempAlloc, &m_JobAdapter)
 │     m_StepInFlight = false
+├── CapturePoses(curr)          : (Step: prev := curr, the step is shown outright)
 │
-├── SyncBodiesToTransforms       — Dynamic post-step: write pose back; const_cast velocity update
-└── SyncCharactersToTransforms   — write character position back; flip Transform.IsDirty
+├── SyncBodiesToTransforms      : Dynamic: simulated pose -> parent-relative Transform when a step ran; blend -> PresentationPose
+└── SyncCharactersToTransforms  : same, position only
+DrawDebug (App, after the post-simulation TransformSystem pass)
 ```
 
 The guard wraps **both** `UpdateCharacters` and `m_System.Update` — character sweeps hold body locks too. Extracted from `Step()` to the loop body in v2.10.3 for this reason.
@@ -171,7 +175,11 @@ for each (CharacterController cc, CharacterControllerRuntime runtime) {
 
 ### Pose sync
 
-`SyncCharactersToTransforms` writes `ch->GetPosition()` into `Transform.Position`, flips `IsDirty`, and updates `WorldTransform.Matrix` directly (TransformSystem reads this next frame). Character rotation is **not** driven by the sweep — user-authored `Transform.Rotation` is preserved.
+`SyncCharactersToTransforms` writes the last step's `ch->GetPosition()` into `Transform.Position` (parent-relative) and presents the blend of the last two steps as a `PresentationPose`; the post-simulation TransformSystem pass carries both to `WorldTransform` and the children in the same frame. Character rotation is **not** driven by the sweep: user-authored `Transform.Rotation` is preserved.
+
+### Interpolation and kinematic targets
+
+Rendering trails the simulation by at most one fixed step and is continuous: with prev/curr the Jolt states around the last substep, the presented pose is `lerp/slerp(prev, curr, accumulator / kFixedDt)`, for dynamic and kinematic bodies and characters alike (so a body riding a platform trails it by the same fraction). The blend lives in a `PresentationPose`, never in `Transform`, which holds the simulated pose (dynamic) or the authored target (kinematic). Bodies are built, and kinematic targets read, from the authored pose under the parent's world matrix (`AuthoredWorld`), never from `WorldTransform`. A kinematic body's `MoveKinematic` dt spans the whole substep block: Jolt keeps velocity = delta / dt for every step that follows, so one step's dt overshot by the substep count.
 
 ---
 
@@ -312,7 +320,7 @@ CharacterController drawer's `OnAdd` issues a `CompoundCommand`: if the entity l
 
 ### Play-mode gating
 
-`PhysicsSystem::Update` early-returns after drains + debug-draw when `PlayState == Editing`. Bodies still exist + can be debug-drawn; they just don't step. `m_Accumulator` reset to 0 so the next Play doesn't catch up on accumulated wall time.
+PhysicsSystem reads no editor state: App sets a `SimulationMode` before the game stage (`SimulationOrder::ResolveMode`). Stopped (Editing, Paused without a step, frame debugger Frozen) returns after drains and activation: bodies exist and can be debug-drawn, nothing steps, authored Transforms are not touched, and the blend it stopped on keeps being presented (no jump on pause or resume; frozen frames match the captured one). Step runs exactly one fixed step and shows its result. The accumulator only grows on Running frames, so a resumed Play does not catch up on paused wall time.
 
 ---
 

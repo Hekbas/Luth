@@ -33,6 +33,9 @@ namespace Luth
             if (!registry.all_of<Disabled>(m_EntityHandle))
                 registry.emplace<Disabled>(m_EntityHandle);
         }
+        // ActiveInHierarchy rides transform propagation; a dirty pass must revisit this subtree.
+        if (auto* transform = registry.try_get<Transform>(m_EntityHandle))
+            transform->IsDirty = true;
     }
 
     bool Entity::IsActive() const

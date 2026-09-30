@@ -6,6 +6,7 @@
 #include "luth/scene/Entity.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
+#include "luth/scene/systems/CameraSystem.h"
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/renderer/CameraParams.h"
@@ -111,11 +112,8 @@ namespace Luth
         return true;
     }
 
-    // Mirrors GamePanel::BuildCameraFromScene. Two non-obvious constraints:
-    //   - the projection stays Y-up; GlobalSubsystem::UpdateUBO applies the Vulkan Y-flip for every view,
-    //     so flipping here would cancel it out and render the scene upside down.
-    //   - Camera::ViewMatrix / ProjectionMatrix are never refreshed (CameraSystem is registered but never
-    //     ticked), so the matrices must be rebuilt from WorldTransform rather than read off the component.
+    // An explicit --camera wins; otherwise the scene's active camera through the engine resolver (the same one the
+    // runtime and the editor's Game panel use), else auto-framing.
     bool ScreenshotHarness::BuildCamera(CameraParams& out)
     {
         Scene* scene = SystemRegistry::GetScene();
@@ -144,30 +142,10 @@ namespace Luth
             return true;
         }
 
-        auto view = scene->Registry().view<Camera, WorldTransform>();
-        auto it = view.begin();
-        if (it == view.end()) return AutoFrame(out);
-
-        auto& cam = view.get<Camera>(*it);
-        auto& xf  = view.get<WorldTransform>(*it);
-
         // Capture aspect wins over the component's authored value: the output PNG is what we asked for.
-        const float aspect = static_cast<float>(m_Spec.width) / static_cast<float>(m_Spec.height);
-
-        out.view = Math::Inverse(xf.Matrix);
-        if (cam.Projection == Camera::ProjectionType::Perspective) {
-            out.projection = Math::Perspective(Math::Radians(cam.VerticalFOV), aspect, cam.NearClip, cam.FarClip);
-            out.nearZ = cam.NearClip;
-            out.farZ  = cam.FarClip;
-        } else {
-            const float halfH = cam.OrthographicSize * 0.5f;
-            const float halfW = halfH * aspect;
-            out.projection = Math::Ortho(-halfW, halfW, -halfH, halfH, cam.OrthographicNear, cam.OrthographicFar);
-            out.nearZ = cam.OrthographicNear;
-            out.farZ  = cam.OrthographicFar;
-        }
-        out.position = Vec3(xf.Matrix[3][0], xf.Matrix[3][1], xf.Matrix[3][2]);
-        return true;
+        if (CameraSystem::ResolveView(scene->Registry(), out, aspectOverride))
+            return true;
+        return AutoFrame(out);
     }
 
     // An empty scene has no bounds to frame, which is a hard error for a screenshot but a legitimate

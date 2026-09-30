@@ -9,6 +9,7 @@
 #include "luth/scene/Components.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
+#include "luth/scene/systems/CameraSystem.h"
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/renderer/RenderBackend.h"
@@ -55,37 +56,13 @@ namespace Luth
     // read from EditorSettings so both views share the Render panel sliders.
     static bool BuildCameraFromScene(entt::registry& reg, CameraParams& out, float& outAspect)
     {
-        auto view = reg.view<Camera, WorldTransform>();
-        auto it = view.begin();
-        if (it == view.end()) return false;
-
-        auto& cam = view.get<Camera>(*it);
-        auto& xf  = view.get<WorldTransform>(*it);
-
-        out.view = Math::Inverse(xf.Matrix);
-        if (cam.Projection == Camera::ProjectionType::Perspective) {
-            out.projection = Math::Perspective(
-                Math::Radians(cam.VerticalFOV), cam.AspectRatio,
-                cam.NearClip, cam.FarClip);
-            out.nearZ = cam.NearClip;
-            out.farZ  = cam.FarClip;
-        } else {
-            const float l = -cam.OrthographicSize * cam.AspectRatio * 0.5f;
-            const float r =  cam.OrthographicSize * cam.AspectRatio * 0.5f;
-            const float b = -cam.OrthographicSize * 0.5f;
-            const float t =  cam.OrthographicSize * 0.5f;
-            out.projection = Math::Ortho(l, r, b, t,
-                cam.OrthographicNear, cam.OrthographicFar);
-            out.nearZ = cam.OrthographicNear;
-            out.farZ  = cam.OrthographicFar;
-        }
-        out.position        = Vec3(xf.Matrix[3][0], xf.Matrix[3][1], xf.Matrix[3][2]);
+        // The engine's resolver: the runtime and a headless capture see the same camera.
+        if (!CameraSystem::ResolveView(reg, out, 0.0f, &outAspect)) return false;
         // Engine-owned, so the Game view, the Scene view and a headless capture agree.
         if (auto* rs = SystemRegistry::GetSystem<RenderingSystem>()) {
             const auto& vrs = rs->GetViewRenderSettings();
             out.enableVolumetricFog = vrs.enableVolumetricFog;
         }
-        outAspect           = cam.AspectRatio;
         return true;
     }
 
