@@ -2,6 +2,7 @@
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetSerializer.h"
+#include "luth/resources/FileSystem.h"
 #include "luth/resources/importers/TextureImporter.h"
 #include "luth/resources/importers/ModelImporter.h"
 #include "luth/resources/importers/MaterialImporter.h"
@@ -29,6 +30,15 @@ namespace Luth
     std::mutex AssetManager::s_UploadMutex;
     std::mutex AssetManager::s_ImportMutex;
     std::vector<AssetManager::PendingUpload> AssetManager::s_UploadQueue;
+
+    // A quiescing engine (shutdown, project switch) drops loads and imports of project assets: the project is going
+    // away. Engine assets outlive a project switch and have requesters that ask once, so their work always completes.
+    static bool DropForQuiesce(const fs::path& path)
+    {
+        if (!JobSystem::IsQuiescing()) return false;
+        const std::string engine = FileSystem::EngineAssetsPath().lexically_normal().generic_string();
+        return !path.lexically_normal().generic_string().starts_with(engine);
+    }
 
     static float s_GCTimer = 0.0f;
     static const float k_GCInterval = 2.0f; // seconds
@@ -72,7 +82,8 @@ namespace Luth
         
         LoadRequest* req = new LoadRequest{ handle, info.Path, info.Type };
 
-        JobSystem::Execute(LoadJob, req, nullptr, "AssetLoad");
+        // Background: disk reads, deserialization and a possible self-import must never queue ahead of a frame stage.
+        JobSystem::Execute(LoadJob, req, nullptr, "AssetLoad", JobSystem::Priority::Low);
     }
 
     std::shared_ptr<Asset> AssetManager::LoadImmediate(UUID handle)
@@ -279,8 +290,10 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         ImportRequest* req = (ImportRequest*)args.data;
         // Dirty => artifact absent, so no force; non-blocking, so if another entry point already owns
-        // this import we bail rather than wait (it is being produced).
-        EnsureImported(req->Handle, /*forceReimport*/ false, /*blockIfBusy*/ false);
+        // this import we bail rather than wait (it is being produced). A dropped import (DropForQuiesce) leaves the
+        // artifact absent, so the asset is dirty again when its project next loads.
+        if (!DropForQuiesce(AssetDatabase::GetMetadata(req->Handle).Path))
+            EnsureImported(req->Handle, /*forceReimport*/ false, /*blockIfBusy*/ false);
         delete req;
     }
 
@@ -367,23 +380,27 @@ namespace Luth
         LoadRequest* req = (LoadRequest*)args.data;
         LH_PROFILE_TAG("Asset", req->Path.string().c_str());
 
-        // Ensure the artifact exists (self-import if missing), serialized against any in-flight import
-        // of the same UUID. Worker fiber -> waits by yielding, never becomes a second writer.
-        fs::path artifactPath = AssetDatabase::GetArtifactPath(req->Handle);
-        EnsureImported(req->Handle, /*forceReimport*/ false, /*blockIfBusy*/ true);
-
-        // Load from the artifact.
+        // A dropped load (DropForQuiesce) still pushes the empty upload below, which clears the loading flag.
         std::unique_ptr<AssetData> data = nullptr;
-        if (fs::exists(artifactPath))
-            data = DeserializeArtifact(req->Type, artifactPath);
-
-        // Schema-bump self-heal (mirrors LoadImmediate): a present-but-incompatible artifact fails to
-        // deserialize; force one reimport so async/material-referenced assets migrate instead of vanishing.
-        if (!data && fs::exists(artifactPath))
+        if (!DropForQuiesce(req->Path))
         {
-            LH_LOG(Assets, warn, "AssetManager: artifact incompatible (schema bump?) -- reimporting {0}", req->Path.string());
-            EnsureImported(req->Handle, /*forceReimport*/ true, /*blockIfBusy*/ true);
-            data = DeserializeArtifact(req->Type, artifactPath);
+            // Ensure the artifact exists (self-import if missing), serialized against any in-flight import
+            // of the same UUID. Worker fiber -> waits by yielding, never becomes a second writer.
+            fs::path artifactPath = AssetDatabase::GetArtifactPath(req->Handle);
+            EnsureImported(req->Handle, /*forceReimport*/ false, /*blockIfBusy*/ true);
+
+            // Load from the artifact.
+            if (fs::exists(artifactPath))
+                data = DeserializeArtifact(req->Type, artifactPath);
+
+            // Schema-bump self-heal (mirrors LoadImmediate): a present-but-incompatible artifact fails to
+            // deserialize; force one reimport so async/material-referenced assets migrate instead of vanishing.
+            if (!data && fs::exists(artifactPath))
+            {
+                LH_LOG(Assets, warn, "AssetManager: artifact incompatible (schema bump?) -- reimporting {0}", req->Path.string());
+                EnsureImported(req->Handle, /*forceReimport*/ true, /*blockIfBusy*/ true);
+                data = DeserializeArtifact(req->Type, artifactPath);
+            }
         }
 
         // Push to upload queue regardless of success to clear the loading flag on main thread

@@ -181,9 +181,9 @@ namespace Luth::Physics
 
     void LuthJobSystemForJolt::WaitForJobs(Barrier* barrier)
     {
-        // The whole point of this adapter: route Jolt's wait through Luth's V5 inline-execution +
-        // fiber-yield path. The calling fiber will steal queued Jolt jobs from its local deque (up to depth
-        // 4) and then yield, freeing the OS thread for other ready fibers.
+        // The whole point of this adapter: route Jolt's wait through Luth's fiber-yield path. Jolt jobs are High
+        // (global queue), which V5 never helps from, so the calling fiber parks and frees the OS thread for the
+        // workers that run them.
         auto* lb = static_cast<LuthBarrier*>(barrier);
 
         lb->m_HasLogged.store(false, std::memory_order_release);

@@ -97,6 +97,8 @@ namespace Luth
             LH_PROFILE_PLOT("Fibers In Use",     (i64)js.TotalFibers - (i64)js.FreeFibers);
             LH_PROFILE_PLOT("Peak Fibers",       (i64)js.PeakFibers);
             LH_PROFILE_PLOT("High Queue Depth",  (i64)js.HighQueueSize);
+            LH_PROFILE_PLOT("Background Queue Depth", (i64)js.BackgroundQueueSize);
+            LH_PROFILE_PLOT("Background Running", (i64)js.BackgroundRunning);
             LH_PROFILE_PLOT("Game Stage (ms)",   (double)js.GameStageMs);
             LH_PROFILE_PLOT("Render Stage (ms)", (double)js.RenderStageMs);
 
@@ -109,7 +111,7 @@ namespace Luth
             LH_PROFILE_PLOT("PSO Compile (ms)",   pso.totalMs);
 
             LH_PROFILE_PLOT("GPU Objects Dropped",  (i64)GeometrySubsystem::GetDroppedObjectCount());
-            LH_PROFILE_PLOT("IO Callbacks Dropped", (i64)IOThread::GetDroppedCallbackCount());
+            LH_PROFILE_PLOT("IO Callback Stalls", (i64)IOThread::GetCallbackStallCount());
 
             const Memory::MemoryTracker::Snapshot mem = Memory::MemoryTracker::GetSnapshot();
             LH_PROFILE_PLOT("Mem Total", (i64)mem.TotalCurrent);
@@ -674,6 +676,9 @@ namespace Luth
 
     void App::Close()
     {
+        // Every in-flight job (imports, loads, ingests, bakes, IO callbacks) finishes before anything it touches is
+        // torn down; loads and imports cut themselves short while this waits.
+        JobSystem::Quiesce();
         Renderer::WaitForGPU();
 
         // Persist the Vulkan pipeline cache to the active project before tearing down systems / the renderer.
@@ -705,6 +710,7 @@ namespace Luth
         DebugDraw::Shutdown();
         m_FrameData.Shutdown();
         IOThread::Shutdown();
+        JobSystem::Quiesce();   // IO callbacks the IO thread dispatched while it drained
         JobSystem::Shutdown();
         Memory::TaggedPageAllocator::Get().Shutdown();
         Memory::MemoryTracker::Shutdown();
@@ -726,6 +732,9 @@ namespace Luth
         // If switching away from an existing project, clean up first
         if (m_ProjectLoaded)
         {
+            // The previous project's imports, loads and bakes must not run against the next project's database.
+            JobSystem::Quiesce();
+
             // Drain GPU before tearing down asset / scene state; pending cmd buffers must not
             // reference resources about to be destroyed.
             Renderer::WaitForGPU();

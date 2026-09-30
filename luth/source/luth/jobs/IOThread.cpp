@@ -37,6 +37,8 @@ namespace Luth
 
     void IOThread::ReadFile(const std::string& path, std::function<void(std::vector<u8>)> callback)
     {
+        // Held until the callback job has run, so a Quiesce covers the read and the job it ends in.
+        JobSystem::BeginExternalWork();
         {
             std::lock_guard<std::mutex> lock(s_QueueLock);
             s_Queue.push_back({ path, callback });
@@ -50,6 +52,10 @@ namespace Luth
             std::lock_guard<std::mutex> lock(s_WriteQueueLock);
             s_WriteQueue.push_back({ path, std::move(data) });
         }
+        // The IO thread evaluates its wait predicate under s_QueueLock, not s_WriteQueueLock. Passing through
+        // s_QueueLock orders this push before its next evaluation, so the notify cannot land in the gap between
+        // a predicate that saw an empty write queue and the block.
+        { std::lock_guard<std::mutex> lock(s_QueueLock); }
         s_WakeCondition.notify_one();
     }
 
@@ -84,9 +90,9 @@ namespace Luth
 
     static IOCallbackSlot s_CallbackSlots[MAX_IO_CALLBACKS];
     static std::atomic<u32> s_NextSlot = 0;
-    static std::atomic<u32> s_DroppedReads = 0;
+    static std::atomic<u32> s_CallbackStalls = 0;
 
-    u32 IOThread::GetDroppedCallbackCount() { return s_DroppedReads.load(std::memory_order_relaxed); }
+    u32 IOThread::GetCallbackStallCount() { return s_CallbackStalls.load(std::memory_order_relaxed); }
 
     static IOCallbackSlot* AcquireSlot()
     {
@@ -112,13 +118,16 @@ namespace Luth
         // Release pairs with the acquire implicit in AcquireSlot's CAS so the next acquirer
         // sees the cleared Callback/Data, not stale state.
         slot->InUse.store(false, std::memory_order_release);
+        JobSystem::EndExternalWork();
     }
 
     void IOThread::ThreadEntryPoint()
     {
         LH_PROFILE_THREAD("IO Thread");
 
-        while (s_Running)
+        // Runs until shut down AND drained: every queued read holds Quiesce open (BeginExternalWork) until its
+        // callback job has run, so none may be left behind.
+        while (true)
         {
             Request req;
             bool foundRead = false;
@@ -172,12 +181,14 @@ namespace Luth
                 // Blocking read is fine on this dedicated OS thread.
                 std::ifstream file(req.Path, std::ios::ate | std::ios::binary);
 
+                // All slots busy means 64 callbacks are queued or running on workers; they free up, so wait for one
+                // rather than drop the read (a dropped thumbnail request stayed pending forever).
                 IOCallbackSlot* slot = AcquireSlot();
                 if (!slot)
                 {
-                    s_DroppedReads.fetch_add(1, std::memory_order_relaxed);
-                    LH_LOG(Jobs, error, "IOThread: All callback slots busy. Dropping callback for: {0}", req.Path);
-                    continue;
+                    s_CallbackStalls.fetch_add(1, std::memory_order_relaxed);
+                    while (!(slot = AcquireSlot()))
+                        std::this_thread::yield();
                 }
 
                 if (!file.is_open())

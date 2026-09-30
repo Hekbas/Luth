@@ -472,8 +472,9 @@ namespace Luth
             for (auto& panel : s_Panels)
             {
                 if (!panel->m_Open || !panel->IsVisible() || panel->m_Crashed) continue;
+                // Frame work: main spins on it below, so it must not wait behind background imports.
                 JobSystem::Execute(GatherJobThunk, panel.get(), &gatherCounter,
-                                   "Editor.Gather", JobSystem::Priority::Low);
+                                   "Editor.Gather", JobSystem::Priority::High);
             }
             JobSystem::WaitForCounter(&gatherCounter);
         }

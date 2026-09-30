@@ -28,6 +28,7 @@ namespace Luth::JobSystem
 
     static constexpr u32 MAX_FIBERS         = 512;
     static constexpr u32 HIGH_QUEUE_SIZE    = 4096;  // Must be power of 2
+    static constexpr u32 BACKGROUND_QUEUE_SIZE = 4096; // Must be power of 2
     static constexpr u32 LOCAL_DEQUE_SIZE   = 1024;
     static constexpr u32 MAX_INLINE_DEPTH   = 4;     // V5: depth-limited inline execution
 
@@ -46,6 +47,7 @@ namespace Luth::JobSystem
         u32 GroupIndex = 0;
         const char* Name = "Job"; // Tracy zone label
         Stage StageTag = Stage::Main;
+        bool Background = false; // Priority::Low: holds a background slot while its fiber lives
     };
 
     // Per-fiber JobContext lookup via TIB ArbitraryUserPointer at gs:[0x28], swapped
@@ -90,14 +92,34 @@ namespace Luth::JobSystem
         u32 FreeFibers[MAX_FIBERS];
         u32 FreeFiberCount = 0;
 
-        // Global High-Priority Queue (Lock-Free MPMC)
+        // Global frame queue (Lock-Free MPMC): High, plus Normal from threads that own no deque
         MPMCQueue<Job, HIGH_QUEUE_SIZE> HighQueue;
+
+        // Background queue (Priority::Low): polled only after every frame source is empty, and only through a
+        // slot, so at most BackgroundLimit background fibers run at once. A slot is held while the job runs or
+        // yields, given back while it is parked in WaitForCounter (retaken on resume, over the cap if need be) and
+        // released when the job returns.
+        MPMCQueue<Job, BACKGROUND_QUEUE_SIZE> BackgroundQueue;
+        alignas(64) std::atomic<u32> BackgroundRunning{ 0 };
+        u32 BackgroundLimit = 1;
+
+        // Frame (non-background) fibers parked in WaitForCounter, per home worker. A worker with one neither starts
+        // nor resumes background work: the parked fiber is pinned to it and could only resume once that work
+        // yielded. Written and read only on the owning worker's thread (a fiber parks and resumes on its home
+        // worker); one cache line each.
+        struct alignas(64) ParkedCount { u32 Value = 0; };
+        ParkedCount ParkedFrameFibers[MAX_WORKER_THREADS]{};
+
+        // Quiesce: every submitted job counts until its body and counter decrement have run. Touched by every job,
+        // so it gets its own cache line away from the V4 epoch.
+        alignas(64) std::atomic<u32> Outstanding{ 0 };
+        std::atomic<u32> Quiescing{ 0 };
 
         // V4: one work-available epoch for every kind of insertion (high queue, local deque, ready list).
         // Idle workers WaitOnAddress on it; NotifyWork bumps it and wakes only when someone sleeps.
         // invariant: both counters are seq_cst so a sleeper either sees the push in its pre-sleep scan or
         // the producer sees the sleeper and wakes it; see arch/fiber-system.md (V4).
-        std::atomic<u32> WorkEpoch{ 0 };
+        alignas(64) std::atomic<u32> WorkEpoch{ 0 };
         std::atomic<u32> Sleepers{ 0 };
 
         // Ready Fibers (waiting fibers whose counter reached target)
@@ -175,6 +197,9 @@ namespace Luth::JobSystem
 
     static thread_local u32 t_WorkerIndex = 0;
     static thread_local bool t_IsMainThread = false;
+    // True only on pool workers 1..N. Main, the IO thread, watchers and any other std::thread own no deque and no
+    // fiber state, so they submit through the global queue and wait by spinning.
+    static thread_local bool t_IsPoolWorker = false;
 
     // ---- Fiber Pool Management ----
 
@@ -221,6 +246,59 @@ namespace Luth::JobSystem
     {
         u32 index = (u32)(fiber - s_Data.FiberPool);
         return &s_Data.FiberContexts[index];
+    }
+
+    // ---- Background slots ----
+
+    static void ReleaseBackgroundSlot();
+
+    // Reserve a slot, then pop. A reservation that finds the queue empty is given back and announced, because a
+    // worker that saw the cap full during the reservation may have gone to sleep with a job queued.
+    static bool TryPopBackground(Job& job)
+    {
+        u32 running = s_Data.BackgroundRunning.load(std::memory_order_seq_cst);
+        while (running < s_Data.BackgroundLimit)
+        {
+            if (!s_Data.BackgroundRunning.compare_exchange_weak(running, running + 1, std::memory_order_seq_cst))
+                continue;
+            if (s_Data.BackgroundQueue.TryPop(job))
+                return true;
+            ReleaseBackgroundSlot();
+            return false;
+        }
+        return false;
+    }
+
+    static void ReleaseBackgroundSlot()
+    {
+        s_Data.BackgroundRunning.fetch_sub(1, std::memory_order_seq_cst);
+        // Unconditional, and to everyone: a sleeper that saw the cap full is waiting for this epoch bump, and a
+        // single wake could land on a worker that may not take background work (a parked frame fiber).
+        NotifyWork(true);
+    }
+
+    static bool MayStartBackground(u32 workerIndex)
+    {
+        return s_Data.ParkedFrameFibers[workerIndex].Value == 0;
+    }
+
+    // Push back a job that was popped but could not start (fiber pool exhausted, stack allocation failed).
+    static void Requeue(const Job& job)
+    {
+        if (job.Background)
+        {
+            while (!s_Data.BackgroundQueue.TryPush(job)) _mm_pause();
+            ReleaseBackgroundSlot();   // wakes everyone
+            return;
+        }
+        while (!s_Data.HighQueue.TryPush(job)) _mm_pause();
+        NotifyWork(false);
+    }
+
+    // A job's body and counter decrement have both run.
+    static void FinishJob()
+    {
+        s_Data.Outstanding.fetch_sub(1, std::memory_order_release);
     }
 
     // ---- Counter Decrement Logic ----
@@ -319,6 +397,7 @@ namespace Luth::JobSystem
         ctx->IsRecording = false;
         ctx->InlineDepth = 0;
         ctx->CurrentStage = jobPtr ? jobPtr->StageTag : Stage::Main;
+        ctx->IsBackground = jobPtr && jobPtr->Background;
         ctx->Allocator = &Memory::TaggedPageAllocator::Get();
         ctx->CpuCache = {};
         ctx->GpuCache = {};
@@ -336,11 +415,15 @@ namespace Luth::JobSystem
             JobArgs jArgs{ jobPtr->JobIndex, jobPtr->GroupIndex, jobPtr->Data };
             jobPtr->Function(jArgs);
 
+            // Slot first: whoever the counter wakes sees the slot already free.
+            if (jobPtr->Background)
+                ReleaseBackgroundSlot();
             if (jobPtr->CounterPtr)
                 DecrementCounter(jobPtr->CounterPtr);
 
             s_Data.FrameJobsExecuted.fetch_add(1, std::memory_order_relaxed);
             s_Data.WorkerJobs[t_WorkerIndex].fetch_add(1, std::memory_order_relaxed);
+            FinishJob();
         }
 
         self->IsFinished = true;
@@ -356,6 +439,7 @@ namespace Luth::JobSystem
 
         t_WorkerIndex = workerIndex;
         t_IsMainThread = false;
+        t_IsPoolWorker = true;
 
         WorkerData& worker = s_Data.Workers[workerIndex];
         worker.ThreadIndex = workerIndex;
@@ -376,18 +460,26 @@ namespace Luth::JobSystem
             // Priority 1: resume ready fibers pinned to this worker. Yielded fibers may carry per-thread
             // state (Tracy zones, etc.) that must end on the OS thread it began on. Sub-jobs never yield,
             // so work-stealing still distributes them freely.
+            // Frame fibers first: a resumed background fiber may run for a long time before it yields again, so none
+            // resumes here while a frame fiber is parked on this worker.
             Fiber* readyFiber = nullptr;
             {
                 SpinLockGuard lock(s_Data.ReadyFibersLock);
+                const bool backgroundOk = MayStartBackground(workerIndex);
+                u32 pick = ~0u;
                 for (u32 i = s_Data.ReadyFiberCount; i-- > 0; )
                 {
                     Fiber* candidate = s_Data.ReadyFibers[i];
-                    if (!candidate->IsPinned() || candidate->PinnedThreadIndex == workerIndex)
-                    {
-                        readyFiber = candidate;
-                        s_Data.ReadyFibers[i] = s_Data.ReadyFibers[--s_Data.ReadyFiberCount];
-                        break;
-                    }
+                    if (candidate->IsPinned() && candidate->PinnedThreadIndex != workerIndex) continue;
+                    const bool background = GetFiberContext(candidate)->IsBackground;
+                    if (background && !backgroundOk) continue;
+                    pick = i;
+                    if (!background) break;
+                }
+                if (pick != ~0u)
+                {
+                    readyFiber = s_Data.ReadyFibers[pick];
+                    s_Data.ReadyFibers[pick] = s_Data.ReadyFibers[--s_Data.ReadyFiberCount];
                 }
             }
 
@@ -446,6 +538,10 @@ namespace Luth::JobSystem
                     }
                 }
             }
+            // Priority 5: background work, only when every frame source is empty, a slot is free and no frame fiber
+            // is parked on this worker
+            if (!foundJob && MayStartBackground(workerIndex) && TryPopBackground(job))
+                foundJob = true;
 
             if (foundJob)
             {
@@ -453,8 +549,8 @@ namespace Luth::JobSystem
                 Fiber* fiber = AllocateFiber();
                 if (!fiber)
                 {
-                    // Pool exhausted: the job must go back, a dropped push loses it
-                    while (!s_Data.HighQueue.TryPush(job)) _mm_pause();
+                    // Pool exhausted: the job must go back to its own queue, a dropped push loses it
+                    Requeue(job);
                     _mm_pause();
                     continue;
                 }
@@ -469,8 +565,7 @@ namespace Luth::JobSystem
                 if (!Fiber::Prepare(*fiber, FiberEntryPoint, &s_Data.FiberJobs[fiberIndex], fiberCtx))
                 {
                     FreeFiber(fiber);
-                    while (!s_Data.HighQueue.TryPush(job)) _mm_pause();
-                    NotifyWork(false);
+                    Requeue(job);
                     continue;
                 }
 
@@ -493,7 +588,7 @@ namespace Luth::JobSystem
                 continue;
             }
 
-            // Priority 5: idle, wait for work (V4)
+            // Priority 6: idle, wait for work (V4)
 #ifdef _WIN32
             {
                 // V4 compare-and-wait: announce the sleep, snapshot the epoch, then re-scan everything this
@@ -502,16 +597,20 @@ namespace Luth::JobSystem
                 s_Data.Sleepers.fetch_add(1, std::memory_order_seq_cst);
                 u32 gen = s_Data.WorkEpoch.load(std::memory_order_seq_cst);
 
-                bool workVisible = !s_Data.HighQueue.IsEmpty();
+                bool workVisible = !s_Data.HighQueue.IsEmpty() ||
+                    (MayStartBackground(workerIndex) && !s_Data.BackgroundQueue.IsEmpty() &&
+                     s_Data.BackgroundRunning.load(std::memory_order_seq_cst) < s_Data.BackgroundLimit);
                 if (!workVisible)
                 {
                     // Only fibers this worker may resume count: a fiber pinned elsewhere is its owner's to
                     // run, and treating it as work is what made idle workers spin on this lock.
                     SpinLockGuard lock(s_Data.ReadyFibersLock);
+                    const bool backgroundOk = MayStartBackground(workerIndex);
                     for (u32 i = 0; i < s_Data.ReadyFiberCount && !workVisible; ++i)
                     {
-                        const Fiber* f = s_Data.ReadyFibers[i];
-                        workVisible = !f->IsPinned() || f->PinnedThreadIndex == workerIndex;
+                        Fiber* f = s_Data.ReadyFibers[i];
+                        workVisible = (!f->IsPinned() || f->PinnedThreadIndex == workerIndex) &&
+                                      (backgroundOk || !GetFiberContext(f)->IsBackground);
                     }
                 }
                 for (u32 v = 0; v < s_Data.ThreadCount && !workVisible; ++v)
@@ -541,6 +640,19 @@ namespace Luth::JobSystem
 
         s_Data.ThreadCount = numThreads + 1; // +1 for main thread (index 0)
         s_Data.Running = true;
+        // Half the workers at most run background work, so the frame stages keep the other half during an import storm.
+        s_Data.BackgroundLimit = numThreads >= 2 ? numThreads / 2 : 1;
+        s_Data.BackgroundRunning = 0;
+        s_Data.Outstanding = 0;
+        s_Data.Quiescing = 0;
+        for (auto& parked : s_Data.ParkedFrameFibers) parked.Value = 0;
+        // The queues are static: drop anything a previous Init/Shutdown cycle abandoned.
+        {
+            Job stale;
+            while (s_Data.HighQueue.TryPop(stale)) {}
+            while (s_Data.BackgroundQueue.TryPop(stale)) {}
+            s_Data.ReadyFiberCount = 0;
+        }
 
         // Tracy fiber names; must be ready before any FiberEnter.
         for (u32 i = 0; i < MAX_FIBERS; ++i)
@@ -567,6 +679,7 @@ namespace Luth::JobSystem
         // Main thread setup (index 0)
         t_WorkerIndex = 0;
         t_IsMainThread = true;
+        t_IsPoolWorker = false;
         s_Data.Workers[0].ThreadIndex = 0;
         s_Data.Workers[0].SchedulerFiber =
             Fiber::CaptureCurrentThreadAsFiber(&s_Data.Workers[0].Context);
@@ -587,15 +700,16 @@ namespace Luth::JobSystem
 
     void Shutdown()
     {
+        // Callers quiesce first; anything still outstanding here is abandoned with its fiber.
+        if (const u32 left = s_Data.Outstanding.load(std::memory_order_acquire); left > 0)
+            LH_LOG(Jobs, warn, "JobSystem shutdown with {0} job(s) still outstanding", left);
+
         s_Data.Running = false;
 
         LH_PROFILE_FIBER_LEAVE;
 
         // Wake all sleeping workers
         NotifyWork(true);
-#ifdef _WIN32
-        WakeByAddressAll(s_Data.HighQueue.GetGenerationPtr());
-#endif
 
         for (u32 i = 1; i < s_Data.ThreadCount; ++i)
         {
@@ -626,12 +740,18 @@ namespace Luth::JobSystem
         }
     }
 
+    // The TIB slot belongs to the job system only on the main thread and pool workers; elsewhere it is the OS's.
+    static JobContext* CallerContext()
+    {
+        return (t_IsPoolWorker || t_IsMainThread) ? GetCurrentJobContext() : nullptr;
+    }
+
     void Execute(JobFunction function, void* data, Counter* counter, const char* name, Priority priority)
     {
         if (counter) counter->Value.fetch_add(2); // Add 1 count (shifted by 1 for busy bit)
 
         // Capture parent's stage for child inheritance. Main thread has no JobContext, so its dispatches default to Stage::Main.
-        JobContext* parentCtx = GetCurrentJobContext();
+        JobContext* parentCtx = CallerContext();
         Stage parentStage = parentCtx ? parentCtx->CurrentStage : Stage::Main;
 
         Job job;
@@ -642,8 +762,20 @@ namespace Luth::JobSystem
         job.GroupIndex = 0;
         job.Name = name;
         job.StageTag = parentStage;
+        // A background job's sub-jobs are background too, so they neither escape the cap nor land in a deque a frame
+        // waiter helps from.
+        job.Background = priority == Priority::Low || (parentCtx && parentCtx->IsBackground);
 
-        if (priority == Priority::Normal && !t_IsMainThread)
+        // Counted before the push so a Quiesce can never see zero while the job is queued.
+        s_Data.Outstanding.fetch_add(1, std::memory_order_relaxed);
+
+        if (job.Background)
+        {
+            while (!s_Data.BackgroundQueue.TryPush(job))
+                _mm_pause();
+            NotifyWork(true);   // a single wake could land on a worker that may not take background work
+        }
+        else if (priority == Priority::Normal && t_IsPoolWorker)
         {
             // Push to local deque (worker-thread path). No wake: a lone job is usually waited on by its
             // pusher, which runs it inline (V5). Waking a thief here lets it steal every level of a nested
@@ -652,7 +784,7 @@ namespace Luth::JobSystem
         }
         else
         {
-            // High/Low priority: global queue. Spin-retry if full.
+            // High, or Normal from a thread that owns no deque: global queue. Spin-retry if full.
             while (!s_Data.HighQueue.TryPush(job))
                 _mm_pause(); // Workers are consuming, space will free up
             NotifyWork(false);
@@ -666,9 +798,11 @@ namespace Luth::JobSystem
 
         u32 groupCount = (jobCount + groupSize - 1) / groupSize;
         if (counter) counter->Value.fetch_add(groupCount << 1);
-
-        JobContext* parentCtx = GetCurrentJobContext();
+        s_Data.Outstanding.fetch_add(groupCount, std::memory_order_relaxed);
+        JobContext* parentCtx = CallerContext();
         Stage parentStage = parentCtx ? parentCtx->CurrentStage : Stage::Main;
+        const bool background = priority == Priority::Low || (parentCtx && parentCtx->IsBackground);
+        const bool local = !background && priority == Priority::Normal && t_IsPoolWorker;
 
         for (u32 i = 0; i < groupCount; ++i)
         {
@@ -680,8 +814,14 @@ namespace Luth::JobSystem
             job.GroupIndex = i;
             job.Name = name;
             job.StageTag = parentStage;
+            job.Background = background;
 
-            if (priority == Priority::Normal && !t_IsMainThread)
+            if (background)
+            {
+                while (!s_Data.BackgroundQueue.TryPush(job))
+                    _mm_pause();
+            }
+            else if (local)
             {
                 s_Data.Workers[t_WorkerIndex].LocalDeque->Push(job);
             }
@@ -693,8 +833,8 @@ namespace Luth::JobSystem
         }
         // A parallel-for is only parallel if the idle workers hear about it; inline helping would otherwise
         // run the groups serially until a sleeper's timeout. A single group follows Execute's rule.
-        if (groupCount > 1 || priority != Priority::Normal || t_IsMainThread)
-            NotifyWork(groupCount > 1);
+        if (groupCount > 1 || !local)
+            NotifyWork(groupCount > 1 || background);
     }
 
     void WaitForCounter(Counter* counter, u32 targetValue)
@@ -703,9 +843,10 @@ namespace Luth::JobSystem
 
         u32 target = targetValue << 1;
 
-        if (t_IsMainThread)
+        if (!t_IsPoolWorker)
         {
             // V2: Main thread is ISOLATED, no job stealing. Busy-spin with _mm_pause until counter reaches target.
+            // Any other non-pool thread has no fiber to park, so it spins the same way.
             while (true)
             {
                 u32 v = counter->Value.load(std::memory_order_acquire);
@@ -731,30 +872,35 @@ namespace Luth::JobSystem
             JobContext* ctx = GetCurrentJobContext();
             if (ctx && ctx->InlineDepth < MAX_INLINE_DEPTH)
             {
-                // Try to grab a local job
+                // Only this worker's own deque: the frame sub-jobs this fiber (or its neighbours) pushed. The global
+                // and background queues hold stage, record, physics and import jobs of unbounded length, and running
+                // one here would keep a frame fiber from resuming after its own counter reaches zero. A background
+                // waiter may also help the background queue (it holds a slot already, and its own children wait
+                // there), so a fan-out of background parents cannot strand their children behind the fiber pool.
                 Job inlineJob;
-                bool found = false;
-
-                if (s_Data.Workers[t_WorkerIndex].LocalDeque->TryPop(inlineJob))
-                    found = true;
-                else if (s_Data.HighQueue.TryPop(inlineJob))
-                    found = true;
+                const bool found = s_Data.Workers[t_WorkerIndex].LocalDeque->TryPop(inlineJob) ||
+                                   (ctx->IsBackground && s_Data.BackgroundQueue.TryPop(inlineJob));
 
                 if (found)
                 {
                     ctx->InlineDepth++;
                     // Run inline job under its own stage tag so its assertions fire correctly
                     // and SetCurrentStage calls inside don't leak into the calling fiber.
+                    // Its background class too, so its own sub-jobs are classed by it, not by this waiter.
                     Stage savedStage = ctx->CurrentStage;
+                    const bool savedBackground = ctx->IsBackground;
                     ctx->CurrentStage = inlineJob.StageTag;
+                    ctx->IsBackground = inlineJob.Background;
                     {
                         JobArgs jArgs{ inlineJob.JobIndex, inlineJob.GroupIndex, inlineJob.Data };
                         inlineJob.Function(jArgs);
 
                         if (inlineJob.CounterPtr)
                             DecrementCounter(inlineJob.CounterPtr);
+                        FinishJob();
                     }
                     ctx->CurrentStage = savedStage;
+                    ctx->IsBackground = savedBackground;
                     ctx->InlineDepth--;
                     continue; // Re-check the wait counter
                 }
@@ -789,9 +935,20 @@ namespace Luth::JobSystem
             currentFiber->WaitCounter = counter;
             currentFiber->WaitTarget = targetValue;
 
+            // A parked background fiber gives its slot back (a Low job waiting on Low children must not starve them)
+            // and takes one again on resume, over the cap if need be. A parked frame fiber keeps its worker off
+            // background work until it resumes there.
+            const bool background = ctx && ctx->IsBackground;
+            const u32 home = t_WorkerIndex;
+            if (background) ReleaseBackgroundSlot();
+            else            ++s_Data.ParkedFrameFibers[home].Value;
+
             LH_PROFILE_FIBER_LEAVE;
             Fiber::SwitchTo(*currentFiber, s_Data.Workers[t_WorkerIndex].SchedulerFiber);
             LH_PROFILE_FIBER_ENTER(GetMyTracyName());
+
+            if (background) s_Data.BackgroundRunning.fetch_add(1, std::memory_order_seq_cst);
+            else            --s_Data.ParkedFrameFibers[home].Value;
 
             // invariant: DecrementCounter wakes us BEFORE its final fetch_sub(1) clears the busy bit; returning would UAF
             // caller's stack-local counter. Loop back; the busy-bit spin path blocks until fetch_sub(1) completes.
@@ -800,7 +957,7 @@ namespace Luth::JobSystem
 
     void YieldFiber()
     {
-        if (t_IsMainThread) return; // Main thread cannot yield (V2)
+        if (!t_IsPoolWorker) return; // Main thread cannot yield (V2); other non-pool threads have no fiber
 
         // V3: Assert not recording
         JobContext* ctx = GetCurrentJobContext();
@@ -839,6 +996,10 @@ namespace Luth::JobSystem
         stats.FreeFibers  = s_Data.FreeFiberCount;
         stats.PeakFibers  = s_Data.PeakFibers.load(std::memory_order_relaxed);
         stats.HighQueueSize = s_Data.HighQueue.GetSize();
+        stats.BackgroundQueueSize = s_Data.BackgroundQueue.GetSize();
+        stats.BackgroundRunning = s_Data.BackgroundRunning.load(std::memory_order_relaxed);
+        stats.BackgroundLimit = s_Data.BackgroundLimit;
+        stats.Outstanding = s_Data.Outstanding.load(std::memory_order_relaxed);
 
         // Per-worker occupancy nanos + counters + live deque depth (index 0 = main thread).
         for (u32 i = 0; i < s_Data.ThreadCount && i < MAX_WORKER_THREADS; ++i) {
@@ -860,6 +1021,44 @@ namespace Luth::JobSystem
         stats.RenderStageMs = s_Data.LastRenderStageMs.load(std::memory_order_relaxed);
 
         return stats;
+    }
+
+    void Quiesce()
+    {
+        LH_PROFILE_FUNCTION();
+        assert(!t_IsPoolWorker && "Quiesce from a job would wait on itself");
+        if (t_IsPoolWorker) return;
+
+        s_Data.Quiescing.fetch_add(1, std::memory_order_seq_cst);
+        const auto start = std::chrono::steady_clock::now();
+        auto nextWarn = start + std::chrono::seconds(5);
+        u32 spins = 0;
+        while (s_Data.Outstanding.load(std::memory_order_acquire) != 0)
+        {
+            if (++spins < 4096) { _mm_pause(); continue; }
+            std::this_thread::yield();
+            if (std::chrono::steady_clock::now() >= nextWarn)
+            {
+                LH_LOG(Jobs, warn, "Quiesce: still waiting on {0} job(s)", s_Data.Outstanding.load(std::memory_order_relaxed));
+                nextWarn += std::chrono::seconds(5);
+            }
+        }
+        s_Data.Quiescing.fetch_sub(1, std::memory_order_seq_cst);
+    }
+
+    void BeginExternalWork()
+    {
+        s_Data.Outstanding.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void EndExternalWork()
+    {
+        FinishJob();
+    }
+
+    bool IsQuiescing()
+    {
+        return s_Data.Quiescing.load(std::memory_order_acquire) != 0;
     }
 
     u32 GetWorkerThreadId()
