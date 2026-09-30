@@ -5,15 +5,10 @@
 #include <array>
 #include <new> // std::hardware_destructive_interference_size
 
-#ifdef _WIN32
-#include <windows.h> // WaitOnAddress, WakeByAddressSingle
-#endif
-
 namespace Luth
 {
-    // Lock-free bounded multi-producer / multi-consumer queue, used for the global high-priority
-    // job queue. V4 (see arch/version-glossary.md): every insertion pairs with WakeByAddressSingle
-    // so a worker that called WaitOnAddress between empty-check and sleep won't miss the producer.
+    // Lock-free bounded multi-producer / multi-consumer queue, used for the scheduler's global and background job
+    // queues. It does no waking: the scheduler pairs every insertion with its own work-epoch notify (V4).
     // Based on Dmitry Vyukov's bounded MPMC queue; capacity must be a power of 2.
 
     template<typename T, u32 Capacity>
@@ -29,7 +24,6 @@ namespace Luth
                 m_Cells[i].Sequence.store(i, std::memory_order_relaxed);
             m_EnqueuePos.store(0, std::memory_order_relaxed);
             m_DequeuePos.store(0, std::memory_order_relaxed);
-            m_Generation.store(0, std::memory_order_relaxed);
         }
 
         // Returns true if the item was enqueued, false if the queue is full.
@@ -64,12 +58,6 @@ namespace Luth
 
             cell->Data = item;
             cell->Sequence.store(pos + 1, std::memory_order_release);
-
-            // V4: Signal that new work is available
-            m_Generation.fetch_add(1, std::memory_order_release);
-#ifdef _WIN32
-            WakeByAddressSingle(&m_Generation);
-#endif
 
             return true;
         }
@@ -109,11 +97,6 @@ namespace Luth
             return true;
         }
 
-        // V4: Generation counter for WaitOnAddress protocol.
-        // Workers load this value, check queues, then WaitOnAddress if empty.
-        u32 GetGeneration() const { return m_Generation.load(std::memory_order_acquire); }
-        std::atomic<u32>* GetGenerationPtr() { return &m_Generation; }
-
         bool IsEmpty() const
         {
             u32 enq = m_EnqueuePos.load(std::memory_order_relaxed);
@@ -138,7 +121,6 @@ namespace Luth
         // Pad to avoid false sharing between enqueue and dequeue positions
         alignas(64) std::atomic<u32> m_EnqueuePos;
         alignas(64) std::atomic<u32> m_DequeuePos;
-        alignas(64) std::atomic<u32> m_Generation; // V4: Wakeup signal counter
         alignas(64) std::array<Cell, Capacity> m_Cells;
     };
 }

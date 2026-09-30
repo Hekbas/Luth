@@ -352,8 +352,9 @@ namespace Luth
         // ---- Queues: depths drain fast, so show the decaying recent peak alongside the live value ----
         UI::SectionHeader("Queues");
         {
-            char info[96]; snprintf(info, sizeof(info), "global %u (peak %.0f)    deque peak %.0f",
-                m_JobStats.HighQueueSize, m_QueuePeak, m_DequePeak);
+            char info[128]; snprintf(info, sizeof(info), "global %u (peak %.0f)    deque peak %.0f    background %u (%u/%u)",
+                m_JobStats.HighQueueSize, m_QueuePeak, m_DequePeak,
+                m_JobStats.BackgroundQueueSize, m_JobStats.BackgroundRunning, m_JobStats.BackgroundLimit);
             ImGui::SameLine(); RightAlign(ImGui::CalcTextSize(info).x);
             ImGui::TextDisabled("%s", info);
         }

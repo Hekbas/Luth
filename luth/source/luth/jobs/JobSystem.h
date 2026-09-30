@@ -10,11 +10,11 @@
 // invariant: V<n> markers in this file refer to JobSystem hazards.
 // See docs/development/arch/fiber-system.md for the hazard catalog and version-glossary.md for V<n> labels.
 //
-// The job scheduler. Naughty-Dog-style fibers on top of Win32 FLS, per-worker Chase-Lev work-
-// stealing deques for normal-priority jobs, and a global lock-free MPMC queue for high-priority
-// dispatches. The main thread (worker 0) is V2-isolated: it pumps OS events and busy-spins on
-// frame counters without entering the steal loop. WaitForCounter cooperates with V5 inline
-// execution up to depth 4 before falling back to a fiber switch through the AllocateFiber pool.
+// The job scheduler. Naughty-Dog-style fibers with per-fiber context in the TIB, per-worker Chase-Lev work-
+// stealing deques for normal-priority jobs, a global lock-free MPMC queue for high-priority dispatches and a
+// capped background queue for Low. The main thread (worker 0) is V2-isolated: it pumps OS events and busy-spins
+// on frame counters without entering the steal loop. WaitForCounter cooperates with V5 inline execution of the
+// waiter's own deque up to depth 4 before falling back to a fiber switch through the AllocateFiber pool.
 
 namespace Luth
 {
@@ -41,8 +41,10 @@ namespace Luth::JobSystem
     enum class Priority : u8
     {
         High,   // Critical path: render recording, physics, audio
-        Normal, // General gameplay, entity logic (per-thread Chase-Lev deque)
-        Low     // Asset loading, background tasks
+        Normal, // General gameplay, entity logic (per-thread Chase-Lev deque; global queue off the pool)
+        Low     // Asset loading, imports, bakes: background queue, polled last, at most half the workers at once.
+                // invariant: frame work never waits on a Low counter; a frame fiber parked on its worker keeps that
+                // worker off background work, so such a wait could deadlock.
     };
 
     // ---- Worker State (per-thread, profiler viz) ----
@@ -77,6 +79,10 @@ namespace Luth::JobSystem
         u32 FreeFibers;
         u32 PeakFibers;
         u32 HighQueueSize;
+        u32 BackgroundQueueSize;
+        u32 BackgroundRunning;   // background jobs holding a slot (running or suspended)
+        u32 BackgroundLimit;
+        u32 Outstanding;         // submitted jobs whose body has not finished
 
         // Per-frame aggregated counters (reset each frame)
         u32 JobsExecuted;
@@ -97,7 +103,7 @@ namespace Luth::JobSystem
         u32 PerThreadQueued[MAX_WORKER_THREADS];         // current local deque depth
     };
 
-    // ---- Job Context: Fiber Local Storage (carried per-fiber, accessed via GetCurrentJobContext, stored in Win32 FLS) ----
+    // ---- Job Context: per-fiber state (accessed via GetCurrentJobContext, stored in the TIB ArbitraryUserPointer) ----
 
     struct JobContext
     {
@@ -120,6 +126,9 @@ namespace Luth::JobSystem
 
         // V5: inline execution depth tracking
         u32 InlineDepth = 0;
+
+        // Running a Priority::Low job (or a sub-job of one): holds a background slot, and its sub-jobs are background
+        bool IsBackground = false;
 
         Stage CurrentStage = Stage::Main;
 
@@ -182,12 +191,23 @@ namespace Luth::JobSystem
     // Returns true if the counter has not reached the target value
     bool IsBusy(const Counter* counter);
 
+    // Blocks the calling thread until no job is queued, running or suspended, including jobs those jobs submit.
+    // For teardown and project switch; call from the main thread (never from a job) with the frame pipeline idle.
+    // Jobs read IsQuiescing() to cut optional work short while it waits.
+    void Quiesce();
+    bool IsQuiescing();
+
+    // Work outside the scheduler that will submit a job when it completes (an IO read and its callback) holds Quiesce
+    // open the same way a queued job does. Pair every Begin with one End.
+    void BeginExternalWork();
+    void EndExternalWork();
+
     Stats GetStats();
 
     // Returns the index of the current worker thread (0 to N-1)
     u32 GetWorkerThreadId();
 
-    // Access the current Fiber's context (via FLS)
+    // Access the current fiber's context (TIB slot; null on threads outside the job system)
     JobContext* GetCurrentJobContext();
 
     // Set the global command pool for the current frame (used by Renderer at frame boundary)
