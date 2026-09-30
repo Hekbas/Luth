@@ -350,6 +350,41 @@ if ($Suites -contains 'contracts') {
     if ($e) { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' ([math]::Round($e.meanLumRatio, 4)) '1+/-0.01' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($e.meanLumRatio - 1) -le 0.01)) ("relMSE {0:N4}" -f $e.relMSE) }
     if ($d) { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' ([math]::Round($d.meanLumRatio, 4)) 'record' (Status-For ([math]::Max($c1, $c3)) $true) ("relMSE {0:N4}" -f $d.relMSE) }
 
+    # Long horizon: the default pipeline time-averaged over 512 frames after a 64-frame warm-up. ReSTIR's reuse
+    # chain makes the whole image's mean swing by several percent over ~100-frame periods, so one frame (or a
+    # short average) cannot see a steady bias under that swing. The energy rows pair a run with the same run, its
+    # SVGF channel off: the reservoirs never read the denoised image, so both share the swing and the ratio is
+    # SVGF's own energy balance, almost noise-free (the half-res upscale runs in both, the loop row scores it).
+    function Full-Lum([string] $f) {
+        if (-not (Test-Path $f)) { return $null }
+        return (Roi-Lum $f @('0.5,0.5,2'))[0].meanLum
+    }
+    $lh  = @('--frames', '64', '--seq-frames', '512')
+    $dl  = "$Out\qa_di_lights.long.pfm"; $dlo = "$Out\qa_di_lights.long.nodenoise.pfm"
+    $c4 = Invoke-Shot ($diBase + $lh + @('--sequence', "$Out\qa_di_lights.long.seq.json", '--hdr', $dl,
+                                         '--compare', $loop, '--metrics', "$Out\qa_di_lights.long.json")) "$Out\qa_di_lights.long.log"
+    $c5 = Invoke-Shot ($diBase + @('--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0') + $lh +
+                       @('--sequence', "$Out\qa_di_lights.long.nodenoise.seq.json", '--hdr', $dlo)) "$Out\qa_di_lights.long.nodenoise.log"
+    $l = Read-Json "$Out\qa_di_lights.long.json"
+    if ($l) { Add-Row 'contracts' 'DI default pipeline vs loop (512-frame avg)' 'meanLumRatio' ([math]::Round($l.meanLumRatio, 4)) '1+/-0.03' (Status-For ([math]::Max($c1, $c4)) ([math]::Abs($l.meanLumRatio - 1) -le 0.03)) ("relMSE {0:N4}" -f $l.relMSE) }
+    else    { Add-Row 'contracts' 'DI default pipeline vs loop (512-frame avg)' 'meanLumRatio' $null '1+/-0.03' 'VOID(no metrics)' }
+    $ld = Full-Lum $dl; $lo = Full-Lum $dlo
+    $en = if ($null -ne $ld -and $lo -gt 0) { $ld / $lo } else { $null }
+    $st = if ($null -eq $en) { 'VOID(no image)' } else { Status-For ([math]::Max($c4, $c5)) ([math]::Abs($en - 1) -le 0.01) }
+    Add-Row 'contracts' 'DI denoise energy (512-frame avg)' 'SVGF on / off' $(if ($null -ne $en) { [math]::Round($en, 4) }) '1+/-0.01' $st
+
+    # The same pairing for ReSTIR GI, DI on the exact loop so the GI share (on minus the GI-off loop image) is all
+    # that differs.
+    $gi  = $diBase + @('--set', 'restirDi.enabled=0', '--set', 'restirGi.enabled=1', '--frames', '64', '--seq-frames', '256')
+    $gl  = "$Out\qa_di_lights.gi.pfm"; $glo = "$Out\qa_di_lights.gi.nodenoise.pfm"
+    $c6 = Invoke-Shot ($gi + @('--sequence', "$Out\qa_di_lights.gi.seq.json", '--hdr', $gl)) "$Out\qa_di_lights.gi.log"
+    $c7 = Invoke-Shot ($gi + @('--set', 'svgfGi.enabled=0', '--sequence', "$Out\qa_di_lights.gi.nodenoise.seq.json",
+                               '--hdr', $glo)) "$Out\qa_di_lights.gi.nodenoise.log"
+    $g0 = Full-Lum $loop; $g1 = Full-Lum $gl; $g2 = Full-Lum $glo
+    $ge = if ($null -ne $g1 -and $null -ne $g2 -and ($g2 - $g0) -gt 0) { ($g1 - $g0) / ($g2 - $g0) } else { $null }
+    $st = if ($null -eq $ge) { 'VOID(no image)' } else { Status-For ([math]::Max($c6, $c7)) ([math]::Abs($ge - 1) -le 0.03) }
+    Add-Row 'contracts' 'GI denoise energy (256-frame avg)' 'SVGF on / off, GI share' $(if ($null -ne $ge) { [math]::Round($ge, 4) }) '1+/-0.03' $st
+
     # Spot shadows on every receiver class: the slab covers the whole cone, so floor, transparent quad and fog below
     # it must go dark; each ROI is divided by the castShadows = false twin (which must itself be lit).
     $spotLum = @{}

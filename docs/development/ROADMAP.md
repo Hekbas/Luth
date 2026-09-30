@@ -160,6 +160,7 @@
 | v3.19.0 | `single-path-contracts` | Fidelity Phase 2: one GGX with multiscatter and albedo layering on every path, one point/spot record (sphere lights, stable slots) and visibility module, stochastic blended coverage, slim G-buffer F0, unbiased DI reuse. Gates: PT metal furnace within 0.4% (was up to -63%), layers 0.2%, DI +0.8%. Closes #183| 2026-12-10 |
 | v3.20.0 | `persistence-slice` | Fidelity Phase 3a: scene-global resource class, scene content epoch, one per-view history reset (cut, scene, realloc, settings, request) obeyed by every temporal consumer, per-view render parity. Gates: every transition equals a reset at its destination bit-exactly, every channel control fails. Closes #186 | 2026-12-10 |
 | v3.21.0 | `volumetrics` | Fidelity Phase 6: scene-owned exponential height medium with closed forms shared by froxel fog and path tracer, ray-queried sun/local/sky fog visibility with cutouts, temporal filter before integration, raster CSM deleted. Gates: closed forms within 0.4% (PT 0.04%), furnace -0.05%, sealed room 0.1%; fog 1.05 ms and 44 MB at 1440p (was 5 ms, 263 MB). Closes #188 | 2026-12-10 |
+| v3.21.1 | `di-temporal-drift` | SVGF a-trous luminance edge-stop on the pair's smaller variance: the center-only sigma deleted highlight energy (6% of ReSTIR DI, 13% of GI), the default DI pipeline's apparent drift was that loss under ReSTIR's image-wide swing. Gates: 512-frame DI vs loop 0.930 -> 0.998, paired DI/GI denoise energy. Closes #192 | 2026-12-10 |
 
 ---
 
