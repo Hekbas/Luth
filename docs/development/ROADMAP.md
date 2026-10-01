@@ -183,6 +183,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | 7 | `volumetrics` ✅ | [#188](https://github.com/Hekbas/Luth/issues/188) | L | v3.21.0: scene height medium shared with the PT, ray-queried froxel fog, raster CSM deleted |
 | 8 | `geometry-scale` | NEW | XL | GPU scene, geometry cook + LODs, HZB culling, VRAM budget |
 | 9 | `jobs-scheduler-policy` ✅ | [#190](https://github.com/Hekbas/Luth/issues/190) | M | v3.22.0: Phase 9 scheduler policy: capped background queue for Low work (never started under a parked frame fiber), inline help only from the waiter's deque, safe calls from non-pool threads, Quiesce at shutdown and project switch, IOThread wake and callback fixes |
+| 10 | `scene-simulation-order` ✅ | [#191](https://github.com/Hekbas/Luth/issues/191) | M | v3.23.0: Phase 9 scene order: propagate after physics, animation and bone attachments, physics presented as the blend of its last two steps, kinematic targets without overshoot, one simulation state (Paused, Step, Frozen), disabled bodies out of the world, engine camera-to-view resolver |
 
 Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5). Tooling in the 2-3 window: `reflection-registry` ✅ (v3.17.0, [#184](https://github.com/Hekbas/Luth/issues/184)), then `editor-control-channel` ✅ (v3.18.0, [#185](https://github.com/Hekbas/Luth/issues/185)).
 
