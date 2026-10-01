@@ -160,7 +160,7 @@ Bone blocks are owned per-entity by the `Animation` component (`BoneBufferOffset
 
 ### AnimationSystem (`scene/systems/AnimationSystem.h/.cpp`)
 
-Runs between TransformSystem and CameraSystem. Full update loop:
+Runs in the game stage after PhysicsSystem (gated by `m_RunGameSystems`, which App clears while the frame debugger is Frozen). Inactive entities keep their bone block but are skipped from step 3 on. Full update loop:
 
 1. **Collect** entities with `<Animation, WorldTransform>`
 2. **Detect removals** — free bone blocks for entities no longer in the view
@@ -237,12 +237,12 @@ struct BoneAttachment {
 };
 ```
 
-Post-evaluation pass (main thread, after events):
+Attachment pass (`AnimationSystem::ResolveAttachments`, game stage, after the post-simulation TransformSystem pass so the owner's world pose includes this frame's physics and root motion):
 
 1. Lazy resolve `BoneName → BoneIndex` via `Skeleton::FindBone()` (cached after first resolution)
 2. Compute `boneWorld = targetWorldTransform * globalBoneTransforms[boneIndex]`
 3. Apply local offset: `finalMatrix = boneWorld * ComposeTransform(offset, rotation, 1)`
-4. Decompose to `Transform` (Position, Rotation, Scale) + write directly to `WorldTransform.Matrix` to avoid one-frame lag (TransformSystem already ran this frame)
+4. Present `finalMatrix` exactly as a `PresentationPose` (a TRS cannot hold the shear of a scaled, rotated parent) and write the parent-relative TRS to `Transform` (dirty); a second `PropagateDirty` carries the attachment and its children in the same frame. An attachment riding another attachment settles one link per resolve-and-propagate pass (up to 4)
 
 Serialization uses deferred UUID resolution (same pattern as parent hierarchy links in SceneSerializer).
 

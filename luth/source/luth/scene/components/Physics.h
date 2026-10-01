@@ -78,6 +78,13 @@ namespace Luth::Component
 
         u32 bodyId            = cInvalidBodyId;
         u64 shapeFingerprint  = 0;
+
+        // Presentation: the pose after the second-to-last and the last fixed step. Transform shows the blend of the
+        // two at the accumulator's leftover fraction; the simulation state itself stays in Jolt.
+        Vec3 prevPosition{ 0.0f }, currPosition{ 0.0f };
+        Quat prevRotation{ 1.0f, 0.0f, 0.0f, 0.0f }, currRotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+        bool posesValid = false;   // false until first captured (new or rebuilt body, re-added to the world)
+        bool inWorld    = true;    // removed from the Jolt world while the entity is inactive in the hierarchy
     };
 
     // Ground state mirrors JPH::CharacterBase::EGroundState. Returned by CharacterVirtual after each
@@ -131,5 +138,9 @@ namespace Luth::Component
     {
         JPH::CharacterVirtual* character   = nullptr;
         u64                    fingerprint = 0;
+
+        // Presentation poses, as PhysicsBodyRuntime (position only: the sweep does not rotate the capsule).
+        Vec3 prevPosition{ 0.0f }, currPosition{ 0.0f };
+        bool posesValid = false;
     };
 }

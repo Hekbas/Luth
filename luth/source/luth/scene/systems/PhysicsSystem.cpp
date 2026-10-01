@@ -48,6 +48,78 @@ namespace Luth
 {
     namespace
     {
+        // Translation and rotation of a TRS matrix. Not DecomposeTransform: that conjugates the quaternion (see
+        // ModelImporter's note), and physics consumes the rotation itself.
+        void DecomposeTR(const Mat4& m, Vec3& pos, Quat& rot)
+        {
+            Vec3 scale, skew;
+            Vec4 perspective;
+            Math::Decompose(m, scale, rot, pos, skew, perspective);
+        }
+
+        // The pose an entity's Transform authors in world space: its TRS under the parent's world matrix (from the
+        // full pass at the start of the game stage). Bodies are built and kinematic targets read from this, never
+        // from WorldTransform, which may carry a presentation pose.
+        Mat4 AuthoredWorld(const entt::registry& reg, entt::entity entity, const Component::Transform& t)
+        {
+            const Mat4 local = ComposeTransform(t.Position, Quat(Math::Radians(t.Rotation)), t.Scale);
+            if (const auto* parent = reg.try_get<Component::Parent>(entity);
+                parent && reg.valid(parent->Value) && reg.all_of<Component::WorldTransform>(parent->Value))
+                return reg.get<Component::WorldTransform>(parent->Value).Matrix * local;
+            return local;
+        }
+
+        void AuthoredPose(const entt::registry& reg, entt::entity entity, const Component::Transform& t,
+                          Vec3& pos, Quat& rot)
+        {
+            DecomposeTR(AuthoredWorld(reg, entity, t), pos, rot);
+        }
+
+        Vec3 WorldScale(const Mat4& m)
+        {
+            return Vec3(Math::Length(Vec3(m[0])), Math::Length(Vec3(m[1])), Math::Length(Vec3(m[2])));
+        }
+
+        // Writes a simulated world pose back as the entity's parent-relative TRS (scale kept).
+        void WriteSimulatedPose(entt::registry& reg, entt::entity entity, Component::Transform& t,
+                                const Vec3& pos, const Quat& rot)
+        {
+            const auto* parent = reg.try_get<Component::Parent>(entity);
+            if (parent && reg.valid(parent->Value) && reg.all_of<Component::WorldTransform>(parent->Value))
+            {
+                const Mat4 world = ComposeTransform(pos, rot, Vec3(1.0f));
+                Vec3 lp;
+                Quat lr;
+                DecomposeTR(Math::Inverse(reg.get<Component::WorldTransform>(parent->Value).Matrix) * world, lp, lr);
+                t.Position = lp;
+                t.Rotation = Math::Degrees(Math::EulerAngles(lr));
+            }
+            else
+            {
+                t.Position = pos;
+                t.Rotation = Math::Degrees(Math::EulerAngles(rot));
+            }
+            t.IsDirty = true;
+        }
+
+        // Presents a blended pose for this frame, or drops back to the Transform when the blend equals it.
+        void PresentPose(entt::registry& reg, entt::entity entity, Component::Transform& t, const Mat4& world,
+                         bool differsFromTransform)
+        {
+            if (!differsFromTransform)
+            {
+                if (reg.all_of<Component::PresentationPose>(entity))
+                {
+                    reg.remove<Component::PresentationPose>(entity);
+                    t.IsDirty = true;
+                }
+                return;
+            }
+            auto& pose = reg.get_or_emplace<Component::PresentationPose>(entity);
+            pose.World = world;
+            pose.Frame = Time::GetFrameCount();
+            t.IsDirty = true;   // the post-simulation pass picks the pose up
+        }
         JPH::EMotionType ToJoltMotion(Component::RigidBody::Motion m)
         {
             switch (m)
@@ -383,7 +455,7 @@ namespace Luth
             auto& bi = m_System.GetBodyInterface();
             for (auto& [_, id] : m_BodyMap)
             {
-                bi.RemoveBody(id);
+                if (bi.IsAdded(id)) bi.RemoveBody(id);   // an inactive entity's body is out of the world
                 bi.DestroyBody(id);
             }
             m_BodyMap.clear();
@@ -403,10 +475,15 @@ namespace Luth
 
     void PhysicsSystem::Update(Scene* scene)
     {
+        Advance(scene, Time::DeltaTime());
+    }
+
+    void PhysicsSystem::Advance(Scene* scene, f32 frameDt)
+    {
         LH_PROFILE_FUNCTION();
 
         // Signal plumbing, deferred-destroy drain, and deferred-build drain all run regardless of
-        // PlayState. Bailing under the Editing gate before signal connect leaves AddComponent calls
+        // SimulationMode. Bailing under the Editing gate before signal connect leaves AddComponent calls
         // during scene load with no listener; destroys/builds are deferred across frames and would
         // otherwise leak or be skipped during authoring. Order matters: DrainPendingDestroys before
         // DrainPendingBuilds so a destroy + re-add of the same entity in one frame produces one
@@ -418,53 +495,72 @@ namespace Luth
         DrainPendingCharacterDestroys();
         DrainPendingBuilds(scene);
 
-        // Debug-draw runs unconditionally so colliders are visible while authoring (Editing) too.
-        // Reads body state from JPH::PhysicsSystem; safe between Step calls.
-        DrawDebugBodies(scene);
+        // Activation runs in every mode: a disabled entity leaves the world (and its queries) while authoring too.
+        // Debug draw is App's to call, after the post-simulation pass (DrawDebug).
+        SyncActivation(scene);
 
-        // Editor gate. When no editor is registered (runtime-only build) Get() is null and the sim ticks
-        // unconditionally. Paused + ConsumeStepRequest() to advance one step lands alongside body
-        // lifecycle, when there is something visible to step.
-        if (auto* hooks = EditorHooks::Get();
-            hooks && hooks->GetPlayState() == PlayState::Editing)
+        // Stopped (Editing, Paused, Frozen): nothing advances and authored transforms are left alone. The
+        // accumulator keeps its fraction so the presentation blend resumes where it stopped.
+        if (m_Mode == SimulationMode::Stopped)
         {
-            m_Accumulator = 0.0f;
+            // Keep presenting the blend we stopped on (Paused, Frozen), or the view would jump to the last step on
+            // pause and back on resume, and frozen frames would not match the captured one.
+            const f32 heldAlpha = std::clamp(m_Accumulator / kFixedDt, 0.0f, 1.0f);
+            SyncBodiesToTransforms(scene, heldAlpha, /*stepped*/ false);
+            SyncCharactersToTransforms(scene, heldAlpha, /*stepped*/ false);
             return;
         }
 
-        m_Accumulator += Time::DeltaTime();
-
-        // Cap the accumulator so a frame stall doesn't spiral. Lost time is acceptable here; the
-        // alternative is an unbounded catch-up loop that makes a stall worse.
-        const f32 maxAccum = kMaxSubSteps * kFixedDt;
-        if (m_Accumulator > maxAccum)
-            m_Accumulator = maxAccum;
-
-        const int substeps = static_cast<int>(m_Accumulator / kFixedDt);
-        if (substeps <= 0)
-            return;
-
-        // Kinematic bodies move once per frame at the user-set pose. Pre-step sync writes the target;
-        // Jolt interpolates velocity over the substep block so collisions resolve as if the body moved
-        // smoothly across the whole frame.
-        SyncTransformsToBodies(scene);
-
-        for (int i = 0; i < substeps; ++i)
+        int substeps = 0;
+        if (m_Mode == SimulationMode::Step)
         {
-            // Query re-entry guard covers BOTH the character sweep and the JPH world step; either
-            // path holds body locks. Set/cleared here (not inside Step) so UpdateCharacters runs under
-            // the same guard.
-            m_StepInFlight.store(true, std::memory_order_release);
-            UpdateCharacters(scene, kFixedDt);
-            Step(kFixedDt, /*collisionSteps*/1);
-            m_StepInFlight.store(false, std::memory_order_release);
-            m_Accumulator -= kFixedDt;
+            substeps = 1;   // exactly one fixed step, whatever the frame time
+        }
+        else
+        {
+            m_Accumulator += frameDt;
+
+            // Cap the accumulator so a frame stall doesn't spiral. Lost time is acceptable here; the
+            // alternative is an unbounded catch-up loop that makes a stall worse.
+            const f32 maxAccum = kMaxSubSteps * kFixedDt;
+            if (m_Accumulator > maxAccum)
+                m_Accumulator = maxAccum;
+            substeps = static_cast<int>(m_Accumulator / kFixedDt);
         }
 
-        // Dynamic bodies write their post-step pose back to Transform / WorldTransform. Marking the
-        // Transform dirty queues TransformSystem to rebuild LocalMatrix next frame.
-        SyncBodiesToTransforms(scene);
-        SyncCharactersToTransforms(scene);
+        if (substeps > 0)
+        {
+            SyncTransformsToBodies(scene, substeps * kFixedDt);
+
+            for (int i = 0; i < substeps; ++i)
+            {
+                if (i == substeps - 1)
+                    CapturePoses(scene, /*previous*/ true);
+
+                // Query re-entry guard covers BOTH the character sweep and the JPH world step; either
+                // path holds body locks. Set/cleared here (not inside Step) so UpdateCharacters runs under
+                // the same guard.
+                m_StepInFlight.store(true, std::memory_order_release);
+                UpdateCharacters(scene, kFixedDt);
+                Step(kFixedDt, /*collisionSteps*/1);
+                m_StepInFlight.store(false, std::memory_order_release);
+                if (m_Mode == SimulationMode::Running)
+                    m_Accumulator -= kFixedDt;
+            }
+            CapturePoses(scene, /*previous*/ false);
+        }
+
+        // A single step shows its result outright; resuming must not blend back toward the pre-step pose.
+        f32 alpha = 1.0f;
+        if (m_Mode == SimulationMode::Step)
+            CapturePoses(scene, /*previous*/ true);
+        else
+            alpha = std::clamp(m_Accumulator / kFixedDt, 0.0f, 1.0f);
+
+        // The simulated pose goes to the Transform, the blend to a PresentationPose; the post-simulation
+        // TransformSystem pass carries both to WorldTransform and to the children in this frame.
+        SyncBodiesToTransforms(scene, alpha, substeps > 0);
+        SyncCharactersToTransforms(scene, alpha, substeps > 0);
     }
 
     void PhysicsSystem::Step(f32 dt, int collisionSteps)
@@ -515,6 +611,7 @@ namespace Luth
             const auto& world    = view.get<Component::WorldTransform>(entity);
             const auto& rb       = view.get<Component::RigidBody>(entity);
             const auto& runtime  = view.get<Component::PhysicsBodyRuntime>(entity);
+            if (!runtime.inWorld) continue;   // an inactive entity's body is out of the world
 
             const bool isSelected = selected.contains(entity);
 
@@ -605,8 +702,8 @@ namespace Luth
         }
 
         // Character pass: wire capsule colored by groundState. Gated by the same physicsShapes*
-        // toggles as bodies. Position is one frame behind during play (WorldTransform refresh lands
-        // post-step), same as the body path above.
+        // toggles as bodies. Drawn after the post-simulation TransformSystem pass, so the wires sit on this
+        // frame's presented poses, as for bodies above.
         if (wantShapes)
         {
             auto chView = reg.view<Component::CharacterController, Component::Collider,
@@ -659,7 +756,7 @@ namespace Luth
                 auto& bi = m_System.GetBodyInterface();
                 for (auto& [_, id] : m_BodyMap)
                 {
-                    bi.RemoveBody(id);
+                    if (bi.IsAdded(id)) bi.RemoveBody(id);   // an inactive entity's body is out of the world
                     bi.DestroyBody(id);
                 }
                 m_BodyMap.clear();
@@ -783,19 +880,13 @@ namespace Luth
                 scene->HoldAsset(modelUUID, model);
         }
 
-        // Source the initial body pose from Transform (local) rather than WorldTransform: signals fire
-        // during scene-load AddComponent calls, before TransformSystem has had a chance to propagate
-        // local-to-world. Tier 0 contract is that physics-driven entities sit at the scene root, so
-        // local == world here. Parented entities are warned below; their initial pose will be wrong
-        // until TransformSystem catches up next frame.
-        const Vec3 pos = transform.Position;
-        const Quat rot = Quat(Math::Radians(transform.Rotation));
-
-        if (reg.any_of<Component::Parent>(entity))
-        {
-            LH_LOG(Physics, warn, "PhysicsSystem: entity {} has a Parent - physics-driven Transform sync ignores"
-                         " hierarchy and may drift", (u32)entity);
-        }
+        // Initial pose: the Transform under its parent (AuthoredWorld), never WorldTransform, which can hold the
+        // previous body's presentation pose. Builds drain after the game stage's full TransformSystem pass, so the
+        // parent's world matrix is current. Scale (own or inherited) does not reach the shape yet.
+        Vec3 pos;
+        Quat rot;
+        AuthoredPose(reg, entity, transform, pos, rot);
+        reg.remove<Component::PresentationPose>(entity);
 
         // Resolve PhysicsMaterial. UUID::Invalid (or not-yet-loaded) -> engine baseline. Pin the
         // asset on success so AssetManager::Trim can't evict it while a body holds its values.
@@ -867,6 +958,8 @@ namespace Luth
         auto& runtime = reg.get_or_emplace<Component::PhysicsBodyRuntime>(entity);
         runtime.bodyId = id.GetIndexAndSequenceNumber();
         runtime.shapeFingerprint = Physics::ShapeCache::ComputeFingerprint(collider, rb);
+        runtime.posesValid = false;   // a new body starts from its own pose, not the previous body's blend
+        runtime.inWorld = true;       // CreateAndAddBody added it; SyncActivation takes it out if inactive
         return BuildResult::Created;
     }
 
@@ -888,7 +981,7 @@ namespace Luth
         auto& bi = m_System.GetBodyInterface();
         for (const auto& pd : m_PendingDestroy)
         {
-            bi.RemoveBody(pd.bodyId);
+            if (bi.IsAdded(pd.bodyId)) bi.RemoveBody(pd.bodyId);   // an inactive entity's body is out of the world
             bi.DestroyBody(pd.bodyId);
 
             // Clear the side-table slot. A subsequent body creation may land on the same index
@@ -901,6 +994,7 @@ namespace Luth
                 && m_AttachedRegistry->any_of<Component::PhysicsBodyRuntime>(pd.entity))
             {
                 m_AttachedRegistry->remove<Component::PhysicsBodyRuntime>(pd.entity);
+                m_AttachedRegistry->remove<Component::PresentationPose>(pd.entity);
             }
         }
         m_PendingDestroy.clear();
@@ -1062,13 +1156,10 @@ namespace Luth
         if (!outcome.shape)
             return outcome.retryLater ? BuildResult::RetryLater : BuildResult::Failed;
 
-        const Vec3 pos = transform.Position;
-        const Quat rot = Quat(Math::Radians(transform.Rotation));
-        if (reg.any_of<Component::Parent>(entity))
-        {
-            LH_LOG(Physics, warn, "PhysicsSystem: character entity {} has a Parent - pose sync ignores hierarchy "
-                         "and may drift", (u32)entity);
-        }
+        Vec3 pos;
+        Quat rot;
+        AuthoredPose(reg, entity, transform, pos, rot);
+        reg.remove<Component::PresentationPose>(entity);
 
         // mCharacterPadding and mPredictiveContactDistance are construction-only (no JPH setters);
         // both live in the fingerprint, so a change forces tear-down + rebuild.
@@ -1091,6 +1182,7 @@ namespace Luth
         auto& runtime = reg.get_or_emplace<Component::CharacterControllerRuntime>(entity);
         runtime.character   = ch;
         runtime.fingerprint = ComputeCharacterFingerprint(collider, cc);
+        runtime.posesValid  = false;
         // CharacterController's currentVelocity / groundState default to {0, InAir} at construction;
         // a rebuild from fingerprint-mismatch preserves the previous values, which is correct (the
         // character logically continues from where it was, not from rest).
@@ -1119,6 +1211,7 @@ namespace Luth
                 && m_AttachedRegistry->any_of<Component::CharacterControllerRuntime>(pcd.entity))
             {
                 m_AttachedRegistry->remove<Component::CharacterControllerRuntime>(pcd.entity);
+                m_AttachedRegistry->remove<Component::PresentationPose>(pcd.entity);
             }
         }
         m_PendingCharacterDestroy.clear();
@@ -1143,13 +1236,14 @@ namespace Luth
         auto& reg = scene->Registry();
         const Vec3 gravity = Physics::FromJolt(m_System.GetGravity());
 
-        auto view = reg.view<Component::CharacterController, Component::CharacterControllerRuntime>();
+        auto view = reg.view<Component::CharacterController, Component::CharacterControllerRuntime,
+                             Component::WorldTransform>();
         for (auto entity : view)
         {
             auto& cc      = view.get<Component::CharacterController>(entity);
             auto& runtime = view.get<Component::CharacterControllerRuntime>(entity);
             auto* ch      = runtime.character;
-            if (!ch) continue;
+            if (!ch || !view.get<Component::WorldTransform>(entity).ActiveInHierarchy) continue;
 
             // Compose velocity: horizontal from desiredVelocity (PlayerControllerSystem feeds this);
             // vertical = previous-frame vertical + gravity*dt, or jumpSpeed if a jump is queued and
@@ -1179,7 +1273,7 @@ namespace Luth
         }
     }
 
-    void PhysicsSystem::SyncCharactersToTransforms(Scene* scene)
+    void PhysicsSystem::SyncCharactersToTransforms(Scene* scene, f32 alpha, bool stepped)
     {
         LH_PROFILE_FUNCTION();
         if (!scene) return;
@@ -1188,17 +1282,36 @@ namespace Luth
         auto view = reg.view<Component::CharacterControllerRuntime, Component::Transform, Component::WorldTransform>();
         for (auto entity : view)
         {
-            const auto* ch = view.get<Component::CharacterControllerRuntime>(entity).character;
-            if (!ch) continue;
+            auto& runtime = view.get<Component::CharacterControllerRuntime>(entity);
+            if (!runtime.character || !runtime.posesValid) continue;
+            if (!view.get<Component::WorldTransform>(entity).ActiveInHierarchy) continue;
 
-            // CharacterVirtual position only; rotation is not driven by the sweep (the character is
-            // an upright capsule). Preserve whatever rotation the user authored on Transform.
+            // CharacterVirtual position only; rotation is not driven by the sweep (the character is an upright
+            // capsule), so the authored rotation stays. Transform carries the simulated position; the blend is
+            // presented on top of it.
             auto& transform = view.get<Component::Transform>(entity);
-            auto& world     = view.get<Component::WorldTransform>(entity);
-            transform.Position = Physics::FromJolt(ch->GetPosition());
-            transform.IsDirty  = true;
-            const Quat rot = Quat(Math::Radians(transform.Rotation));
-            world.Matrix = ComposeTransform(transform.Position, rot, transform.Scale);
+            const Mat4 authored = AuthoredWorld(reg, entity, transform);
+            Vec3 authoredPos;
+            Quat worldRot;
+            DecomposeTR(authored, authoredPos, worldRot);
+            const Vec3 scale = WorldScale(authored);
+            const bool parented = reg.all_of<Component::Parent>(entity);
+            if (stepped)
+            {
+                // Position only, parent-relative; the authored rotation is left exactly as it was.
+                Vec3 local = runtime.currPosition;
+                if (const auto* parent = reg.try_get<Component::Parent>(entity);
+                    parent && reg.valid(parent->Value) && reg.all_of<Component::WorldTransform>(parent->Value))
+                    local = Vec3(Math::Inverse(reg.get<Component::WorldTransform>(parent->Value).Matrix) *
+                                 Vec4(runtime.currPosition, 1.0f));
+                transform.Position = local;
+                transform.IsDirty  = true;
+            }
+
+            const Vec3 shown = Math::Mix(runtime.prevPosition, runtime.currPosition, alpha);
+            // A parented character keeps its pose: the parent may move after this check (root motion, its own body).
+            PresentPose(reg, entity, transform, ComposeTransform(shown, worldRot, scale),
+                        parented || Math::Length2(shown - runtime.currPosition) > 1e-12f);
         }
     }
 
@@ -1274,34 +1387,93 @@ namespace Luth
 
     // ---- Transform <-> Body sync ----
 
-    void PhysicsSystem::SyncTransformsToBodies(Scene* scene)
+    void PhysicsSystem::SyncTransformsToBodies(Scene* scene, f32 blockDt)
     {
         LH_PROFILE_FUNCTION();
         if (!scene) return;
 
         auto& reg = scene->Registry();
         auto& bi  = m_System.GetBodyInterface();
-        const f32 dt = kFixedDt;
 
-        auto view = reg.view<Component::PhysicsBodyRuntime, Component::RigidBody, Component::WorldTransform>();
+        auto view = reg.view<Component::PhysicsBodyRuntime, Component::RigidBody, Component::Transform>();
         for (auto entity : view)
         {
             const auto& rb = view.get<Component::RigidBody>(entity);
             if (rb.motion != Component::RigidBody::Motion::Kinematic) continue;
 
             const auto& runtime = view.get<Component::PhysicsBodyRuntime>(entity);
-            if (runtime.bodyId == Component::PhysicsBodyRuntime::cInvalidBodyId) continue;
+            if (runtime.bodyId == Component::PhysicsBodyRuntime::cInvalidBodyId || !runtime.inWorld) continue;
 
-            const auto& world = view.get<Component::WorldTransform>(entity);
-            Vec3 pos, scale;
+            // The authored pose, not WorldTransform: that carries the presentation blend, which trails the target.
+            Vec3 pos;
             Quat rot;
-            DecomposeTransform(world.Matrix, pos, rot, scale);
+            AuthoredPose(reg, entity, view.get<Component::Transform>(entity), pos, rot);
 
-            bi.MoveKinematic(JPH::BodyID(runtime.bodyId), Physics::ToJolt(pos), Physics::ToJolt(rot), dt);
+            // MoveKinematic sets velocity = delta / dt and Jolt keeps it for every step that follows, so dt must
+            // span the whole block: with one step's dt the body would travel `substeps` times the delta.
+            bi.MoveKinematic(JPH::BodyID(runtime.bodyId), Physics::ToJolt(pos), Physics::ToJolt(rot), blockDt);
         }
     }
 
-    void PhysicsSystem::SyncBodiesToTransforms(Scene* scene)
+    void PhysicsSystem::CapturePoses(Scene* scene, bool previous)
+    {
+        LH_PROFILE_FUNCTION();
+        if (!scene) return;
+
+        auto& reg = scene->Registry();
+        // Between steps: no simulation runs, so the lock-free interface is safe.
+        auto& bi  = m_System.GetBodyInterfaceNoLock();
+
+        auto bodies = reg.view<Component::PhysicsBodyRuntime, Component::RigidBody>();
+        for (auto entity : bodies)
+        {
+            if (bodies.get<Component::RigidBody>(entity).motion == Component::RigidBody::Motion::Static) continue;
+            auto& runtime = bodies.get<Component::PhysicsBodyRuntime>(entity);
+            if (runtime.bodyId == Component::PhysicsBodyRuntime::cInvalidBodyId || !runtime.inWorld) continue;
+
+            JPH::RVec3 jp;
+            JPH::Quat jr;
+            bi.GetPositionAndRotation(JPH::BodyID(runtime.bodyId), jp, jr);
+            const Vec3 pos = Physics::FromJolt(jp);
+            const Quat rot = Physics::FromJolt(jr);
+            if (!runtime.posesValid)
+            {
+                // First capture of a new or re-added body: both ends are its current pose.
+                runtime.prevPosition = runtime.currPosition = pos;
+                runtime.prevRotation = runtime.currRotation = rot;
+                runtime.posesValid = true;
+            }
+            else if (previous)
+            {
+                runtime.prevPosition = pos;
+                runtime.prevRotation = rot;
+            }
+            else
+            {
+                runtime.currPosition = pos;
+                runtime.currRotation = rot;
+            }
+        }
+
+        auto characters = reg.view<Component::CharacterControllerRuntime>();
+        for (auto entity : characters)
+        {
+            auto& runtime = characters.get<Component::CharacterControllerRuntime>(entity);
+            if (!runtime.character) continue;
+            const Vec3 pos = Physics::FromJolt(runtime.character->GetPosition());
+            if (!runtime.posesValid)
+            {
+                runtime.prevPosition = runtime.currPosition = pos;
+                runtime.posesValid = true;
+            }
+            else
+            {
+                (previous ? runtime.prevPosition : runtime.currPosition) = pos;
+            }
+        }
+    }
+
+    void PhysicsSystem::SyncActivation(Scene* scene)
     {
         LH_PROFILE_FUNCTION();
         if (!scene) return;
@@ -1309,38 +1481,88 @@ namespace Luth
         auto& reg = scene->Registry();
         auto& bi  = m_System.GetBodyInterface();
 
-        auto view = reg.view<Component::PhysicsBodyRuntime, Component::RigidBody,
-                              Component::Transform, Component::WorldTransform>();
+        auto view = reg.view<Component::PhysicsBodyRuntime, Component::WorldTransform, Component::RigidBody,
+                             Component::Transform>();
+        for (auto entity : view)
+        {
+            auto& runtime = view.get<Component::PhysicsBodyRuntime>(entity);
+            if (runtime.bodyId == Component::PhysicsBodyRuntime::cInvalidBodyId) continue;
+
+            const bool active = view.get<Component::WorldTransform>(entity).ActiveInHierarchy;
+            if (active == runtime.inWorld) continue;
+
+            const JPH::BodyID id(runtime.bodyId);
+            if (active)
+            {
+                const auto& rb = view.get<Component::RigidBody>(entity);
+                // Re-enabling is a teleport to the Transform: a kinematic body would otherwise sweep from where it
+                // was disabled to its target in one block, and a pooled dynamic one would rejoin where it was
+                // disabled and overwrite the Transform it was moved to.
+                Vec3 pos;
+                Quat rot;
+                AuthoredPose(reg, entity, view.get<Component::Transform>(entity), pos, rot);
+                bi.SetPositionAndRotation(id, Physics::ToJolt(pos), Physics::ToJolt(rot),
+                                          JPH::EActivation::DontActivate);
+                const bool wake = rb.motion != Component::RigidBody::Motion::Static;
+                bi.AddBody(id, wake ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            }
+            else
+            {
+                bi.RemoveBody(id);
+                reg.remove<Component::PresentationPose>(entity);
+            }
+            runtime.inWorld = active;
+            runtime.posesValid = false;   // the blend restarts from wherever the body is now
+        }
+    }
+
+    void PhysicsSystem::SyncBodiesToTransforms(Scene* scene, f32 alpha, bool stepped)
+    {
+        LH_PROFILE_FUNCTION();
+        if (!scene) return;
+
+        auto& reg = scene->Registry();
+        auto& bi  = m_System.GetBodyInterfaceNoLock();   // between steps
+
+        auto view = reg.view<Component::PhysicsBodyRuntime, Component::RigidBody, Component::Transform>();
         for (auto entity : view)
         {
             const auto& rb = view.get<Component::RigidBody>(entity);
-            if (rb.motion != Component::RigidBody::Motion::Dynamic) continue;
+            if (rb.motion == Component::RigidBody::Motion::Static) continue;
 
-            const auto& runtime = view.get<Component::PhysicsBodyRuntime>(entity);
-            if (runtime.bodyId == Component::PhysicsBodyRuntime::cInvalidBodyId) continue;
+            auto& runtime = view.get<Component::PhysicsBodyRuntime>(entity);
+            if (runtime.bodyId == Component::PhysicsBodyRuntime::cInvalidBodyId || !runtime.inWorld) continue;
+            if (!runtime.posesValid) continue;
 
-            const JPH::BodyID id(runtime.bodyId);
-            const JPH::Vec3 pos = bi.GetPosition(id);
-            const JPH::Quat rot = bi.GetRotation(id);
-            const JPH::Vec3 lvel = bi.GetLinearVelocity(id);
-            const JPH::Vec3 avel = bi.GetAngularVelocity(id);
-
-            // Write back to local Transform: correct for root entities and the documented Tier 0
-            // contract; parented entities drift (warned at body-create time). WorldTransform is also
-            // updated directly so render systems reading it this frame see the post-step pose.
             auto& transform = view.get<Component::Transform>(entity);
-            auto& world     = view.get<Component::WorldTransform>(entity);
-            auto& rbMut     = const_cast<Component::RigidBody&>(rb);
+            const bool dynamic = rb.motion == Component::RigidBody::Motion::Dynamic;
 
-            const Quat localRot = Physics::FromJolt(rot);
-            transform.Position = Physics::FromJolt(pos);
-            transform.Rotation = glm::eulerAngles(localRot) * Math::RadToDeg<f32>;
-            transform.IsDirty  = true;
+            // Dynamic bodies: the Transform carries the simulation state (the last step), as a parent-relative TRS,
+            // so gameplay, rebuilds and anything else reading it see the true pose. Kinematic bodies are driven by
+            // their Transform, which stays the authored target.
+            if (dynamic && stepped)
+            {
+                WriteSimulatedPose(reg, entity, transform, runtime.currPosition, runtime.currRotation);
+                const JPH::BodyID id(runtime.bodyId);
+                auto& rbMut = const_cast<Component::RigidBody&>(rb);
+                rbMut.linearVelocity  = Physics::FromJolt(bi.GetLinearVelocity(id));
+                rbMut.angularVelocity = Physics::FromJolt(bi.GetAngularVelocity(id));
+            }
 
-            world.Matrix = ComposeTransform(transform.Position, localRot, transform.Scale);
-
-            rbMut.linearVelocity  = Physics::FromJolt(lvel);
-            rbMut.angularVelocity = Physics::FromJolt(avel);
+            // Presentation: the blend of the last two steps, so rendered motion is continuous at any frame rate and
+            // kinematic platforms and the bodies riding them trail the simulation by the same fraction.
+            const Vec3 shownPos = Math::Mix(runtime.prevPosition, runtime.currPosition, alpha);
+            const Quat shownRot = Math::Slerp(runtime.prevRotation, runtime.currRotation, alpha);
+            const Mat4 authored = AuthoredWorld(reg, entity, transform);
+            Vec3 authoredPos;
+            Quat authoredRot;
+            DecomposeTR(authored, authoredPos, authoredRot);
+            const Vec3 scale = WorldScale(authored);
+            // A parented body keeps its pose: the parent may still move this frame (root motion, its own body).
+            const bool differs = reg.all_of<Component::Parent>(entity) ||
+                                 Math::Length2(shownPos - authoredPos) > 1e-12f ||
+                                 std::abs(std::abs(Math::Dot(shownRot, authoredRot)) - 1.0f) > 1e-7f;
+            PresentPose(reg, entity, transform, ComposeTransform(shownPos, shownRot, scale), differs);
         }
     }
 

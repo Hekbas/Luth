@@ -32,6 +32,7 @@ namespace Luth
         {
             auto& cc          = view.get<Component::CharacterController>(entity);
             const auto& world = view.get<Component::WorldTransform>(entity);
+            if (!world.ActiveInHierarchy) continue;   // inactive characters are not simulated; queue no input
 
             // GLM is column-major, right-handed, Y-up. Forward = -Z basis, right = +X basis. Extract
             // from the world matrix so a parented character (e.g. on a moving platform) still walks

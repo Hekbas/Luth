@@ -33,6 +33,14 @@ namespace Luth
 
         auto& tc = selected.GetComponent<Transform>();
         Mat4 worldMatrix = selected.GetComponent<WorldTransform>().Matrix;
+        // A presented entity (an interpolated body, a bone attachment) is shown off its Transform; manipulate the
+        // authored pose, or a drag would write the presented blend back into the target and rubber-band.
+        if (selected.HasComponent<PresentationPose>())
+        {
+            worldMatrix = tc.LocalMatrix;
+            if (selected.HasParent())
+                worldMatrix = selected.GetParent().GetComponent<WorldTransform>().Matrix * tc.LocalMatrix;
+        }
 
         // Reconstructing the world matrix here would need parent info. The system update loop runs
         // before Render, so the WorldTransform above is already current.

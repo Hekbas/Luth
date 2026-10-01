@@ -29,16 +29,8 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
 
-        // Frame Debugger needs the scene visually frozen so per-draw replay sees the
-        // same bone matrices the live capture wrote into BoneMatrixBuffer. Without
-        // this guard, Animation would tick between replay clicks and each draw would
-        // sample a different pose. Mirrors Unity Frame Debugger's pause-while-inspect
-        // behavior; extend to a scene-level pause flag once Physics / Audio land.
-        if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
-        {
-            if (rs->GetDebuggerState() == DebuggerState::Frozen) return;
-        }
-
+        // App gates this system (and physics) off while the frame debugger is Frozen, so per-draw replay sees the
+        // bone matrices the live capture wrote into BoneMatrixBuffer.
         auto& registry = scene->Registry();
 
         // Collect all entities with Animation + WorldTransform (MeshRenderer not required;
@@ -82,6 +74,11 @@ namespace Luth
                 anim.BufferAllocated = true;
             }
         }
+
+        // Inactive entities (Disabled, or under a Disabled ancestor) keep their bone block but neither advance nor
+        // evaluate; they are not drawn either.
+        std::erase_if(entities, [&](entt::entity e) { return !registry.get<WorldTransform>(e).ActiveInHierarchy; });
+        if (entities.empty()) return;
 
         // Advance time (capture previous for event detection)
         f32 dt = Time::DeltaTime();
@@ -255,11 +252,19 @@ namespace Luth
             transform.Position += worldDelta;
             transform.IsDirty = true;
         }
+    }
 
-        // Process bone attachments (main thread, after all evaluation)
+    bool AnimationSystem::ResolveAttachments(Scene* scene, bool* outChained)
+    {
+        LH_PROFILE_FUNCTION();
+        auto& registry = scene->Registry();
+        bool moved = false;
+        bool chained = false;
+
         auto attachView = registry.view<BoneAttachment, Transform, WorldTransform>();
         for (auto [entity, attachment, transform, world] : attachView.each())
         {
+            if (!world.ActiveInHierarchy) continue;
             if (!attachment.TargetEntity) continue;
             entt::entity targetHandle = (entt::entity)attachment.TargetEntity;
             if (!registry.valid(targetHandle)) continue;
@@ -287,19 +292,41 @@ namespace Luth
                 attachment.LocalOffset,
                 Quat(Math::Radians(attachment.LocalRotation)),
                 Vec3(1.0f));
-            Mat4 finalMatrix = boneWorld * offset;
+            const Mat4 finalMatrix = boneWorld * offset;
 
-            Vec3 pos, scl;
+            // The exact bone matrix is presented as is (a TRS cannot hold the shear a scaled, rotated parent
+            // introduces); the Transform gets the parent-relative TRS for the inspector and gameplay.
+            auto& pose = registry.get_or_emplace<PresentationPose>(entity);
+            pose.World = finalMatrix;
+            pose.Frame = Time::GetFrameCount();
+
+            Mat4 local = finalMatrix;
+            if (const auto* parent = registry.try_get<Parent>(entity); parent && registry.valid(parent->Value))
+                local = Math::Inverse(registry.get<WorldTransform>(parent->Value).Matrix) * finalMatrix;
+
+            // Math::Decompose, not DecomposeTransform (which conjugates): the TRS must rebuild this matrix when the
+            // presentation pose lapses.
+            Vec3 pos, scl, skew;
+            Vec4 perspective;
             Quat rot;
-            DecomposeTransform(finalMatrix, pos, rot, scl);
+            Math::Decompose(local, scl, rot, pos, skew, perspective);
             transform.Position = pos;
             transform.Rotation = Math::Degrees(Math::EulerAngles(rot));
             transform.Scale = scl;
-            transform.IsDirty = false;
+            transform.IsDirty = true;
+            moved = true;
 
-            // Write directly to WorldTransform to avoid one-frame lag (TransformSystem already ran this frame).
-            world.Matrix = finalMatrix;
+            // An attachment whose target is (or sits under) another attachment read that one's pose before it was
+            // placed this pass; the caller runs another pass after propagating.
+            for (entt::entity e = targetHandle; e != entt::null && registry.valid(e); )
+            {
+                if (e != entity && registry.all_of<BoneAttachment>(e)) { chained = true; break; }
+                const auto* up = registry.try_get<Parent>(e);
+                e = up ? (entt::entity)up->Value : entt::null;
+            }
         }
+        if (outChained) *outChained = chained;
+        return moved;
     }
 
     void AnimationSystem::EvaluateAnimJob(JobSystem::JobArgs args)

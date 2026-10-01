@@ -21,6 +21,8 @@
 #include "luth/scene/systems/TransformSystem.h"
 #include "luth/scene/systems/PlayerControllerSystem.h"
 #include "luth/scene/systems/PhysicsSystem.h"
+#include "luth/scene/systems/SimulationOrder.h"
+#include "luth/scene/systems/CameraSystem.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/DebugGizmos.h"
 #include "luth/scene/systems/PickingSystem.h"
@@ -511,9 +513,14 @@ namespace Luth
                 const auto& vrs = rs->GetViewRenderSettings();
                 cp.enableVolumetricFog = vrs.enableVolumetricFog;
 
-                // Capture mode owns the primary camera; until the scene resolves, cp stays default and the
-                // frame renders an empty view, which is fine because those frames are not captured.
-                if (m_ScreenshotHarness) m_ScreenshotHarness->ResolveCamera(cp);
+                // Primary view source: the editor's viewport (above), else capture mode, else the scene's active
+                // camera (a runtime with no editor). Capture mode owns the camera; until the scene resolves, cp stays
+                // default and the frame renders an empty view, which is fine because those frames are not captured.
+                if (m_ScreenshotHarness)
+                    m_ScreenshotHarness->ResolveCamera(cp);
+                else if (!haveEditor && m_Scene && m_Window && m_Window->GetHeight() > 0)
+                    CameraSystem::ResolveView(m_Scene->Registry(), cp,
+                                              (f32)m_Window->GetWidth() / (f32)m_Window->GetHeight());
 
                 rs->SetCameraParams(cp);
             }
@@ -524,6 +531,16 @@ namespace Luth
                 || (playState == PlayState::Playing)
                 || (playState == PlayState::Paused && stepThisFrame)
                 || (playState == PlayState::Editing && viewState.previewAnimationInEditor);
+
+            // One simulation state for every simulating system (physics reads it; the gameplay systems ride
+            // m_RunGameSystems). The frame debugger's Frozen state holds the whole scene still for per-draw replay;
+            // it is read here, on the main thread, between stages.
+            const auto* renderSys = SystemRegistry::GetSystem<RenderingSystem>();
+            const bool frozen = renderSys && renderSys->GetDebuggerState() == DebuggerState::Frozen;
+            m_SimulationMode = SimulationOrder::ResolveMode(haveEditor, playState, stepThisFrame, frozen);
+            if (frozen) m_RunGameSystems = false;
+            if (auto* physics = SystemRegistry::GetSystem<PhysicsSystem>())
+                physics->SetSimulationMode(m_SimulationMode);
 
             // ---- Stage Dispatch: pipelined Game(N) | Render(N-1) ----
             const bool isSteady = (frameIndex >= 2);
@@ -637,15 +654,16 @@ namespace Luth
 
         auto* app = static_cast<App*>(args.data);
 
-        SystemRegistry::Update<TransformSystem>();
-        // Stub player input -> CharacterController.desiredVelocity. Gated so authoring (Editing) mode
-        // doesn't drive characters from WASD; PhysicsSystem still runs unconditionally so falling
-        // bodies keep falling in editor preview.
-        if (app->m_RunGameSystems)
-            SystemRegistry::Update<PlayerControllerSystem>();
-        SystemRegistry::Update<PhysicsSystem>();
-        if (app->m_RunGameSystems)
-            SystemRegistry::Update<AnimationSystem>();
+        // Propagate, simulate (player input is a stub driving CharacterController.desiredVelocity; gated with the
+        // other gameplay systems so Editing doesn't walk characters on WASD), then propagate what moved, attach to
+        // posed bones and propagate again. See SimulationOrder.h.
+        SimulationOrder::Systems systems;
+        systems.transforms = SystemRegistry::GetSystem<TransformSystem>();
+        systems.player     = SystemRegistry::GetSystem<PlayerControllerSystem>();
+        systems.physics    = SystemRegistry::GetSystem<PhysicsSystem>();
+        systems.animation  = SystemRegistry::GetSystem<AnimationSystem>();
+        systems.camera     = SystemRegistry::GetSystem<CameraSystem>();
+        SimulationOrder::Run(app->m_Scene.get(), systems, app->m_RunGameSystems, Time::DeltaTime());
 
         // Editor in-world gizmos (lights/cameras/bounds/bones/fog/wind) -> DebugDraw. Game-stage producer:
         // shares DebugDraw's single-writer slot, reads post-Animation transforms, gated per category

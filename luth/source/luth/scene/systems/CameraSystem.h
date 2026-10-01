@@ -2,51 +2,31 @@
 
 #include "luth/scene/systems/ISystem.h"
 #include "luth/scene/Components.h"
+#include "luth/renderer/CameraParams.h"
 #include "luth/core/diagnostics/Profiler.h"
 
 namespace Luth
 {
-    // Refreshes the Projection matrix (when Camera::IsDirty) and the View matrix for every
-    // Camera + WorldTransform entity each frame. The Vulkan Y-flip is baked into the projection
-    // matrix here, so downstream shaders consume Vulkan-convention NDC without re-flipping.
+    // The engine's camera-to-view step: the scene's active camera (the first Camera whose entity is active in the
+    // hierarchy) becomes the view a viewport renders. App uses it for the primary view when no editor supplies
+    // one, and the editor's Game panel and the capture harness resolve through it, so every consumer of a scene
+    // camera sees the same view. Update refreshes every Camera's cached matrices at the end of the game stage
+    // (after transforms propagate) for gameplay code; rendering never reads them.
+    //
+    // invariant: projections stay Y-up. The view pipeline applies the Vulkan Y-flip once for every view, so a
+    // flip here would render upside down.
     class CameraSystem : public ISystem
     {
     public:
-        void Update(Scene* scene) override
-        {
-            LH_PROFILE_FUNCTION();
-            auto& registry = scene->Registry();
-            auto view = registry.view<Component::Camera, Component::WorldTransform>();
-            for (auto entity : view)
-            {
-                auto [camera, transform] = view.get<Component::Camera, Component::WorldTransform>(entity);
+        void Update(Scene* scene) override;
 
-                if (camera.IsDirty)
-                {
-                    if (camera.Projection == Component::Camera::ProjectionType::Perspective)
-                    {
-                        camera.ProjectionMatrix = Math::Perspective(Math::Radians(camera.VerticalFOV), camera.AspectRatio, camera.NearClip, camera.FarClip);
-                    }
-                    else
-                    {
-                        float orthoLeft = -camera.OrthographicSize * camera.AspectRatio * 0.5f;
-                        float orthoRight = camera.OrthographicSize * camera.AspectRatio * 0.5f;
-                        float orthoBottom = -camera.OrthographicSize * 0.5f;
-                        float orthoTop = camera.OrthographicSize * 0.5f;
+        // Fills out's view, projection, position and depth range from the active camera. aspectOverride > 0
+        // replaces the component's authored aspect (a capture's output size, a viewport's extent). outAspect, when
+        // given, receives the aspect the projection used. Returns false when the scene has no active camera.
+        static bool ResolveView(const entt::registry& registry, CameraParams& out, f32 aspectOverride = 0.0f,
+                                f32* outAspect = nullptr);
 
-                        camera.ProjectionMatrix = Math::Ortho(orthoLeft, orthoRight, orthoBottom, orthoTop, camera.OrthographicNear, camera.OrthographicFar);
-                    }
-                    
-                    // Vulkan clip space Y flip
-                    // We do this here so it's cached in the component
-                    camera.ProjectionMatrix[1][1] *= -1.0f;
-
-                    camera.IsDirty = false;
-                }
-
-                // Calculate View Matrix (Inverse of World Transform)
-                camera.ViewMatrix = Math::Inverse(transform.Matrix);
-            }
-        }
+        // The same projection the view uses, for one camera.
+        static Mat4 Projection(const Component::Camera& camera, f32 aspect);
     };
 }

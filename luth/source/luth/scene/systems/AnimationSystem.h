@@ -16,7 +16,7 @@ namespace Luth
 
     // Game-stage system that samples each Animation / AnimationController, blends layer poses in
     // SQT space, propagates bind-space-to-bone-space matrices through the Skeleton hierarchy, and
-    // uploads the resulting bone matrices to BoneMatrixBuffer for GPU skinning. Pauses when the
+    // uploads the resulting bone matrices to BoneMatrixBuffer for GPU skinning. App holds it still while the
     // Frame Debugger is Frozen so per-draw replay sees a stable pose. See arch/animation-system.md.
     class AnimationSystem : public ISystem
     {
@@ -24,6 +24,12 @@ namespace Luth
         AnimationSystem();
         ~AnimationSystem();
         void Update(Scene* scene) override;
+
+        // Places BoneAttachment entities on their posed bones. Runs after the post-simulation TransformSystem pass
+        // (the owner's world pose includes this frame's physics and root motion) and writes parent-local Transforms,
+        // so a following PropagateDirty carries the attachment and its children. Returns whether any moved;
+        // outChained reports an attachment riding another attachment, which needs another resolve after propagating.
+        static bool ResolveAttachments(Scene* scene, bool* outChained = nullptr);
 
     private:
         struct EvalJobData {

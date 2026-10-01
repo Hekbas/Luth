@@ -9,6 +9,7 @@
 #include "luth/scene/Scene.h"
 #include "luth/core/FrameData.h"
 #include "luth/jobs/JobSystem.h"
+#include "luth/scene/systems/SimulationMode.h"
 
 #include <vector>
 #include <memory>
@@ -90,9 +91,10 @@ namespace Luth
         std::string m_SkyPendingKey;
         u32         m_SkyPendingFrames = 0;
 
-        // Per-frame flag set on main thread before dispatching the game stage.
-        // Read by GameStageFn to gate AnimationSystem (paused, no-step, no-preview).
+        // Per-frame state set on main thread before dispatching the game stage. m_RunGameSystems gates the gameplay
+        // systems (paused, no-step, no-preview, frozen); m_SimulationMode drives physics.
         bool m_RunGameSystems = true;
+        SimulationMode m_SimulationMode = SimulationMode::Running;
     };
 
     App* CreateApp(int argc, char** argv);
