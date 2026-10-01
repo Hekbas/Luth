@@ -30,6 +30,25 @@ namespace Luth
     std::mutex AssetManager::s_UploadMutex;
     std::mutex AssetManager::s_ImportMutex;
     std::vector<AssetManager::PendingUpload> AssetManager::s_UploadQueue;
+    std::unordered_map<UUID, u32, UUIDHash> AssetManager::s_ReloadTickets;
+    std::unordered_set<UUID, UUIDHash> AssetManager::s_ReloadDispatched;
+    std::unordered_map<UUID, u32, UUIDHash> AssetManager::s_SourceGeneration;
+    std::vector<AssetManager::PendingPublish> AssetManager::s_PendingPublish;
+    std::vector<AssetManager::RetiredAsset> AssetManager::s_Retired;
+    const void* AssetManager::s_SourceWriter = nullptr;
+    u32 AssetManager::s_ActiveCooks = 0;
+    u32 AssetManager::s_WritersWaiting = 0;
+
+    // A replaced instance outlives the swap by this many frames: Render(N-1) and the frames still on the GPU may
+    // reference its buffers and bindless slot (MAX_FRAMES_IN_FLIGHT plus the pipelined render stage, with margin).
+    static constexpr u32 k_RetireFrames = 4;
+    // Counts Update calls, one per loop pass that renders (a minimized pass skips both), so the retire window is in
+    // rendered frames.
+    static u32 s_UpdateFrame = 0;
+    // Tickets only go up, across UUIDs, so a stale load can never match a newer request.
+    static u32 s_NextTicket = 0;
+    // A reload whose uploads never report ready is published anyway after this many frames.
+    static constexpr u32 k_MaxPublishWaitFrames = 300;
 
     // A quiescing engine (shutdown, project switch) drops loads and imports of project assets: the project is going
     // away. Engine assets outlive a project switch and have requesters that ask once, so their work always completes.
@@ -60,17 +79,27 @@ namespace Luth
         s_ImportingAssets.clear();
         s_Importers.clear();
         s_UploadQueue.clear();
+        s_ReloadTickets.clear();
+        s_ReloadDispatched.clear();
+        s_SourceGeneration.clear();
+        s_PendingPublish.clear();
+        s_Retired.clear();
+        s_SourceWriter = nullptr;
+        s_ActiveCooks = 0;
+        s_WritersWaiting = 0;
     }
 
     void AssetManager::LoadAsync(UUID handle)
     {
         LH_PROFILE_FUNCTION();
-        std::lock_guard<std::mutex> lock(s_AssetMutex);
+        // Database lock first and released before the cache lock: RequestReload runs under the database lock and
+        // takes the cache lock, so taking them in the other order here could deadlock.
+        const AssetMetadata info = AssetDatabase::GetMetadata(handle);
 
+        std::lock_guard<std::mutex> lock(s_AssetMutex);
         if (s_Assets.find(handle) != s_Assets.end()) return;
         if (s_LoadingAssets.find(handle) != s_LoadingAssets.end()) return;
 
-        const auto& info = AssetDatabase::GetMetadata(handle);
         if (info.Path.empty())
         {
             LH_LOG(Assets, error, "AssetManager: UUID {0} not found in DB", handle.ToString());
@@ -189,26 +218,96 @@ namespace Luth
         auto it = s_Importers.find(info.Type);
         if (it == s_Importers.end()) return;             // Font/Scene etc. have no importer
 
-        // Catch importer exceptions here: a throw must not unwind across the fiber's asm context-switch
-        // boundary (FiberEntryPoint has no catch), which would terminate the process.
-        try
+        const bool writesSource = it->second->WritesSourceAssets();
+        const bool counted = EnterImportGate(writesSource);
+        struct GateGuard { bool w, c; ~GateGuard() { LeaveImportGate(w, c); } } gateGuard{ writesSource, counted };
+
+        // A source change that lands while this import runs bumps the generation: the artifact just written came from
+        // the older source, so cook again (otherwise the stale artifact survives until the next launch).
+        for (u32 attempt = 0; attempt < 4; ++attempt)
         {
-            if (!it->second->Import(info.Path, artifactPath))
-                LH_LOG(Assets, error, "Failed to import asset: {0}", info.Path.string());
+            u32 generation = 0;
+            {
+                std::lock_guard<std::mutex> lock(s_ImportMutex);
+                generation = s_SourceGeneration[handle];
+            }
+
+            // Catch importer exceptions here: a throw must not unwind across the fiber's asm context-switch
+            // boundary (FiberEntryPoint has no catch), which would terminate the process.
+            try
+            {
+                if (!it->second->Import(info.Path, artifactPath))
+                    LH_LOG(Assets, error, "Failed to import asset: {0}", info.Path.string());
+            }
+            catch (const std::exception& e)
+            {
+                LH_LOG(Assets, error, "Importer threw for {0}: {1}", info.Path.string(), e.what());
+            }
+            catch (...)
+            {
+                LH_LOG(Assets, error, "Importer threw (unknown) for {0}", info.Path.string());
+            }
+
+            std::lock_guard<std::mutex> lock(s_ImportMutex);
+            if (s_SourceGeneration[handle] == generation) break;
+            LH_LOG(Assets, info, "AssetManager: {0} changed during its import; cooking again", info.Path.filename().string());
         }
-        catch (const std::exception& e)
+    }
+
+    // A writer waits for running cooks to drain and holds new ones off (s_WritersWaiting), so it never stamps a
+    // .meta a cook has already read; cooks wait while a writer runs. Returns whether this cook was counted.
+    bool AssetManager::EnterImportGate(bool writesSource)
+    {
+        // Identity: the job context (the main thread has its own; a foreign thread has none).
+        const void* me = JobSystem::GetCurrentJobContext();
+        const void* id = me ? me : &s_SourceWriter;
+        bool announced = false;
+        while (true)
         {
-            LH_LOG(Assets, error, "Importer threw for {0}: {1}", info.Path.string(), e.what());
+            {
+                std::lock_guard<std::mutex> lock(s_ImportMutex);
+                if (writesSource)
+                {
+                    if (!announced) { ++s_WritersWaiting; announced = true; }
+                    if (!s_SourceWriter && s_ActiveCooks == 0)
+                    {
+                        --s_WritersWaiting;
+                        s_SourceWriter = id;
+                        return false;
+                    }
+                }
+                else if (s_SourceWriter == id)
+                {
+                    return false;   // a writer's own nested cook
+                }
+                else if (!s_SourceWriter && s_WritersWaiting == 0)
+                {
+                    ++s_ActiveCooks;
+                    return true;
+                }
+            }
+            // V1: never wait while holding s_ImportMutex. YieldFiber is a no-op off the pool (main thread), so pause too.
+            JobSystem::YieldFiber();
+            _mm_pause();
         }
-        catch (...)
-        {
-            LH_LOG(Assets, error, "Importer threw (unknown) for {0}", info.Path.string());
-        }
+    }
+
+    void AssetManager::LeaveImportGate(bool writesSource, bool counted)
+    {
+        std::lock_guard<std::mutex> lock(s_ImportMutex);
+        if (writesSource) s_SourceWriter = nullptr;
+        else if (counted) --s_ActiveCooks;
     }
 
     bool AssetManager::HasImporter(AssetType type)
     {
         return s_Importers.find(type) != s_Importers.end();
+    }
+
+    u32 AssetManager::ImporterVersion(AssetType type)
+    {
+        auto it = s_Importers.find(type);
+        return it == s_Importers.end() ? 1u : it->second->Version();
     }
 
     bool AssetManager::IsLoaded(UUID handle)
@@ -406,7 +505,7 @@ namespace Luth
         // Push to upload queue regardless of success to clear the loading flag on main thread
         {
             std::lock_guard<std::mutex> lock(s_UploadMutex);
-            s_UploadQueue.push_back({ req->Handle, std::move(data), req->Type });
+            s_UploadQueue.push_back({ req->Handle, std::move(data), req->Type, req->Ticket });
         }
 
         delete req;
@@ -427,12 +526,23 @@ namespace Luth
         // Idle frames must still tick; upload fences retire 1-2 frames after the ctor pushed.
         UploadContext::Get().DrainPendingBinds();
 
+        ++s_UpdateFrame;
+        ReleaseRetired(s_UpdateFrame);
+        PublishReadyReloads();
+        DispatchReloads();
+
         std::lock_guard<std::mutex> lock(s_UploadMutex);
         if (s_UploadQueue.empty()) return;
 
         for (auto& upload : s_UploadQueue)
         {
             std::shared_ptr<Asset> newAsset = nullptr;
+
+            // Reload ticketing: a plain load that read the artifact before a source change, or a reload superseded by
+            // a newer change, is dropped before it creates anything (no GPU resources made and thrown away).
+            const UploadClass kind = ClassifyUpload(upload.Handle, upload.Ticket);
+            if (kind == UploadClass::Drop) continue;
+            const bool isReload = kind == UploadClass::Reload;
 
             if (upload.Data)
             {
@@ -461,18 +571,211 @@ namespace Luth
                 }
             }
 
+            if (newAsset)
+            {
+                newAsset->Handle = upload.Handle;
+                newAsset->LastAccessedTime = Time::GetTime();
+            }
+
+            std::shared_ptr<Asset> live;
             {
                 std::lock_guard<std::mutex> assetLock(s_AssetMutex);
-
                 s_LoadingAssets.erase(upload.Handle);
-
-                if (newAsset) {
-                    newAsset->Handle = upload.Handle;
-                    newAsset->LastAccessedTime = Time::GetTime();
+                if (auto it = s_Assets.find(upload.Handle); it != s_Assets.end()) live = it->second;
+                // Only a first load inserts; a plain load never replaces a live instance (a reload does, below).
+                if (newAsset && !live)
                     s_Assets[upload.Handle] = newAsset;
-                }
+            }
+
+            if (!newAsset || !isReload || !live) continue;
+
+            if (upload.Type == AssetType::Material && live->GetType() == AssetType::Material)
+            {
+                // In place: the renderer's material slots hold this instance by UUID, so the live object takes the
+                // new data (between stages, on the main thread) instead of being replaced.
+                auto* target = static_cast<Material*>(live.get());
+                *target = *static_cast<Material*>(newAsset.get());
+                target->Handle = upload.Handle;
+                LH_LOG(Assets, info, "AssetManager: reloaded {0} in place", upload.Handle.ToString());
+            }
+            else
+            {
+                s_PendingPublish.push_back({ upload.Handle, newAsset, 0 });
             }
         }
         s_UploadQueue.clear();
+    }
+
+    // ---- Reload ----
+
+    void AssetManager::RequestReload(UUID handle)
+    {
+        {
+            std::lock_guard<std::mutex> lock(s_ImportMutex);
+            ++s_SourceGeneration[handle];
+        }
+        std::lock_guard<std::mutex> lock(s_AssetMutex);
+        // Only what is resident or on its way: an edit to an asset nobody loaded just re-cooks.
+        if (s_Assets.find(handle) == s_Assets.end() && s_LoadingAssets.find(handle) == s_LoadingAssets.end())
+            return;
+        s_ReloadTickets[handle] = ++s_NextTicket;
+        s_ReloadDispatched.erase(handle);   // the newer ticket needs its own load
+    }
+
+    AssetManager::UploadClass AssetManager::ClassifyUpload(UUID handle, u32 ticket)
+    {
+        std::lock_guard<std::mutex> lock(s_AssetMutex);
+        auto it = s_ReloadTickets.find(handle);
+        if (ticket != 0)
+        {
+            // A reload load: only the latest request's is used; an older one (or one whose request is gone) read an
+            // artifact that is already stale.
+            if (it == s_ReloadTickets.end() || it->second != ticket) return UploadClass::Drop;
+            s_ReloadTickets.erase(it);
+            s_ReloadDispatched.erase(handle);
+            return UploadClass::Reload;
+        }
+        if (it != s_ReloadTickets.end())
+        {
+            // A plain load that read the artifact before the change; the reload load delivers instead.
+            s_LoadingAssets.erase(handle);
+            return UploadClass::Drop;
+        }
+        return UploadClass::Plain;
+    }
+
+    u32 AssetManager::ReloadTicket(UUID handle)
+    {
+        std::lock_guard<std::mutex> lock(s_AssetMutex);
+        auto it = s_ReloadTickets.find(handle);
+        return it == s_ReloadTickets.end() ? 0u : it->second;
+    }
+
+    void AssetManager::ClearReloads()
+    {
+        std::lock_guard<std::mutex> lock(s_AssetMutex);
+        s_ReloadTickets.clear();
+        s_ReloadDispatched.clear();
+        s_PendingPublish.clear();
+        std::lock_guard<std::mutex> importLock(s_ImportMutex);
+        s_SourceGeneration.clear();
+    }
+
+    void AssetManager::DispatchReloads()
+    {
+        std::vector<std::pair<UUID, u32>> ready;
+        {
+            std::lock_guard<std::mutex> lock(s_AssetMutex);
+            for (const auto& [handle, ticket] : s_ReloadTickets)
+                if (!s_ReloadDispatched.contains(handle)) ready.push_back({ handle, ticket });
+        }
+        for (const auto& [handle, ticket] : ready)
+        {
+            // The load re-cooks first if the artifact is gone (EnsureImported: it waits for an import already running
+            // and cooks again if the source changed meanwhile), so it never reads a stale artifact.
+            const auto info = AssetDatabase::GetMetadata(handle);
+
+            {
+                std::lock_guard<std::mutex> lock(s_AssetMutex);
+                auto it = s_ReloadTickets.find(handle);
+                if (it == s_ReloadTickets.end() || it->second != ticket) continue;
+                if (info.Path.empty())
+                {
+                    s_ReloadTickets.erase(it);   // deleted meanwhile: nothing to reload
+                    continue;
+                }
+                s_ReloadDispatched.insert(handle);
+                s_LoadingAssets.insert(handle);   // so no plain load is dispatched alongside it
+            }
+            LoadRequest* req = new LoadRequest{ handle, info.Path, info.Type, ticket };
+            JobSystem::Execute(LoadJob, req, nullptr, "AssetReload", JobSystem::Priority::Low);
+        }
+    }
+
+    bool AssetManager::IsGpuReady(const Asset& asset)
+    {
+        switch (asset.GetType())
+        {
+            case AssetType::Texture:
+            {
+                // The bindless slot is assigned once the upload retires (UINT32_MAX until then; 0 is the null
+                // texture); until then materials would sample white.
+                const u32 slot = static_cast<const Texture&>(asset).GetBindlessIndex();
+                return slot != 0 && slot != UINT32_MAX;
+            }
+            case AssetType::Model:
+            {
+                const u64 done = UploadContext::Get().CompletedUploadValue();
+                for (const auto& mesh : static_cast<const Model&>(asset).GetMeshes())
+                {
+                    if (!mesh) continue;
+                    auto vb = mesh->GetVertexBuffer();
+                    auto ib = mesh->GetIndexBuffer();
+                    if ((vb && vb->GetUploadFence() > done) || (ib && ib->GetUploadFence() > done)) return false;
+                }
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    void AssetManager::PublishReadyReloads()
+    {
+        for (size_t i = 0; i < s_PendingPublish.size(); )
+        {
+            auto& pending = s_PendingPublish[i];
+            const bool ready = IsGpuReady(*pending.Asset) || ++pending.Frames > k_MaxPublishWaitFrames;
+            bool superseded = false;
+            {
+                std::lock_guard<std::mutex> lock(s_AssetMutex);
+                superseded = s_ReloadTickets.contains(pending.Handle);   // a newer change is already on its way
+            }
+            if (superseded)
+            {
+                s_Retired.push_back({ std::move(pending.Asset), s_UpdateFrame });
+            }
+            else if (ready)
+            {
+                Publish(pending.Handle, std::move(pending.Asset));
+                LH_LOG(Assets, info, "AssetManager: reloaded {0}", pending.Handle.ToString());
+            }
+            else
+            {
+                ++i;
+                continue;
+            }
+            s_PendingPublish.erase(s_PendingPublish.begin() + i);
+        }
+    }
+
+    void AssetManager::Publish(UUID handle, std::shared_ptr<Asset> asset)
+    {
+        if (!asset) return;
+        asset->Handle = handle;
+        std::shared_ptr<Asset> previous;
+        {
+            std::lock_guard<std::mutex> lock(s_AssetMutex);
+            auto& slot = s_Assets[handle];
+            previous = std::move(slot);
+            slot = std::move(asset);
+            s_LoadingAssets.erase(handle);
+        }
+        if (previous)
+        {
+            previous->MarkSuperseded();
+            s_Retired.push_back({ std::move(previous), s_UpdateFrame });
+        }
+    }
+
+    void AssetManager::ReleaseRetired(u32 frame)
+    {
+        std::erase_if(s_Retired, [frame](const RetiredAsset& r) { return frame >= r.Frame + k_RetireFrames; });
+    }
+
+    u32 AssetManager::PendingReloads()
+    {
+        std::lock_guard<std::mutex> lock(s_AssetMutex);
+        return (u32)(s_ReloadTickets.size() + s_PendingPublish.size());
     }
 }

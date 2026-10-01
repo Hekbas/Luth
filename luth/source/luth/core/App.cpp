@@ -761,6 +761,7 @@ namespace Luth
             PipelineCache::SaveToProject();
             if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
                 rs->OnProjectUnloaded();
+            AssetManager::ClearReloads();   // the old project's pending reloads must not land in the new one
             AssetDatabase::UnloadProject();
             if (m_Scene) m_Scene->Clear();
         }

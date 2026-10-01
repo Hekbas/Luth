@@ -4,11 +4,14 @@
 #include "luth/core/types/LuthMath.h"
 #include "luth/scene/Entity.h"
 #include "luth/scene/components/AnimationController.h"
+#include "luth/resources/AssetHandle.h"
 
 #include <entt/entt.hpp>
 #include <functional>
 #include <string>
 #include <vector>
+
+namespace Luth { class Model; class AnimationClip; }
 
 namespace Luth::Component
 {
@@ -34,6 +37,10 @@ namespace Luth::Component
         bool BufferAllocated = false;
         f32 PreviousTime = 0.0f;            // for event crossing detection
         std::vector<Mat4> GlobalBoneTransforms;  // per-frame, for attachments/AABB
+        // Handles to ModelUUID / ClipUUID: lock-free while current, re-resolved after a reload, and holding the
+        // assets so an animating entity's clip is never trimmed.
+        AssetHandle<Model> ModelRef;
+        AssetHandle<AnimationClip> ClipRef;
         AABB AnimatedAABB;                       // world-space animated bounds
         // Skin-space bounds of every mesh of the model under this frame's pose (each bone's skin matrix
         // applied to each mesh's bind box). Conservative: a skinned vertex is a convex mix of those images.
@@ -47,5 +54,9 @@ namespace Luth::Component
         std::string BoneName;             // Serialized; resolved to BoneIndex via Skeleton::FindBone
         Vec3 LocalOffset = Vec3(0.0f);
         Vec3 LocalRotation = Vec3(0.0f);  // Euler degrees offset in bone space
+
+        // Runtime (not serialized): the skeleton BoneIndex was resolved against. A reload that swaps the target's
+        // model re-resolves BoneName, since bone order may differ.
+        std::weak_ptr<const Model> ResolvedSkeleton;
     };
 }

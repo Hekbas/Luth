@@ -61,11 +61,43 @@ namespace Luth
         // Returns true if an importer is registered for this asset type
         static bool HasImporter(AssetType type);
 
+        // The registered importer's version (part of the artifact key); 1 when there is none.
+        static u32 ImporterVersion(AssetType type);
+
         // Import all dirty assets from AssetDatabase using the job system (blocking).
         static void ImportDirty();
 
         // Removes a specific asset from the cache (forces reload on next access)
         static void Evict(UUID handle);
+
+        // A resident (or loading) asset's source changed: re-cook it and reload it with no vacancy. The live instance
+        // keeps serving until the new one is ready (GPU uploads retired), then a Material is assigned in place (its
+        // identity is what the renderer's slot maps hold) and other types are swapped under the same UUID, the old
+        // instance marked superseded and kept alive a few frames. A newer request supersedes an older one; a load
+        // that read the pre-change artifact is dropped before it creates anything. Any thread (a model import's role
+        // stamp calls it from a worker); safe with AssetDatabase's lock held (touches no database state).
+        static void RequestReload(UUID handle);
+
+        // How Update treats a finished load: a first load, the reload it was waiting for, or a stale one to drop
+        // before anything is built. Consumes the reload request on Reload.
+        enum class UploadClass { Plain, Reload, Drop };
+        static UploadClass ClassifyUpload(UUID handle, u32 ticket);
+
+        // The pending reload request's ticket for a UUID, 0 when none.
+        static u32 ReloadTicket(UUID handle);
+
+        // Forgets every pending reload (project unload: the old project's assets must not land in the new one).
+        static void ClearReloads();
+
+        // Replaces the cache entry for a UUID with a finalized instance (the reload's last step; also how a CPU-built
+        // asset enters the cache). The previous instance, if any, is marked superseded and retired. Main thread.
+        static void Publish(UUID handle, std::shared_ptr<Asset> asset);
+
+        // Drops retired instances older than the in-flight frame window (Update calls it once per rendered frame).
+        static void ReleaseRetired(u32 frame);
+
+        // Reloads requested but not yet published (tests, the editor's status).
+        static u32 PendingReloads();
 
         // Unloads assets only referenced by the AssetManager. Returns the count evicted; force=true skips the 5s timeout.
         static u32 Trim(bool force = false);
@@ -75,6 +107,7 @@ namespace Luth
             UUID Handle;
             std::filesystem::path Path;
             AssetType Type;
+            u32 Ticket = 0;   // reload ticket (0 = plain load)
         };
 
         // Fire-and-forget import payload; the job owns it and deletes it (mirrors LoadRequest).
@@ -86,7 +119,24 @@ namespace Luth
             UUID Handle;
             std::unique_ptr<AssetData> Data;
             AssetType Type;
+            u32 Ticket = 0;
         };
+
+        // A finalized reload waiting for its GPU uploads to retire before it replaces the live instance.
+        struct PendingPublish {
+            UUID Handle;
+            std::shared_ptr<Asset> Asset;
+            u32 Frames = 0;
+        };
+
+        struct RetiredAsset {
+            std::shared_ptr<Asset> Asset;
+            u32 Frame = 0;
+        };
+
+        static void DispatchReloads();
+        static void PublishReadyReloads();
+        static bool IsGpuReady(const Asset& asset);
 
         static void LoadJob(JobSystem::JobArgs args);
         static void ImportJob(JobSystem::JobArgs args);
@@ -119,5 +169,23 @@ namespace Luth
         // so it never contends with GetAsset/Update/Trim on the hot asset-cache path.
         static std::mutex s_ImportMutex;
         static std::vector<PendingUpload> s_UploadQueue;
+
+        // Reload state. s_ReloadTickets / s_ReloadDispatched under s_AssetMutex; the publish and retire lists are
+        // main-thread only. s_SourceGeneration (under s_ImportMutex) counts source changes per UUID, so an import that
+        // started before a change runs again (EnsureImported).
+        static std::unordered_map<UUID, u32, UUIDHash> s_ReloadTickets;
+        static std::unordered_set<UUID, UUIDHash> s_ReloadDispatched;
+        static std::unordered_map<UUID, u32, UUIDHash> s_SourceGeneration;
+        static std::vector<PendingPublish> s_PendingPublish;
+        static std::vector<RetiredAsset> s_Retired;
+
+        // Source-writing imports (ModelImporter: extracted materials, textures, clips, role stamps in other metas) run
+        // one at a time, and no other cook runs while one does, so no cook reads a .meta a model import is about to
+        // stamp. The owner is the importing fiber's (or thread's) job context. Under s_ImportMutex.
+        static const void* s_SourceWriter;
+        static u32 s_ActiveCooks;
+        static u32 s_WritersWaiting;
+        static bool EnterImportGate(bool writesSource);
+        static void LeaveImportGate(bool writesSource, bool counted);
     };
 }

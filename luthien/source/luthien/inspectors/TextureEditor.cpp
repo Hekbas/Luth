@@ -145,7 +145,7 @@ namespace Luth
                             fs::remove(artifactPath);
 
                         AssetManager::Import(texture.Handle);
-                        AssetManager::Evict(texture.Handle);
+                        AssetManager::RequestReload(texture.Handle);   // swaps in once ready; no vacancy
                         m_LastTextureUUID = UUID::Invalid();
                     }
                 }

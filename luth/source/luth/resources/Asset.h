@@ -2,6 +2,7 @@
 
 #include "luth/core/types/LuthTypes.h"
 #include "luth/core/UUID.h"
+#include <atomic>
 #include <string>
 
 namespace Luth
@@ -28,8 +29,17 @@ namespace Luth
     class Asset
     {
     public:
+        Asset() = default;
         virtual ~Asset() = default;
-        
+        // Copying an asset copies its data, never its superseded state (an in-place reload assigns a fresh load
+        // into the live instance).
+        Asset(const Asset& o) : Handle(o.Handle), Flags(o.Flags), LastAccessedTime(o.LastAccessedTime) {}
+        Asset& operator=(const Asset& o)
+        {
+            Handle = o.Handle; Flags = o.Flags; LastAccessedTime = o.LastAccessedTime;
+            return *this;
+        }
+
         UUID Handle;
         AssetFlag Flags = AssetFlag::None;
         f32 LastAccessedTime = 0.0f;
@@ -38,6 +48,14 @@ namespace Luth
         bool IsValid() const { return !((int)Flags & (int)AssetFlag::Invalid); }
         bool IsLoaded() const { return !((int)Flags & (int)AssetFlag::Loading); }
 
+        // Set once a reload published a replacement under the same UUID. AssetHandle re-resolves on it; the instance
+        // itself stays valid until its last holder lets go (AssetManager keeps it a few frames past the swap).
+        bool IsSuperseded() const { return m_Superseded.load(std::memory_order_acquire); }
+        void MarkSuperseded() { m_Superseded.store(true, std::memory_order_release); }
+
         std::string GetName() const;
+
+    private:
+        std::atomic<bool> m_Superseded{ false };
     };
 }

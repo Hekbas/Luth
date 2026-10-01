@@ -14,6 +14,28 @@ namespace Luth
 {
     using namespace Component;
 
+    // An asset this system needs every frame: when it is not resident (never loaded, or trimmed after a while
+    // unsampled, as clips used to be for good) ask for it, so it comes back instead of silently staying away.
+    template<typename T>
+    static std::shared_ptr<T> Require(UUID id)
+    {
+        auto asset = AssetManager::GetAsset<T>(id);
+        if (!asset && id.IsValid()) AssetManager::LoadAsync(id);
+        return asset;
+    }
+
+    static std::shared_ptr<Model> ModelOf(Animation& anim)
+    {
+        anim.ModelRef.Reset(anim.ModelUUID);
+        return anim.ModelRef.Get();
+    }
+
+    static std::shared_ptr<AnimationClip> ClipOf(Animation& anim)
+    {
+        anim.ClipRef.Reset(anim.ClipUUID);
+        return anim.ClipRef.Get();
+    }
+
     AnimationSystem::AnimationSystem() = default;
 
     AnimationSystem::~AnimationSystem()
@@ -92,10 +114,10 @@ namespace Luth
 
             if (!anim.Playing) continue;
 
-            auto model = AssetManager::GetAsset<Model>(anim.ModelUUID);
+            auto model = ModelOf(anim);
             if (!model) continue;
 
-            auto clipPtr = AssetManager::GetAsset<AnimationClip>(anim.ClipUUID);
+            auto clipPtr = ClipOf(anim);
             const AnimationClip* clip = clipPtr.get();
             if (!clip) continue;
 
@@ -145,11 +167,11 @@ namespace Luth
 
             if (!anim.Playing) continue;
 
-            auto model = AssetManager::GetAsset<Model>(anim.ModelUUID);
+            auto model = ModelOf(anim);
             if (!model) continue;
 
             auto advanceLayerTime = [&](BlendLayer& layer) {
-                auto cl = AssetManager::GetAsset<AnimationClip>(layer.ClipUUID);
+                auto cl = Require<AnimationClip>(layer.ClipUUID);
                 if (!cl) return;
                 f32 dur = cl->GetDurationSeconds();
                 layer.CurrentTime += dt * layer.Speed;
@@ -174,7 +196,7 @@ namespace Luth
                 auto& t = *ctrl.ActiveTransition;
                 t.Elapsed += dt;
 
-                if (auto cl = AssetManager::GetAsset<AnimationClip>(t.FromClipUUID))
+                if (auto cl = Require<AnimationClip>(t.FromClipUUID))
                 {
                     f32 fromDur = cl->GetDurationSeconds();
                     t.FromTime += dt * t.FromSpeed;
@@ -215,9 +237,9 @@ namespace Luth
             auto& anim = registry.get<Animation>(entity);
             if (!anim.OnAnimEvent) continue;
 
-            auto model = AssetManager::GetAsset<Model>(anim.ModelUUID);
+            auto model = ModelOf(anim);
             if (!model) continue;
-            auto clipPtr = AssetManager::GetAsset<AnimationClip>(anim.ClipUUID);
+            auto clipPtr = ClipOf(anim);
             const AnimationClip* clip = clipPtr.get();
             if (!clip || clip->Events.empty()) continue;
 
@@ -274,12 +296,15 @@ namespace Luth
             auto& targetAnim = registry.get<Animation>(targetHandle);
             auto& targetWorld = registry.get<WorldTransform>(targetHandle);
 
-            // Lazy resolve BoneName -> BoneIndex
-            if (attachment.BoneIndex == -1 && !attachment.BoneName.empty())
+            // Lazy resolve BoneName -> BoneIndex, again whenever a reload swapped the target's model.
+            if (!attachment.BoneName.empty())
             {
-                auto model = AssetManager::GetAsset<Model>(targetAnim.ModelUUID);
-                if (model)
+                auto model = Require<Model>(targetAnim.ModelUUID);
+                if (model && model != attachment.ResolvedSkeleton.lock())
+                {
                     attachment.BoneIndex = model->GetSkeleton().FindBone(attachment.BoneName);
+                    attachment.ResolvedSkeleton = model;
+                }
             }
 
             if (attachment.BoneIndex < 0 ||
@@ -347,7 +372,7 @@ namespace Luth
             return;
         }
 
-        auto model = AssetManager::GetAsset<Model>(anim.ModelUUID);
+        auto model = Require<Model>(anim.ModelUUID);
         if (!model)
         {
             LH_LOG(Scene, warn, "AnimationSystem: Model asset not loaded for UUID {}", anim.ModelUUID.ToString());
@@ -372,7 +397,7 @@ namespace Luth
 
         // ---- Single-clip path ----
         u32 boneCount = skeleton.BoneCount();
-        auto clipPtr = AssetManager::GetAsset<AnimationClip>(anim.ClipUUID);
+        auto clipPtr = Require<AnimationClip>(anim.ClipUUID);
         const AnimationClip* clip = clipPtr.get();
 
         std::vector<Mat4> localTransforms(boneCount, Mat4(1.0f));
@@ -585,7 +610,7 @@ namespace Luth
 
             std::vector<BonePose> fromPoses, toPoses;
 
-            if (auto cl = AssetManager::GetAsset<AnimationClip>(t.FromClipUUID))
+            if (auto cl = Require<AnimationClip>(t.FromClipUUID))
                 SampleClipSQT(*cl, skeleton, t.FromTime, fromPoses);
             else
             {
@@ -595,7 +620,7 @@ namespace Luth
                         fromPoses[i].Position, fromPoses[i].Rotation, fromPoses[i].Scale);
             }
 
-            if (auto cl = AssetManager::GetAsset<AnimationClip>(ctrl.Layers[0].ClipUUID))
+            if (auto cl = Require<AnimationClip>(ctrl.Layers[0].ClipUUID))
                 SampleClipSQT(*cl, skeleton, ctrl.Layers[0].CurrentTime, toPoses);
             else
                 toPoses = fromPoses;
@@ -605,7 +630,7 @@ namespace Luth
         else
         {
             // No transition: sample base layer directly
-            if (auto cl = AssetManager::GetAsset<AnimationClip>(ctrl.Layers[0].ClipUUID))
+            if (auto cl = Require<AnimationClip>(ctrl.Layers[0].ClipUUID))
                 SampleClipSQT(*cl, skeleton, ctrl.Layers[0].CurrentTime, basePoses);
             else
             {
@@ -621,7 +646,7 @@ namespace Luth
         {
             const auto& layer = ctrl.Layers[layerIdx];
             if (layer.Weight <= 0.0f) continue;
-            auto cl = AssetManager::GetAsset<AnimationClip>(layer.ClipUUID);
+            auto cl = Require<AnimationClip>(layer.ClipUUID);
             if (!cl) continue;
 
             std::vector<BonePose> layerPoses;
@@ -632,7 +657,7 @@ namespace Luth
         // Root motion
         if (ctrl.ApplyRootMotion && boneCount > 0)
         {
-            auto baseClipPtr = AssetManager::GetAsset<AnimationClip>(ctrl.Layers[0].ClipUUID);
+            auto baseClipPtr = Require<AnimationClip>(ctrl.Layers[0].ClipUUID);
             if (baseClipPtr && baseClipPtr->HasRootMotion)
             {
                 const AnimationClip& baseClip = *baseClipPtr;

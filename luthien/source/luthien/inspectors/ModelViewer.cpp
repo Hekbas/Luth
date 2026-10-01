@@ -141,7 +141,7 @@ namespace Luth
                         fs::remove(artifactPath);
 
                     AssetManager::Import(model.Handle);
-                    AssetManager::Evict(model.Handle);
+                    AssetManager::RequestReload(model.Handle);   // swaps in once ready; no vacancy
                     m_LastModelUUID = UUID::Invalid();
                 }
             }

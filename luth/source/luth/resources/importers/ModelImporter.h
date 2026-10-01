@@ -89,6 +89,7 @@ namespace Luth
     {
     public:
         bool Import(const std::filesystem::path& source, const std::filesystem::path& destination) override;
+        bool WritesSourceAssets() const override { return true; }
 
         // Returns the report from the most recent Import() call (thread-safe read after import completes)
         static ImportReport GetLastImportReport();
