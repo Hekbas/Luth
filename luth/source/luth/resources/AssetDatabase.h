@@ -82,7 +82,7 @@ namespace Luth
     private:
         static void LoadLibraryState_Unlocked();
         static void SaveLibraryState_Unlocked();
-        static u64 CalculateAssetHash(const fs::path& source, const fs::path& meta);
+        static u64 CalculateAssetHash(const fs::path& source, const fs::path& meta, u32 importerVersion = 1);
 
         // _Unlocked variants: caller must hold s_Mutex
         static UUID GetUUID_Unlocked(const fs::path& path);

@@ -2,6 +2,7 @@
 #include "ModelImporter.h"
 #include "luth/core/types/LuthMath.h"
 #include "luth/resources/AssetDatabase.h"
+#include "luth/resources/AssetManager.h"
 #include "luth/resources/MetaFile.h"
 #include "luth/resources/Image.h"
 #include "luth/renderer/PhotometricUnits.h"
@@ -1010,6 +1011,8 @@ namespace Luth
             meta.Save(metaPath);
             fs::path artifact = AssetDatabase::GetArtifactPath(t.uuid);
             if (fs::exists(artifact)) fs::remove(artifact);
+            // A texture already in use re-cooks with its new role and swaps in (no-op when nothing loaded it).
+            AssetManager::RequestReload(t.uuid);
         };
 
         // Base color / normal / emissive: straight one-to-one routing.

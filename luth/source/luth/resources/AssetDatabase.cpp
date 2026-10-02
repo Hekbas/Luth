@@ -93,7 +93,7 @@ namespace Luth
             if (AssetManager::HasImporter(type))
             {
                 fs::path metaP = path; metaP += ".meta";
-                u64 currentHash = CalculateAssetHash(path, metaP);
+                u64 currentHash = CalculateAssetHash(path, metaP, AssetManager::ImporterVersion(type));
                 if (s_ArtifactHashes[uuid] != currentHash || !fs::exists(GetArtifactPath(uuid)))
                 {
                     s_ArtifactHashes[uuid] = currentHash;
@@ -186,7 +186,7 @@ namespace Luth
             // Only check hash/reimport for types that have importers
             if (AssetManager::HasImporter(type))
             {
-                u64 currentHash = CalculateAssetHash(path, metaPath);
+                u64 currentHash = CalculateAssetHash(path, metaPath, AssetManager::ImporterVersion(type));
                 if (s_ArtifactHashes[uuid] != currentHash || !fs::exists(GetArtifactPath(uuid)))
                 {
                     LH_LOG(Assets, debug, "AssetDatabase: Re-importing {}", path.filename().string());
@@ -360,7 +360,7 @@ namespace Luth
         file << json.dump(4);
     }
 
-    u64 AssetDatabase::CalculateAssetHash(const fs::path& source, const fs::path& meta)
+    u64 AssetDatabase::CalculateAssetHash(const fs::path& source, const fs::path& meta, u32 importerVersion)
     {
         // FNV-1a over timestamps and file size; order-dependent, no information loss.
         u64 hash = 14695981039346656037ULL;  // FNV-1a offset basis
@@ -379,6 +379,9 @@ namespace Luth
         if (fs::exists(meta)) {
             mix(static_cast<u64>(fs::last_write_time(meta).time_since_epoch().count()));
         }
+        // Version 1 leaves the key as it was, so existing artifacts stay valid until an importer bumps its version.
+        if (importerVersion > 1)
+            mix(importerVersion);
 
         return hash;
     }
@@ -696,7 +699,9 @@ namespace Luth
                     if (!uuid.IsValid()) continue;
 
                     fs::path metaPath = path; metaPath += ".meta";
-                    u64 newHash = CalculateAssetHash(path, metaPath);
+                    const auto typeIt = s_Assets.find(uuid);
+                    const AssetType modifiedType = typeIt != s_Assets.end() ? typeIt->second.Type : AssetType::None;
+                    u64 newHash = CalculateAssetHash(path, metaPath, AssetManager::ImporterVersion(modifiedType));
 
                     // Editor-originated write (autosave): the in-memory asset is the source of truth; a
                     // reimport would evict the live instance the inspector edits. Consume BEFORE the
@@ -710,10 +715,9 @@ namespace Luth
                     fs::path artifact = GetArtifactPath(uuid);
                     if (fs::exists(artifact)) fs::remove(artifact);
 
-                    // Drop the in-memory asset so the next GetAsset/LoadAsync picks up the freshly-cooked
-                    // artifact. Anything still holding a shared_ptr keeps the old data alive until it
-                    // lets go (no use-after-free).
-                    AssetManager::Evict(uuid);
+                    // Re-cook and reload with no vacancy: the resident instance keeps serving until its
+                    // replacement is ready (see AssetManager::RequestReload).
+                    AssetManager::RequestReload(uuid);
 
                     s_DirtyAssets.push_back(uuid);
                     LH_LOG(Assets, info, "AssetDatabase: Hot-modified '{}', queued for reimport", path.filename().string());

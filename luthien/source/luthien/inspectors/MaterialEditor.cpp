@@ -54,7 +54,7 @@ namespace Luth
         const fs::path artifactPath = AssetDatabase::GetArtifactPath(tex);
         if (fs::exists(artifactPath)) fs::remove(artifactPath);
         AssetManager::Import(tex);
-        AssetManager::Evict(tex);
+        AssetManager::RequestReload(tex);   // swaps in once ready; no vacancy
         LH_LOG(Editor, info, "MaterialEditor: stamped data role on '{}' for its slot", metaPath.stem().string());
     }
 

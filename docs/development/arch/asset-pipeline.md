@@ -62,7 +62,13 @@ Project Load (Phase 2, after user selects a project):
 
 **Async flow:** LoadAsync → LoadJob on worker → deserialize artifact → push to UploadQueue → Update() on main thread creates GPU resource → cache in s_Assets. For textures, `Update()` also drains `UploadContext::DrainPendingBinds()` every frame (post-`texture-async-uploads` v2.8.14) — completes the bindless registration for textures whose `VKTexture` ctor submitted an upload but whose fence has now retired. Decouples descriptor-write from upload-completion, eliminating the per-texture `vkWaitForFences` stall that previously dominated `AssetManager::Update`.
 
-**GC:** `Trim()` runs every 2 seconds. Evicts assets where `use_count == 1` and stale > 5 seconds. Scene holds shared_ptrs via `HoldAsset()` to prevent eviction of in-use assets.
+**GC:** `Trim()` runs every 2 seconds. Evicts assets where `use_count == 1` and stale > 5 seconds. Scene holds shared_ptrs via `HoldAsset()` to prevent eviction of in-use assets, and an `AssetHandle` pins what it holds.
+
+**Handles.** `AssetHandle<T>` (`resources/AssetHandle.h`) is a persistent typed reference: the UUID is the identity, the resolved instance is cached and returned with no lock while it is current, re-resolved after a reload (the old instance is marked superseded), and a load is requested when nothing is resident. AnimationSystem holds its model and clip through handles; per-frame consumers that resolve by UUID (renderer) keep working across reloads because the cache entry is never vacant.
+
+**Reload without a vacancy.** A source change to a resident (or loading) asset calls `RequestReload(uuid)` (file watcher, editor Apply, a model import stamping a texture role) instead of evicting it. The live instance keeps serving; a reload load carrying a ticket re-cooks if needed and loads; `Update` drops any load whose ticket is stale before it creates anything (a plain load that read the pre-change artifact, a reload superseded by a newer change). A **Material** is then assigned in place (the renderer's material slots hold that instance by UUID). Other types wait in a publish list until their GPU uploads retire (a texture's bindless slot is assigned, a model's buffers are resident), then `Publish` swaps them under the same UUID, marks the old one superseded and keeps it alive 4 frames (Render(N-1) and frames in flight). Known gaps: a graph material's shader is compiled once per UUID by the renderer, so an external `.mat` graph edit needs a restart; caches keyed on a model's presence (emissive triangles) refresh only on their own triggers; a model reload that changes mesh order or count needs the model re-instantiated.
+
+**Cook ordering.** Importers declare a `Version()` (part of the artifact key when above 1, so a bump re-cooks everything it made) and whether they `WritesSourceAssets()` (ModelImporter: extracted materials, textures and clips, role stamps in other textures' metas). `EnsureImported`, the one gate every import path goes through, runs source-writing imports one at a time, waits for running cooks to drain before one starts and holds new cooks off while it runs, so no cook reads a `.meta` a model import is about to stamp. A source change that lands while its import runs bumps a per-UUID generation and the import cooks again, so a stale artifact never survives.
 
 ### FileSystem (Static)
 - **Dual-root architecture:**
@@ -100,7 +106,7 @@ All artifacts start with `AssetHeader { magic='LUTH', version, type }`. Most ass
 ### FileWatcher
 - Dedicated OS thread, polls every ~1 second
 - Detects file creation/modification/deletion via mtime comparison
-- Callbacks trigger reimport or shader hot-reload
+- Callbacks trigger a re-cook and an in-place reload (`AssetManager::RequestReload`) or shader hot-reload
 
 ## Directory Structure
 
