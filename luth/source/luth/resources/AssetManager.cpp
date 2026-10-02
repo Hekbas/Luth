@@ -14,6 +14,8 @@
 #include "luth/renderer/resources/Model.h"
 #include "luth/renderer/resources/AnimationClip.h"
 #include "luth/renderer/material/Material.h"
+#include "luth/renderer/material/MaterialGraphCodegen.h"
+#include "luth/jobs/MainThreadPump.h"
 #include "luth/renderer/shader/Shader.h"
 #include "luth/renderer/backend/vulkan/UploadContext.h"
 #include "luth/core/time/Time.h"
@@ -42,16 +44,17 @@ namespace Luth
     // A replaced instance outlives the swap by this many frames: Render(N-1) and the frames still on the GPU may
     // reference its buffers and bindless slot (MAX_FRAMES_IN_FLIGHT plus the pipelined render stage, with margin).
     static constexpr u32 k_RetireFrames = 4;
-    // Counts Update calls, one per loop pass that renders (a minimized pass skips both), so the retire window is in
-    // rendered frames.
+    // Counts Update calls, one per loop pass that renders (a minimized pass skips both), so the retire window is
+    // in rendered frames.
     static u32 s_UpdateFrame = 0;
     // Tickets only go up, across UUIDs, so a stale load can never match a newer request.
     static u32 s_NextTicket = 0;
     // A reload whose uploads never report ready is published anyway after this many frames.
     static constexpr u32 k_MaxPublishWaitFrames = 300;
 
-    // A quiescing engine (shutdown, project switch) drops loads and imports of project assets: the project is going
-    // away. Engine assets outlive a project switch and have requesters that ask once, so their work always completes.
+    // A quiescing engine (shutdown, project switch) drops loads and imports of project assets: the project is
+    // going away. Engine assets outlive a project switch and have requesters that ask once, so their work always
+    // completes.
     static bool DropForQuiesce(const fs::path& path)
     {
         if (!JobSystem::IsQuiescing()) return false;
@@ -111,7 +114,8 @@ namespace Luth
         
         LoadRequest* req = new LoadRequest{ handle, info.Path, info.Type };
 
-        // Background: disk reads, deserialization and a possible self-import must never queue ahead of a frame stage.
+        // Background: disk reads, deserialization and a possible self-import must never queue ahead of a frame
+        // stage.
         JobSystem::Execute(LoadJob, req, nullptr, "AssetLoad", JobSystem::Priority::Low);
     }
 
@@ -222,8 +226,8 @@ namespace Luth
         const bool counted = EnterImportGate(writesSource);
         struct GateGuard { bool w, c; ~GateGuard() { LeaveImportGate(w, c); } } gateGuard{ writesSource, counted };
 
-        // A source change that lands while this import runs bumps the generation: the artifact just written came from
-        // the older source, so cook again (otherwise the stale artifact survives until the next launch).
+        // A source change that lands while this import runs bumps the generation: the artifact just written came
+        // from the older source, so cook again (otherwise the stale artifact survives until the next launch).
         for (u32 attempt = 0; attempt < 4; ++attempt)
         {
             u32 generation = 0;
@@ -286,10 +290,18 @@ namespace Luth
                     return true;
                 }
             }
-            // V1: never wait while holding s_ImportMutex. YieldFiber is a no-op off the pool (main thread), so pause too.
+            // V1: never wait while holding s_ImportMutex. YieldFiber is a no-op off the pool (main thread), so
+            // pause too.
             JobSystem::YieldFiber();
             _mm_pause();
         }
+    }
+
+    void AssetManager::RunSourceWrite(const std::function<void()>& fn)
+    {
+        EnterImportGate(/*writesSource*/ true);
+        struct Leave { ~Leave() { LeaveImportGate(true, false); } } leave;
+        fn();
     }
 
     void AssetManager::LeaveImportGate(bool writesSource, bool counted)
@@ -389,8 +401,8 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         ImportRequest* req = (ImportRequest*)args.data;
         // Dirty => artifact absent, so no force; non-blocking, so if another entry point already owns
-        // this import we bail rather than wait (it is being produced). A dropped import (DropForQuiesce) leaves the
-        // artifact absent, so the asset is dirty again when its project next loads.
+        // this import we bail rather than wait (it is being produced). A dropped import (DropForQuiesce) leaves
+        // the artifact absent, so the asset is dirty again when its project next loads.
         if (!DropForQuiesce(AssetDatabase::GetMetadata(req->Handle).Path))
             EnsureImported(req->Handle, /*forceReimport*/ false, /*blockIfBusy*/ false);
         delete req;
@@ -538,8 +550,8 @@ namespace Luth
         {
             std::shared_ptr<Asset> newAsset = nullptr;
 
-            // Reload ticketing: a plain load that read the artifact before a source change, or a reload superseded by
-            // a newer change, is dropped before it creates anything (no GPU resources made and thrown away).
+            // Reload ticketing: a plain load that read the artifact before a source change, or a reload superseded
+            // by a newer change, is dropped before it creates anything (no GPU resources made and thrown away).
             const UploadClass kind = ClassifyUpload(upload.Handle, upload.Ticket);
             if (kind == UploadClass::Drop) continue;
             const bool isReload = kind == UploadClass::Reload;
@@ -559,7 +571,8 @@ namespace Luth
                     }
                 }
 
-                // Model-specific: async-load the model's animation clips so AnimationSystem can sample them next frame.
+                // Model-specific: async-load the model's animation clips so AnimationSystem can sample them next
+                // frame.
                 if (upload.Type == AssetType::Model && newAsset)
                 {
                     auto* model = static_cast<Model*>(newAsset.get());
@@ -596,6 +609,15 @@ namespace Luth
                 auto* target = static_cast<Material*>(live.get());
                 *target = *static_cast<Material*>(newAsset.get());
                 target->Handle = upload.Handle;
+                // A graph material's shader is generated from its graph: lower the reloaded graph again (the
+                // renderer compiles a material only on first sight). Shaders are keyed by graph structure, so a
+                // changed graph gets a new shader and an unchanged one reuses its own. Posted, so the compile runs
+                // on the main thread outside s_UploadMutex (a LoadJob finishing meanwhile must not block on it).
+                if (target->HasGraph())
+                {
+                    std::shared_ptr<Material> keep(live, target);
+                    MainThreadPump::Post([keep]() { MaterialGraphCodegen::GenerateAndCompile(*keep); });
+                }
                 LH_LOG(Assets, info, "AssetManager: reloaded {0} in place", upload.Handle.ToString());
             }
             else
@@ -628,8 +650,8 @@ namespace Luth
         auto it = s_ReloadTickets.find(handle);
         if (ticket != 0)
         {
-            // A reload load: only the latest request's is used; an older one (or one whose request is gone) read an
-            // artifact that is already stale.
+            // A reload load: only the latest request's is used; an older one (or one whose request is gone) read
+            // an artifact that is already stale.
             if (it == s_ReloadTickets.end() || it->second != ticket) return UploadClass::Drop;
             s_ReloadTickets.erase(it);
             s_ReloadDispatched.erase(handle);
@@ -671,8 +693,8 @@ namespace Luth
         }
         for (const auto& [handle, ticket] : ready)
         {
-            // The load re-cooks first if the artifact is gone (EnsureImported: it waits for an import already running
-            // and cooks again if the source changed meanwhile), so it never reads a stale artifact.
+            // The load re-cooks first if the artifact is gone (EnsureImported: it waits for an import already
+            // running and cooks again if the source changed meanwhile), so it never reads a stale artifact.
             const auto info = AssetDatabase::GetMetadata(handle);
 
             {

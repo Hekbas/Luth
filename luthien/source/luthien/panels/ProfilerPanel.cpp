@@ -352,11 +352,16 @@ namespace Luth
         // ---- Queues: depths drain fast, so show the decaying recent peak alongside the live value ----
         UI::SectionHeader("Queues");
         {
-            char info[128]; snprintf(info, sizeof(info), "global %u (peak %.0f)    deque peak %.0f    background %u (%u/%u)",
-                m_JobStats.HighQueueSize, m_QueuePeak, m_DequePeak,
-                m_JobStats.BackgroundQueueSize, m_JobStats.BackgroundRunning, m_JobStats.BackgroundLimit);
+            char info[96]; snprintf(info, sizeof(info), "global %u (peak %.0f)    deque peak %.0f",
+                m_JobStats.HighQueueSize, m_QueuePeak, m_DequePeak);
             ImGui::SameLine(); RightAlign(ImGui::CalcTextSize(info).x);
             ImGui::TextDisabled("%s", info);
+
+            // Background work on its own line: queued jobs, and slots in use of the cap (half the workers).
+            char bg[96]; snprintf(bg, sizeof(bg), "background %u queued    running %u / %u",
+                m_JobStats.BackgroundQueueSize, m_JobStats.BackgroundRunning, m_JobStats.BackgroundLimit);
+            RightAlign(ImGui::CalcTextSize(bg).x);
+            ImGui::TextDisabled("%s", bg);
         }
 
         // ---- Stage split ----

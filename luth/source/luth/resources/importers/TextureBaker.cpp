@@ -22,21 +22,24 @@ namespace Luth::TextureBaker
     // Pin role + dependencies on a freshly written baked PNG, register it, and drop any stale artifact so
     // the next load reimports the new pixels. A baked map is already canonical, so its role suppresses any
     // further import transform (LinearData for data maps, Color for the converted baseColor).
-    static UUID RegisterBaked(const fs::path& outPath, TextureRole role, const std::vector<UUID>& deps)
+    static UUID RegisterBaked(const fs::path& outPath, TextureRole role, const std::vector<UUID>& deps,
+                              const nlohmann::json& recipe)
     {
         LH_PROFILE_FUNCTION();
-        UUID uuid = AssetDatabase::GetUUID(outPath);
-        if (!uuid.IsValid()) uuid = MetaFile::Create(outPath, AssetType::Texture);
+        const UUID uuid = AssetDatabase::GetOrCreateUUID(outPath, AssetType::Texture);
 
         const fs::path metaPath = outPath.string() + ".meta";
         MetaFile meta(uuid);
         meta.Load(metaPath);
         meta.GetTypeSettings()["role"] = (int)role;
+        meta.ClearDependencies();   // the inputs of this bake, not of every bake that ever wrote the file
         for (const UUID& d : deps)
             if (d.IsValid()) meta.AddDependency(d);
+        meta.GetTypeSettings()["bake"] = recipe;
         meta.Save(metaPath);
 
         AssetDatabase::RegisterAsset(outPath, uuid, AssetType::Texture);
+        AssetDatabase::RecordBake(uuid, meta.GetDependencies());
 
         const fs::path artifact = AssetDatabase::GetArtifactPath(uuid);
         if (fs::exists(artifact)) fs::remove(artifact);
@@ -94,7 +97,9 @@ namespace Luth::TextureBaker
         }
 
         LH_LOG(Assets, info, "TextureBaker: packed metalRough '{0}' ({1}x{2})", outPath.filename().string(), w, h);
-        return RegisterBaked(outPath, TextureRole::LinearData, { roughnessUuid, metalnessUuid });
+        const nlohmann::json recipe = { { "kind", "metalRough" }, { "name", baseName },
+                                        { "rough", roughnessUuid.ToString() }, { "metal", metalnessUuid.ToString() } };
+        return RegisterBaked(outPath, TextureRole::LinearData, { roughnessUuid, metalnessUuid }, recipe);
     }
 
     SpecGlossResult BakeSpecGlossToMetalRough(const fs::path& outDir, const std::string& baseName,
@@ -168,9 +173,58 @@ namespace Luth::TextureBaker
         }
 
         const std::vector<UUID> deps = { in.specGlossUuid, in.diffuseUuid };
-        result.baseColor  = RegisterBaked(basePath, TextureRole::Color, deps);
-        result.metalRough = RegisterBaked(mrPath, TextureRole::LinearData, deps);
+        const nlohmann::json recipe = {
+            { "kind", "specGloss" }, { "name", baseName },
+            { "specGloss", in.specGlossUuid.ToString() },
+            { "diffuse", in.diffuseSrc.empty() ? UUID::Invalid().ToString() : in.diffuseUuid.ToString() },
+            { "diffuseFactor", { in.diffuseFactor[0], in.diffuseFactor[1], in.diffuseFactor[2], in.diffuseFactor[3] } },
+            { "specularFactor", { in.specularFactor[0], in.specularFactor[1], in.specularFactor[2] } },
+            { "gloss", in.glossinessFactor } };
+        result.baseColor  = RegisterBaked(basePath, TextureRole::Color, deps, recipe);
+        result.metalRough = RegisterBaked(mrPath, TextureRole::LinearData, deps, recipe);
         LH_LOG(Assets, info, "TextureBaker: converted spec-gloss '{0}' ({1}x{2})", baseName, w, h);
         return result;
+    }
+
+    bool Rebake(const UUID& baked)
+    {
+        LH_PROFILE_FUNCTION();
+        const AssetMetadata info = AssetDatabase::GetMetadata(baked);
+        if (info.Path.empty()) return false;
+        MetaFile meta(baked);
+        if (!meta.Load(info.Path.string() + ".meta")) return false;
+        const auto& ts = meta.GetTypeSettings();
+        if (!ts.contains("bake") || !ts["bake"].is_object()) return false;
+        const nlohmann::json& r = ts["bake"];
+
+        const fs::path outDir = info.Path.parent_path();
+        const std::string name = r.value("name", std::string{});
+        const std::string kind = r.value("kind", std::string{});
+        auto input = [&](const char* key, UUID& id, fs::path& path) {
+            id = UUID::FromString(r.value(key, std::string{}));
+            path = id.IsValid() ? AssetDatabase::GetMetadata(id).Path : fs::path{};
+            return !path.empty();
+        };
+
+        if (kind == "metalRough")
+        {
+            UUID roughId, metalId;
+            fs::path roughPath, metalPath;
+            if (!input("rough", roughId, roughPath) || !input("metal", metalId, metalPath)) return false;
+            return BakeMetalRough(outDir, name, roughPath, roughId, metalPath, metalId).IsValid();
+        }
+        if (kind == "specGloss")
+        {
+            SpecGlossInputs in;
+            if (!input("specGloss", in.specGlossUuid, in.specGlossSrc)) return false;
+            input("diffuse", in.diffuseUuid, in.diffuseSrc);   // optional
+            const auto& df = r.value("diffuseFactor", nlohmann::json::array());
+            const auto& sf = r.value("specularFactor", nlohmann::json::array());
+            for (size_t i = 0; i < 4 && i < df.size(); ++i) in.diffuseFactor[i] = df[i].get<float>();
+            for (size_t i = 0; i < 3 && i < sf.size(); ++i) in.specularFactor[i] = sf[i].get<float>();
+            in.glossinessFactor = r.value("gloss", 1.0f);
+            return BakeSpecGlossToMetalRough(outDir, name, in).metalRough.IsValid();
+        }
+        return false;
     }
 }

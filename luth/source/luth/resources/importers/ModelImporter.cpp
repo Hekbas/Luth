@@ -842,9 +842,7 @@ namespace Luth
                 }
             }
 
-            UUID uuid = AssetDatabase::GetUUID(destPath);
-            if (!uuid.IsValid()) uuid = MetaFile::Create(destPath, AssetType::Texture);
-            AssetDatabase::RegisterAsset(destPath, uuid, AssetType::Texture);
+            UUID uuid = AssetDatabase::GetOrCreateUUID(destPath, AssetType::Texture);
             
             // Map "*0", "*1" to this UUID
             ctx.TexturePathToUUID["*" + std::to_string(i)] = uuid;
@@ -964,11 +962,7 @@ namespace Luth
                     ctx.Report.Unresolved.push_back({ matName, matPath, pathStr, reportType });
                     return {};
                 }
-                t.uuid = AssetDatabase::GetUUID(r.ResolvedPath);
-                if (!t.uuid.IsValid()) {
-                    t.uuid = MetaFile::Create(r.ResolvedPath, AssetType::Texture);
-                    AssetDatabase::RegisterAsset(r.ResolvedPath, t.uuid, AssetType::Texture);
-                }
+                t.uuid = AssetDatabase::GetOrCreateUUID(r.ResolvedPath, AssetType::Texture);
                 t.path = r.ResolvedPath;
                 if (r.Strategy == "fuzzy")
                     LH_LOG(Assets, warn, "ModelImporter: fuzzy-matched '{0}' -> '{1}' (verify binding)",
@@ -1151,11 +1145,7 @@ namespace Luth
                 fs::path p = ctx.Index.FindByConvention(nameLower, modelStem, sufs, modelDir, matched);
                 Resolved t;
                 if (!p.empty()) {
-                    t.uuid = AssetDatabase::GetUUID(p);
-                    if (!t.uuid.IsValid()) {
-                        t.uuid = MetaFile::Create(p, AssetType::Texture);
-                        AssetDatabase::RegisterAsset(p, t.uuid, AssetType::Texture);
-                    }
+                    t.uuid = AssetDatabase::GetOrCreateUUID(p, AssetType::Texture);
                     t.path = p;
                 }
                 return t;
@@ -1234,9 +1224,7 @@ namespace Luth
             AssetDatabase::RegisterAsset(matPath, existingUUID, AssetType::Material);
             return existingUUID;
         }
-        UUID matUUID = MetaFile::Create(matPath, AssetType::Material);
-        AssetDatabase::RegisterAsset(matPath, matUUID, AssetType::Material);
-        return matUUID;
+        return AssetDatabase::GetOrCreateUUID(matPath, AssetType::Material);
     }
 
     bool ModelImporter::Import(const std::filesystem::path& source, const std::filesystem::path& destination)
@@ -1396,10 +1384,8 @@ namespace Luth
                     // Get-or-create UUID; keep the existing one across re-imports so scene references stay stable when only the FBX changed.
                     // A first import derives it from the model's UUID and the clip name, so two fresh imports of
                     // the same model (a new clone, a cleared cache) agree on every clip's identity.
-                    UUID clipUUID = AssetDatabase::GetUUID(clipPath);
-                    if (!clipUUID.IsValid())
-                        clipUUID = MetaFile::Create(clipPath, AssetType::Animation, DerivedClipUUID(source, finalName));
-                    AssetDatabase::RegisterAsset(clipPath, clipUUID, AssetType::Animation);
+                    const UUID clipUUID = AssetDatabase::GetOrCreateUUID(clipPath, AssetType::Animation,
+                                                                         DerivedClipUUID(source, finalName));
 
                     modelData.AnimationClipUUIDs.push_back(clipUUID);
                 }

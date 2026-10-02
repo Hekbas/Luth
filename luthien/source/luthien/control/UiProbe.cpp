@@ -1,5 +1,6 @@
 #include "lepch.h"
 #include "luthien/control/UiProbe.h"
+#include "luthien/control/WindowCapture.h"
 #include "luth/core/ImGuiItemHooks.h"
 #include "luth/resources/Image.h"
 
@@ -238,6 +239,27 @@ namespace Luth::Control
             error = "no editor window";
             return false;
         }
+        // Windows.Graphics.Capture first: it reads the composed window, so it works occluded and with the display
+        // off. PrintWindow is the fallback (older Windows); it returns white for an occluded Vulkan window.
+        {
+            std::vector<u8> rgba;
+            u32 cw = 0, ch = 0;
+            std::string wgcError;
+            if (WindowCapture::Capture(hwnd, rgba, cw, ch, wgcError))
+            {
+                std::error_code ec;
+                if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+                if (!Image::SavePng(path, rgba.data(), cw, ch, 4))
+                {
+                    error = "cannot write " + path.string();
+                    return false;
+                }
+                outW = cw; outH = ch;
+                return true;
+            }
+            LH_LOG(Editor, warn, "UiProbe: {} - falling back to PrintWindow", wgcError);
+        }
+
         const int w = rc.right, h = rc.bottom;
         HDC screen = GetDC(hwnd);
         HDC mem = CreateCompatibleDC(screen);
