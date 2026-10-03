@@ -39,5 +39,11 @@ namespace Luth
         // factors in so the material's scalar color stays neutral. Lossy by nature; invalid UUIDs on failure.
         SpecGlossResult BakeSpecGlossToMetalRough(const fs::path& outDir, const std::string& baseName,
                                                   const SpecGlossInputs& in);
+
+        // Every bake stores its recipe (kind, name, input UUIDs, factors) in the baked map's .meta ("bake"), so it
+        // can be redone from its inputs alone, without re-importing the model that first made it. Rebake re-runs
+        // the recipe of `baked` (for a spec-gloss bake, both of its outputs). False when the map has no recipe (a
+        // bake older than recipes) or an input is gone.
+        bool Rebake(const UUID& baked);
     }
 }

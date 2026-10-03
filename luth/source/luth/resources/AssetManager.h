@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <memory>
 #include <filesystem>
+#include <functional>
 
 namespace Luth
 {
@@ -70,12 +71,13 @@ namespace Luth
         // Removes a specific asset from the cache (forces reload on next access)
         static void Evict(UUID handle);
 
-        // A resident (or loading) asset's source changed: re-cook it and reload it with no vacancy. The live instance
-        // keeps serving until the new one is ready (GPU uploads retired), then a Material is assigned in place (its
-        // identity is what the renderer's slot maps hold) and other types are swapped under the same UUID, the old
-        // instance marked superseded and kept alive a few frames. A newer request supersedes an older one; a load
-        // that read the pre-change artifact is dropped before it creates anything. Any thread (a model import's role
-        // stamp calls it from a worker); safe with AssetDatabase's lock held (touches no database state).
+        // A resident (or loading) asset's source changed: re-cook it and reload it with no vacancy. The live
+        // instance keeps serving until the new one is ready (GPU uploads retired), then a Material is assigned in
+        // place (its identity is what the renderer's slot maps hold) and other types are swapped under the same
+        // UUID, the old instance marked superseded and kept alive a few frames. A newer request supersedes an
+        // older one; a load that read the pre-change artifact is dropped before it creates anything. Any thread (a
+        // model import's role stamp calls it from a worker); safe with AssetDatabase's lock held (touches no
+        // database state).
         static void RequestReload(UUID handle);
 
         // How Update treats a finished load: a first load, the reload it was waiting for, or a stale one to drop
@@ -86,11 +88,17 @@ namespace Luth
         // The pending reload request's ticket for a UUID, 0 when none.
         static u32 ReloadTicket(UUID handle);
 
+        // Runs fn as a source-writing import would (alone, after running cooks drain): for work outside an
+        // importer that writes source-side files, such as redoing a bake. Blocks until the gate is free (worker:
+        // yields).
+        static void RunSourceWrite(const std::function<void()>& fn);
+
         // Forgets every pending reload (project unload: the old project's assets must not land in the new one).
         static void ClearReloads();
 
-        // Replaces the cache entry for a UUID with a finalized instance (the reload's last step; also how a CPU-built
-        // asset enters the cache). The previous instance, if any, is marked superseded and retired. Main thread.
+        // Replaces the cache entry for a UUID with a finalized instance (the reload's last step; also how a
+        // CPU-built asset enters the cache). The previous instance, if any, is marked superseded and retired. Main
+        // thread.
         static void Publish(UUID handle, std::shared_ptr<Asset> asset);
 
         // Drops retired instances older than the in-flight frame window (Update calls it once per rendered frame).
@@ -99,7 +107,8 @@ namespace Luth
         // Reloads requested but not yet published (tests, the editor's status).
         static u32 PendingReloads();
 
-        // Unloads assets only referenced by the AssetManager. Returns the count evicted; force=true skips the 5s timeout.
+        // Unloads assets only referenced by the AssetManager. Returns the count evicted; force=true skips the 5s
+        // timeout.
         static u32 Trim(bool force = false);
 
     private:
@@ -171,17 +180,17 @@ namespace Luth
         static std::vector<PendingUpload> s_UploadQueue;
 
         // Reload state. s_ReloadTickets / s_ReloadDispatched under s_AssetMutex; the publish and retire lists are
-        // main-thread only. s_SourceGeneration (under s_ImportMutex) counts source changes per UUID, so an import that
-        // started before a change runs again (EnsureImported).
+        // main-thread only. s_SourceGeneration (under s_ImportMutex) counts source changes per UUID, so an import
+        // that started before a change runs again (EnsureImported).
         static std::unordered_map<UUID, u32, UUIDHash> s_ReloadTickets;
         static std::unordered_set<UUID, UUIDHash> s_ReloadDispatched;
         static std::unordered_map<UUID, u32, UUIDHash> s_SourceGeneration;
         static std::vector<PendingPublish> s_PendingPublish;
         static std::vector<RetiredAsset> s_Retired;
 
-        // Source-writing imports (ModelImporter: extracted materials, textures, clips, role stamps in other metas) run
-        // one at a time, and no other cook runs while one does, so no cook reads a .meta a model import is about to
-        // stamp. The owner is the importing fiber's (or thread's) job context. Under s_ImportMutex.
+        // Source-writing imports (ModelImporter: extracted materials, textures, clips, role stamps in other metas)
+        // run one at a time, and no other cook runs while one does, so no cook reads a .meta a model import is
+        // about to stamp. The owner is the importing fiber's (or thread's) job context. Under s_ImportMutex.
         static const void* s_SourceWriter;
         static u32 s_ActiveCooks;
         static u32 s_WritersWaiting;

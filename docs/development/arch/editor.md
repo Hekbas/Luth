@@ -130,7 +130,7 @@ Opt-in automation endpoint so a tool (the MCP server in `tools/mcp/`) can drive 
   labelled items (window, label or hidden `##id`, rect, checked/open) only while a client is connected.
   `ui.click` calls `ImGui::ActivateItemByID`, the navigation activation path, so no OS input or pixel matching is
   involved. Panels report `IsOpen/IsVisible/IsFocused/IsDocked`; the layout is ImGui's window list plus
-  `SaveIniSettingsToMemory`; `ui.screenshot` is `PrintWindow(PW_RENDERFULLCONTENT)` of the main window.
+  `SaveIniSettingsToMemory`; `ui.screenshot` captures the main window's client area through Windows.Graphics.Capture (`control/WindowCapture.cpp`), which reads the composed window and so works occluded or with the display asleep; `PrintWindow(PW_RENDERFULLCONTENT)` is the fallback and returns white for an occluded Vulkan flip-model window.
 - **Logs:** an `ILogSink` ring (4096 entries, SpinLock) with sequence numbers for incremental reads.
 
 Method list and registration: `tools/mcp/README.md`.

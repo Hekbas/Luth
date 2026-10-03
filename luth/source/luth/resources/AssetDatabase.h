@@ -47,12 +47,25 @@ namespace Luth
         static std::filesystem::path GetArtifactPath(UUID uuid);
         static bool Exists(UUID uuid);
 
-        // Snapshot of registered source paths of a given asset type, taken under s_Mutex (the registry accessor is otherwise
-        // unsynchronized). Backs the importer's project-wide texture index.
+        // Snapshot of registered source paths of a given asset type, taken under s_Mutex (the registry accessor is
+        // otherwise unsynchronized). Backs the importer's project-wide texture index.
         static std::vector<std::filesystem::path> GetPathsOfType(AssetType type);
 
         // Registry Management
         static void RegisterAsset(const std::filesystem::path& path, UUID uuid, AssetType type);
+
+        // The path's UUID, minting its .meta (MetaFile::Create: an existing sidecar wins; `minted` seeds a new
+        // one) and registering it when the path is new. Check, create and register happen under one lock, so two
+        // importers (or an importer and the file watcher's hot-add) can never mint two UUIDs for one path.
+        static UUID GetOrCreateUUID(const std::filesystem::path& path, AssetType type, UUID minted = UUID::Invalid());
+
+        // A baked texture (TextureBaker) made from `inputs`. An edit to any input re-runs the bake's recipe
+        // (stored in its .meta), and a scan that finds an input newer than its bake does the same. Recorded from
+        // the baked map's .meta at scan (when it carries a recipe) and by the baker whenever it writes one.
+        static void RecordBake(UUID baked, const std::vector<UUID>& inputs);
+
+        // The baked maps made from `input` (empty for a texture nothing was baked from).
+        static std::vector<UUID> BakesUsing(UUID input);
         static void UnregisterAsset(UUID uuid);
 
         static const std::unordered_map<UUID, AssetMetadata, UUIDHash>& GetRegistry() { return s_Assets; }
@@ -92,6 +105,14 @@ namespace Luth
         static std::unordered_map<UUID, AssetMetadata, UUIDHash> s_Assets;
         static std::unordered_map<std::filesystem::path, UUID> s_PathToUuid;
         static std::vector<UUID> s_DirtyAssets;
+
+        static std::unordered_map<UUID, std::vector<UUID>, UUIDHash> s_Bakes;   // baked texture -> its inputs
+        static void RecordBake_Unlocked(UUID baked, const std::vector<UUID>& inputs);
+        static std::vector<UUID> BakesUsing_Unlocked(UUID input);
+        // After a scan: a bake older than one of its inputs is redone.
+        static void QueueStaleBakes_Unlocked();
+        // Re-runs a bake's recipe on a background job (TextureBaker::Rebake under the import gate).
+        static void QueueRebake(UUID baked);
         static std::unordered_map<UUID, u64, UUIDHash> s_ArtifactHashes;
         static std::mutex s_Mutex;
 

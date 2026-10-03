@@ -5,6 +5,7 @@
 #include "luth/core/diagnostics/Log.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/importers/TextureResolver.h"
+#include "luth/resources/importers/TextureBaker.h"
 #include "luth/jobs/JobSystem.h"
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -15,6 +16,14 @@ namespace Luth
     std::unordered_map<std::filesystem::path, UUID> AssetDatabase::s_PathToUuid;
     std::mutex AssetDatabase::s_Mutex;
     std::vector<UUID> AssetDatabase::s_DirtyAssets;
+    std::unordered_map<UUID, std::vector<UUID>, UUIDHash> AssetDatabase::s_Bakes;
+
+    // A baked map's sidecar carries its recipe ("bake") and names its inputs (dependencies).
+    static bool HasBakeRecipe(MetaFile& meta)
+    {
+        const auto& ts = meta.GetTypeSettings();
+        return ts.is_object() && ts.contains("bake") && ts["bake"].is_object();
+    }
 
     std::unique_ptr<FileWatcher> AssetDatabase::s_FileWatcher;
     std::vector<std::pair<fs::path, FileWatcher::FileStatus>> AssetDatabase::s_PendingChanges;
@@ -168,7 +177,11 @@ namespace Luth
             {
                 MetaFile meta(UUID::Invalid());
                 if (meta.Load(metaPath))
+                {
                     uuid = meta.GetUUID();
+                    if (type == AssetType::Texture && HasBakeRecipe(meta))
+                        RecordBake_Unlocked(uuid, meta.GetDependencies());
+                }
                 else
                     LH_LOG(Assets, error, "AssetDatabase: Failed to load meta file: {}", metaPath.string());
             }
@@ -210,6 +223,8 @@ namespace Luth
             }
         }
 
+        QueueStaleBakes_Unlocked();
+
         LH_LOG(Assets, info, "AssetDatabase: Scanned {} project assets", projectAssetCount);
         SaveLibraryState_Unlocked();
     }
@@ -241,6 +256,7 @@ namespace Luth
 
         s_DirtyAssets.clear();
         s_ArtifactHashes.clear();
+        s_Bakes.clear();
         s_ProjectRoot.clear();
 
         LH_LOG(Assets, info, "AssetDatabase: Project unloaded, {} engine assets remain", s_Assets.size());
@@ -259,6 +275,7 @@ namespace Luth
         s_ArtifactHashes.clear();
         s_ChangeCallbacks.clear();
         s_EngineUUIDs.clear();
+        s_Bakes.clear();
     }
 
     void AssetDatabase::ClearDirtyAssets()
@@ -306,6 +323,84 @@ namespace Luth
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         RegisterAsset_Unlocked(path, uuid, type);
+    }
+
+    void AssetDatabase::RecordBake(UUID baked, const std::vector<UUID>& inputs)
+    {
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        RecordBake_Unlocked(baked, inputs);
+    }
+
+    void AssetDatabase::RecordBake_Unlocked(UUID baked, const std::vector<UUID>& inputs)
+    {
+        if (!baked.IsValid()) return;
+        s_Bakes[baked] = inputs;
+    }
+
+    std::vector<UUID> AssetDatabase::BakesUsing(UUID input)
+    {
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        return BakesUsing_Unlocked(input);
+    }
+
+    std::vector<UUID> AssetDatabase::BakesUsing_Unlocked(UUID input)
+    {
+        std::vector<UUID> bakes;
+        for (const auto& [baked, inputs] : s_Bakes)
+            if (std::find(inputs.begin(), inputs.end(), input) != inputs.end())
+                bakes.push_back(baked);
+        return bakes;
+    }
+
+    void AssetDatabase::QueueRebake(UUID baked)
+    {
+        // A job of its own, under the import gate as a source writer (it writes a PNG and a .meta), so it never
+        // runs beside a model import baking the same map. Takes no database lock here: callers may hold it.
+        UUID* req = new UUID(baked);
+        JobSystem::Execute([](JobSystem::JobArgs args) {
+            UUID* id = static_cast<UUID*>(args.data);
+            AssetManager::RunSourceWrite([id] {
+                if (!TextureBaker::Rebake(*id))
+                    LH_LOG(Assets, warn, "AssetDatabase: could not redo bake {} (no recipe or an input is gone)",
+                           id->ToString());
+            });
+            delete id;
+        }, req, nullptr, "Rebake", JobSystem::Priority::Low);
+    }
+
+    void AssetDatabase::QueueStaleBakes_Unlocked()
+    {
+        std::error_code ec;
+        for (const auto& [baked, inputs] : s_Bakes)
+        {
+            auto bakedIt = s_Assets.find(baked);
+            if (bakedIt == s_Assets.end()) continue;
+            const auto bakedTime = fs::last_write_time(bakedIt->second.Path, ec);
+            if (ec) { ec.clear(); continue; }
+            for (const UUID& input : inputs)
+            {
+                auto inIt = s_Assets.find(input);
+                if (inIt == s_Assets.end()) continue;
+                const auto inputTime = fs::last_write_time(inIt->second.Path, ec);
+                if (!ec && inputTime > bakedTime)
+                {
+                    LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again",
+                           bakedIt->second.Path.filename().string(), inIt->second.Path.filename().string());
+                    QueueRebake(baked);
+                    break;
+                }
+                ec.clear();
+            }
+        }
+    }
+
+    UUID AssetDatabase::GetOrCreateUUID(const std::filesystem::path& path, AssetType type, UUID minted)
+    {
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        if (UUID known = GetUUID_Unlocked(path); known.IsValid()) return known;
+        const UUID uuid = MetaFile::Create(path, type, minted);
+        RegisterAsset_Unlocked(path, uuid, type);
+        return uuid;
     }
 
     void AssetDatabase::RegisterAsset_Unlocked(const std::filesystem::path& path, UUID uuid, AssetType type)
@@ -563,8 +658,7 @@ namespace Luth
                 }
             }
 
-            UUID newUuid = MetaFile::Create(destPath, resType);
-            RegisterAsset(destPath, newUuid, resType);
+            UUID newUuid = GetOrCreateUUID(destPath, resType);
 
             if (AssetManager::HasImporter(resType))
                 AssetManager::Import(newUuid);
@@ -720,6 +814,14 @@ namespace Luth
                     AssetManager::RequestReload(uuid);
 
                     s_DirtyAssets.push_back(uuid);
+
+                    // A texture other maps were baked from: redo those bakes from their recipes.
+                    for (const UUID& baked : BakesUsing_Unlocked(uuid))
+                    {
+                        LH_LOG(Assets, info, "AssetDatabase: '{}' feeds a baked map; baking it again",
+                               path.filename().string());
+                        QueueRebake(baked);
+                    }
                     LH_LOG(Assets, info, "AssetDatabase: Hot-modified '{}', queued for reimport", path.filename().string());
                     anyChange = true;
                 }

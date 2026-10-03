@@ -30,6 +30,7 @@ namespace Luth
 
         // Dependency tracking
         void AddDependency(const UUID& dependency);
+        void ClearDependencies() { m_Dependencies.clear(); }
         const std::vector<UUID>& GetDependencies() const { return m_Dependencies; }
 
     private:
