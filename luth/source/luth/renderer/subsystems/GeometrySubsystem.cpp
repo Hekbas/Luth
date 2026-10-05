@@ -18,6 +18,7 @@
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
 #include "luth/renderer/backend/vulkan/VulkanAccelerationStructure.h"
+#include "luth/renderer/lighting/EmissiveLight.h"
 #include "luth/core/FrameData.h"
 #include "luth/core/RenderSnapshot.h"
 #include "luth/jobs/JobSystem.h"
@@ -557,7 +558,7 @@ namespace Luth
     static u32 s_IndirectStride = 1024;
     u32 GeometrySubsystem::GetIndirectStride() { return s_IndirectStride; }
 
-    void GeometrySubsystem::BuildGPUObjectBuffer(const RenderSnapshot& snapshot)
+    void GeometrySubsystem::BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras)
     {
         LH_PROFILE_FUNCTION();
         // Allocate fresh regions from the GPU tagged heap. Tag = absolute render-frame index;
@@ -683,8 +684,35 @@ namespace Luth
             m_EntityLookup.push_back(entity);
             m_EntityToSSBOIndex[entity] = count;
 
+            // This frame's LOD, shared by every raster pass and the TLAS. Emitters stay LOD 0: their area-light
+            // triangles come from LOD 0, and a coarser emitter would shadow its own sampled points.
+            u32 lod = 0;
+            {
+                bool emitter = false;
+                if (meshSnap.materialUUID.IsValid())
+                    if (auto mat = AssetManager::GetAsset<Material>(meshSnap.materialUUID))
+                        emitter = IsEmissiveLightMaterial(*mat, meshSnap.isSkinned, meshSnap.isDeformable);
+                const u32 slot = m_Scene.SlotOf(meshSnap.entity);
+                const Vec4 sphere(aabb.Center(), Math::Length(aabb.Extents()));
+                const u32 wanted = m_Scene.SelectLod(slot, *mesh, meshSnap.worldMatrix, sphere, lodCameras,
+                                                     m_Pipeline->GetSystem().GetGeometrySettings(), emitter);
+                // Raster may draw any LOD at once; RT needs its BLAS built. Until it is, keep the previous LOD (or
+                // LOD 0) so raster and the TLAS never disagree.
+                lod = wanted;
+                if (wanted > 0)
+                {
+                    const VKAccelerationStructure* lb = mesh->GetLodBlas(wanted);
+                    if (!lb || !lb->IsBuildRecorded())
+                    {
+                        const u32 prev = m_Scene.PreviousLod(slot);
+                        const VKAccelerationStructure* pb = mesh->GetLodBlas(prev);
+                        lod = (pb && pb->IsBuildRecorded()) ? prev : 0u;
+                    }
+                }
+                m_Scene.CommitLod(slot, lod);
+            }
             // Pooled geometry: absolute offsets into the bound chunk (deformed meshes keep vertexOffset 0).
-            const MeshDrawRange range = mesh->GetDrawRange(0);
+            const MeshDrawRange range = mesh->GetDrawRange(lod);
             obj.indexCount     = range.indexCount;
             obj.firstIndex     = range.firstIndex;
             obj.vertexOffset   = range.vertexOffset;

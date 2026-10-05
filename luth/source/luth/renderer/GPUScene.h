@@ -33,10 +33,13 @@ namespace Luth
         u32  Acquire(u32 entity);   // stable slot; marks the entity seen this frame
         void EndFrame();            // releases the slots of entities not seen this frame
 
-        // Chooses this frame's LOD for a slot: the coarsest whose projected error is under the threshold for every
-        // camera (the finest any view needs), with hysteresis. `pinLod0` keeps emitters at the area-light geometry.
-        u32 SelectLod(u32 slot, const Mesh& mesh, const Mat4& world, const Vec4& localSphere,
-                      std::span<const LodCamera> cameras, const GeometrySettings& settings, bool pinLod0);
+        // The LOD a slot wants this frame: the coarsest whose projected error is under the threshold for every
+        // camera (the finest any view needs), with hysteresis against the committed LOD. `pinLod0` keeps emitters at
+        // the area-light geometry. CommitLod records what was actually used (it may differ while a BLAS builds).
+        u32  SelectLod(u32 slot, const Mesh& mesh, const Mat4& world, const Vec4& localSphere,
+                       std::span<const LodCamera> cameras, const GeometrySettings& settings, bool pinLod0) const;
+        u32  PreviousLod(u32 slot) const { return slot < m_Slots.size() && m_Slots[slot].lodValid ? m_Slots[slot].lod : 0u; }
+        void CommitLod(u32 slot, u32 lod) { if (slot < m_Slots.size()) { m_Slots[slot].lod = lod; m_Slots[slot].lodValid = true; } }
 
         u32 SlotCapacity() const { return static_cast<u32>(m_Slots.size()); }
         u32 SlotOf(u32 entity) const;

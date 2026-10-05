@@ -530,7 +530,8 @@ namespace Luth
         if (auto* lighting = SystemRegistry::GetSystem<LightingSystem>())
             emitters = lighting->GetLights().emitterEntities;
         TlasBuildResult fresh = TlasBuilder::BuildTlas(snapshot.meshes, static_cast<u32>(frameAbs), m_LastResult,
-                                                       m_BlasReadyGeneration, markEmitters, emitters);
+                                                       m_BlasReadyGeneration, markEmitters, emitters,
+                                                       &m_Pipeline->GetGeometry().GetGPUScene());
         if (!fresh.reused && m_LastResult.tlas != VK_NULL_HANDLE)
         {
             auto old       = m_LastResult.tlas;

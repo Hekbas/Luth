@@ -10,6 +10,7 @@ namespace Luth
 {
     struct DrawList;
     struct RenderSnapshot;
+    class GPUScene;
 
     // Partitions the per-frame RenderSnapshot's mesh rows into a DrawList by Material::RenderMode. The builder is
     // stateless; the caller owns the DrawList instance so vectors can be reused across frames.
@@ -21,6 +22,7 @@ namespace Luth
     public:
         void Build(const RenderSnapshot& snapshot,
                    const std::unordered_map<entt::entity, u32>& entityToSSBOIndex,
+                   const GPUScene& scene,
                    DrawList& out);
     };
 }

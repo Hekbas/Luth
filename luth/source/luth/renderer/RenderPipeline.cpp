@@ -1024,9 +1024,9 @@ namespace Luth
         m_Global.UpdateUBO(camera, shadowParams);
     }
 
-    void RenderPipeline::BuildGPUObjectBuffer(const RenderSnapshot& snapshot)
+    void RenderPipeline::BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras)
     {
-        m_Geometry.BuildGPUObjectBuffer(snapshot);
+        m_Geometry.BuildGPUObjectBuffer(snapshot, lodCameras);
     }
 
     u32 RenderPipeline::EnsureMaterialRegistered(std::shared_ptr<Material> material)

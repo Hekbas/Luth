@@ -491,7 +491,7 @@ namespace Luth
         // Allocates this frame's Object + Indirect regions from GPUTaggedPageAllocator, populates them from
         // snapshot, and rewrites Set 5 + cull descriptors. Tagged with the absolute render-frame index so
         // FreeTag(N-2) reclaims them once the GPU has retired the consuming frame.
-        void BuildGPUObjectBuffer(const RenderSnapshot& snapshot);
+        void BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras);
         u32  EnsureMaterialRegistered(std::shared_ptr<Material> material);
 
         // Editor + frame-debugger lookups (RenderingSystem forwards to these).

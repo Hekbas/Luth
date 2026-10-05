@@ -55,15 +55,17 @@ namespace Luth
     }
 
     u32 GPUScene::SelectLod(u32 slot, const Mesh& mesh, const Mat4& world, const Vec4& localSphere,
-                            std::span<const LodCamera> cameras, const GeometrySettings& settings, bool pinLod0)
+                            std::span<const LodCamera> cameras, const GeometrySettings& settings, bool pinLod0) const
     {
         if (slot >= m_Slots.size()) return 0;
-        Slot& s = m_Slots[slot];
+        const Slot& s = m_Slots[slot];
         const u32 lodCount = mesh.GetLodCount();
         u32 lod = 0;
-        if (settings.forceLod >= 0)
+        if (pinLod0)
+            lod = 0;   // even under forceLod: the area-light triangles are LOD 0
+        else if (settings.forceLod >= 0)
             lod = std::min(static_cast<u32>(settings.forceLod), lodCount ? lodCount - 1 : 0u);
-        else if (settings.lod && !pinLod0 && lodCount > 1 && !cameras.empty())
+        else if (settings.lod && lodCount > 1 && !cameras.empty())
         {
             // Error in mesh units scales with the largest axis of the instance; distance is to the sphere's surface,
             // so a camera inside the bounds always gets LOD 0.
@@ -90,8 +92,6 @@ namespace Luth
                 if (errPx <= limit) { lod = l; break; }
             }
         }
-        s.lod = lod;
-        s.lodValid = true;
         return lod;
     }
 }

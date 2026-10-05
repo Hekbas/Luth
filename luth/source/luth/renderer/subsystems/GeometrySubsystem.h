@@ -84,7 +84,8 @@ namespace Luth
                               const std::vector<VkDescriptorSetLayout>& geoLayouts);
 
         // Per-render-stage: rebuild Object + Indirect regions in the GPU tagged heap and rewrite Set 5 + cull descriptors.
-        void BuildGPUObjectBuffer(const RenderSnapshot& snapshot);
+        // Also selects each instance's LOD for this frame (finest over `lodCameras`), shared by raster and the TLAS.
+        void BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras);
         u32  EnsureMaterialRegistered(std::shared_ptr<Material> material);
 
         // Commands between two per-object indirect regions (one per view) this frame: the object capacity,

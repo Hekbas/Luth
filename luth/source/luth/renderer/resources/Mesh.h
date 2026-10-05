@@ -40,6 +40,10 @@ namespace Luth
         const std::shared_ptr<IndexBuffer>&  GetIndexBuffer()  const { return m_IndexBuffer; }
         const std::shared_ptr<VKAccelerationStructure>& GetBlas() const { return m_Blas; }
         void SetBlas(const std::shared_ptr<VKAccelerationStructure>& blas) { m_Blas = blas; }
+        // BLAS of a LOD (LOD 0 = GetBlas()); null when the LOD has none (deformed meshes keep LOD 0 only).
+        const VKAccelerationStructure* GetLodBlas(u32 lod) const
+            { return lod == 0 ? m_Blas.get() : (lod < m_LodBlas.size() ? m_LodBlas[lod].get() : nullptr); }
+        void SetLodBlas(std::vector<std::shared_ptr<VKAccelerationStructure>> blas) { m_LodBlas = std::move(blas); }
         uint32_t GetVertexCount() const { return m_VertexCount; }
         bool     IsSkinned()      const { return m_IsSkinned; }
 
@@ -60,6 +64,7 @@ namespace Luth
         std::shared_ptr<VertexBuffer> m_VertexBuffer;
         std::shared_ptr<IndexBuffer>  m_IndexBuffer;
         std::shared_ptr<VKAccelerationStructure> m_Blas;
+        std::vector<std::shared_ptr<VKAccelerationStructure>> m_LodBlas;   // [0] unused (m_Blas)
         uint32_t m_VertexCount = 0;
         bool     m_IsSkinned   = false;
         bool     m_IsDeformed  = false;

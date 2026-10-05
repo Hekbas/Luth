@@ -189,7 +189,7 @@ namespace Luth
         return built;
     }
 
-    std::shared_ptr<VKAccelerationStructure> VKAccelerationStructure::CreateStaticBLAS(const Mesh& mesh)
+    std::shared_ptr<VKAccelerationStructure> VKAccelerationStructure::CreateStaticBLAS(const Mesh& mesh, u32 lod)
     {
         auto& ctx = VulkanContext::Get();
         VkDevice device = ctx.GetDevice();
@@ -203,7 +203,9 @@ namespace Luth
             return nullptr;
         }
         const u32 vertCount  = mesh.GetVertexCount();
-        const u32 indexCount = ib->GetCount();
+        const bool hasLod    = mesh.GetLodCount() > 0;
+        const u32 indexCount = hasLod ? mesh.GetLod(lod).IndexCount : ib->GetCount();
+        const u32 firstIndex = hasLod ? mesh.GetLod(lod).FirstIndex : 0u;
         if (vertCount == 0 || indexCount == 0) return nullptr;
 
         // Position is at offset 0 in both Vertex and SkinnedVertex. Stride keeps the rest of the
@@ -215,7 +217,7 @@ namespace Luth
         tri.vertexStride                = mesh.IsSkinned() ? sizeof(SkinnedVertex) : sizeof(Vertex);
         tri.maxVertex                   = vertCount - 1;
         tri.indexType                   = VK_INDEX_TYPE_UINT32;
-        tri.indexData.deviceAddress     = ib->GetDeviceAddress();
+        tri.indexData.deviceAddress     = ib->GetDeviceAddress() + u64(firstIndex) * sizeof(u32);
         tri.transformData.deviceAddress = 0;
 
         VkAccelerationStructureGeometryKHR geom{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };

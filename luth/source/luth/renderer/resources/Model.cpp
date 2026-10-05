@@ -99,7 +99,17 @@ namespace Luth
             if (data.IsSkinned || data.IsDeformable)
                 mesh->SetBlas(VKAccelerationStructure::CreateDeformableBLAS(*mesh));
             else
-                mesh->SetBlas(VKAccelerationStructure::CreateStaticBLAS(*mesh));
+            {
+                mesh->SetBlas(VKAccelerationStructure::CreateStaticBLAS(*mesh, 0));
+                // One BLAS per coarser LOD over the same vertices: the TLAS instance uses the raster LOD.
+                if (mesh->GetLodCount() > 1)
+                {
+                    std::vector<std::shared_ptr<VKAccelerationStructure>> lodBlas(mesh->GetLodCount());
+                    for (u32 l = 1; l < mesh->GetLodCount(); ++l)
+                        lodBlas[l] = VKAccelerationStructure::CreateStaticBLAS(*mesh, l);
+                    mesh->SetLodBlas(std::move(lodBlas));
+                }
+            }
 
             m_Meshes.push_back(mesh);
         }

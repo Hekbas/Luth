@@ -176,11 +176,26 @@ namespace Luth
         m_Pipeline->BeginFrame(snapshot);
 
         // Build GPU object buffer (after materials are registered)
-        m_Pipeline->BuildGPUObjectBuffer(snapshot);
+        // Every view of this frame (scene + queued) votes for LOD: an instance takes the finest any view needs, so
+        // one LOD serves raster in all views and the scene-global TLAS.
+        std::array<GPUScene::LodCamera, MAX_VIEWS_PER_FRAME> lodCams{};
+        u32 lodCamCount = 0;
+        auto addLodCamera = [&](const CameraParams& cp, FrameTargets* t) {
+            if (!t || !t->GetSceneColor() || lodCamCount >= lodCams.size()) return;
+            const f32 halfH = 0.5f * static_cast<f32>(t->GetSceneColor()->GetHeight());
+            const f32 p11 = std::abs(cp.projection[1][1]);
+            GPUScene::LodCamera& c = lodCams[lodCamCount++];
+            c.position = cp.position;
+            if (cp.projection[3][3] == 1.0f) c.orthoPixelsPerUnit = p11 * halfH;   // orthographic: no w divide
+            else                             c.pixelsPerRadian    = p11 * halfH;
+        };
+        addLodCamera(m_CameraParams, &m_SceneTargets);
+        for (const RenderView& v : m_QueuedViews) addLodCamera(v.camera, v.targets);
+        m_Pipeline->BuildGPUObjectBuffer(snapshot, std::span(lodCams.data(), lodCamCount));
 
         // Partition snapshot mesh rows into opaque/cutout/transparent buckets. Must follow
         // BuildGPUObjectBuffer so gpuObjectIndex/entityIndex reference the freshly populated indirect buffer.
-        m_DrawListBuilder.Build(snapshot, m_Pipeline->GetEntityToSSBOIndex(), m_DrawList);
+        m_DrawListBuilder.Build(snapshot, m_Pipeline->GetEntityToSSBOIndex(), m_Pipeline->GetGeometry().GetGPUScene(), m_DrawList);
         // Cull items + draw buckets from the (upload-gated) draw list: the GPU-driven passes draw only these.
         m_Pipeline->GetGeometry().BuildCullBatches(m_DrawList);
 
