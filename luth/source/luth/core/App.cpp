@@ -112,7 +112,6 @@ namespace Luth
             LH_PROFILE_PLOT("PSO Compiles/Frame", (i64)pso.count);
             LH_PROFILE_PLOT("PSO Compile (ms)",   pso.totalMs);
 
-            LH_PROFILE_PLOT("GPU Objects Dropped",  (i64)GeometrySubsystem::GetDroppedObjectCount());
             LH_PROFILE_PLOT("IO Callback Stalls", (i64)IOThread::GetCallbackStallCount());
 
             const Memory::MemoryTracker::Snapshot mem = Memory::MemoryTracker::GetSnapshot();

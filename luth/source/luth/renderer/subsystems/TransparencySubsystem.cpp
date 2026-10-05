@@ -564,7 +564,7 @@ namespace Luth
                     vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                     const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = indirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, indirectRegion.buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));
@@ -793,7 +793,7 @@ namespace Luth
                     // GPU cull zeroed instanceCount for off-frustum draws; the indirect slot is keyed
                     // by gpuObjectIndex, so sorted iteration alone reorders submission.
                     const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = indirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, indirectRegion.buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));

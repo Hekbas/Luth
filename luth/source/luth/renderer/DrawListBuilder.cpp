@@ -24,7 +24,7 @@ namespace Luth
         for (const MeshDrawSnapshot& meshSnap : snapshot.meshes)
         {
             // Entities absent from entityToSSBOIndex were skipped by BuildGPUObjectBuffer (over
-            // k_MaxGPUObjects, no GetMesh, etc.); drawing them via indirect would reference stale SSBO slots.
+            // no GetMesh, unready deformed buffer, etc.); drawing them via indirect would reference stale SSBO slots.
             entt::entity entity = static_cast<entt::entity>(meshSnap.entity);
             auto ssboIt = entityToSSBOIndex.find(entity);
             if (ssboIt == entityToSSBOIndex.end()) continue;
@@ -50,6 +50,7 @@ namespace Luth
             dc.meshIndex      = meshSnap.meshIndex;
             dc.entity         = entity;
             dc.gpuObjectIndex = ssboIt->second;
+            dc.range          = mesh->GetDrawRange(dc.lod);
             dc.entityIndex    = ssboIt->second + 1;
 
             Material::RenderMode mode = Material::RenderMode::Opaque;

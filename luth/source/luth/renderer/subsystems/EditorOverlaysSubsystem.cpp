@@ -522,7 +522,10 @@ namespace Luth
                         VkDeviceSize offsets[] = { 0 };
                         vkCmdBindVertexBuffers(cmd, 0, 1, vbuf, offsets);
                         vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
-                        vkCmdDrawIndexed(cmd, ib->GetCount(), 1, 0, 0, 0);
+                        // The mask pipelines bind a vertex buffer even for wind meshes (only skinned reads its
+                        // own 104 B buffer), so the vertex base comes from the buffer, not the deformed range.
+                        vkCmdDrawIndexed(cmd, dc.range.indexCount, 1, dc.range.firstIndex,
+                                         static_cast<i32>(vb->GetBaseVertex()), 0);
 
                         if (sys.GetFrameDebugger().state == DebuggerState::CaptureRequested)
                         {

@@ -55,8 +55,8 @@ namespace Luth
             }
             else
             {
-                vb = VertexBuffer::Create(data.Vertices.data(),
-                    data.Vertices.size() * sizeof(Vertex));
+                vb = std::make_shared<VKVertexBuffer>(data.Vertices.data(),
+                    static_cast<u32>(data.Vertices.size() * sizeof(Vertex)), VKVertexBuffer::PooledTag{});
 
                 vb->SetLayout({
                     { ShaderDataType::Float3, "a_Position"  },
@@ -68,11 +68,29 @@ namespace Luth
                 });
             }
 
-            auto ib = IndexBuffer::Create(data.Indices.data(), data.Indices.size());
+            // LOD 0 then the coarser LODs, contiguous in one pooled range; GetCount() reports LOD 0 only.
+            std::vector<u32> allIndices;
+            allIndices.reserve(data.Indices.size() + data.LodIndices.size());
+            allIndices.insert(allIndices.end(), data.Indices.begin(), data.Indices.end());
+            allIndices.insert(allIndices.end(), data.LodIndices.begin(), data.LodIndices.end());
+            auto ib = std::make_shared<VKIndexBuffer>(allIndices.data(), static_cast<u32>(allIndices.size()),
+                                                      static_cast<u32>(data.Indices.size()));
             const u32 vertCount = data.IsSkinned
                 ? static_cast<u32>(data.SkinnedVertices.size())
                 : static_cast<u32>(data.Vertices.size());
             auto mesh = Mesh::Create(vb, ib, vertCount, data.IsSkinned);
+            // A failed pool allocation leaves the buffers empty: no LOD table (draw range 0) and no BLAS over address 0.
+            const bool geometryOk = ib->IsPooled() && (data.IsSkinned || static_cast<VKVertexBuffer*>(vb.get())->IsPooled());
+            if (!geometryOk)
+            {
+                LH_LOG(Renderer, error, "Model: mesh '{}' has no geometry storage; it will not draw", data.Name);
+                mesh->SetLods({ MeshLod{ 0u, 0u, 0.0f } }, data.IsSkinned || data.IsDeformable);   // empty draw range
+                m_Meshes.push_back(mesh);
+                continue;
+            }
+            std::vector<MeshLod> lods = data.Lods;
+            if (lods.empty()) lods.push_back({ 0u, static_cast<u32>(data.Indices.size()), 0.0f });
+            mesh->SetLods(std::move(lods), data.IsSkinned || data.IsDeformable);
 
             // Per-mesh BLAS: rigid built once over the source VB; deformable (skinned OR static
             // wind-deformable) built over the deformed buffer (filled per-frame by the deform compute)

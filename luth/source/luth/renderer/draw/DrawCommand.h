@@ -29,6 +29,8 @@ namespace Luth
         bool isDeformed = false;     // = isSkinned || isDeformable: reads the deformed buffer (NOT selectionMask)
         u32 boneOffset = 0;
         u32 gpuObjectIndex = 0;  // 0-based index into GPUObjectData SSBO / IndirectBuffer
+        u32 lod = 0;             // this frame's LOD (raster and TLAS agree on it)
+        MeshDrawRange range;     // pooled draw parameters for `lod`
     };
 
     struct ObjectPushConstants {

@@ -46,9 +46,9 @@ namespace Luth
         void BuildGPUObjectBuffer(const RenderSnapshot& snapshot);
         u32  EnsureMaterialRegistered(std::shared_ptr<Material> material);
 
-        // Perf observability: meshes skipped last build because the per-frame GPU object cap
-        // (k_MaxGPUObjects) was hit (a silent draw-drop). >0 means raise the cap or add culling/LOD.
-        static u32 GetDroppedObjectCount();
+        // Commands between two per-object indirect regions (one per view) this frame: the object capacity,
+        // rounded up so it rarely changes. Set by BuildGPUObjectBuffer before any view records.
+        static u32 GetIndirectStride();
 
         // Render-graph contributions.
         void AddCullPass(RG::RenderGraph& rg,

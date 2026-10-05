@@ -544,11 +544,11 @@ namespace Luth
 
         // ---- Constants (shared with RS-side callers when needed) ----
     public:
-        static constexpr u32 k_MaxGPUObjects          = 4096;
         static constexpr u32 k_MaxViews               = 2; // scene + game; bump for PIP / reflections later
         static constexpr u32 k_IndirectRegionsPerView = 1;
         static constexpr u32 k_IndirectRegionCount    = k_MaxViews * k_IndirectRegionsPerView;
-        static constexpr u32 k_IndirectRegionStride   = k_MaxGPUObjects;
+        // Per-object indirect regions are GeometrySubsystem::GetIndirectStride() commands apart: the frame's
+        // object capacity, grown with the scene (no fixed object cap).
 
         // Return the cached ViewResources for targets, allocating on first use and rebuilding
         // textures/descriptors on size change. Release* is called from the owning panel's dtor.

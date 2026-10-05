@@ -324,7 +324,7 @@ namespace Luth
             {
                 const u32 baseRegion = view.viewIndex * k_IndirectRegionsPerView;
                 Frustum camFrustum = CreateFrustumFromCamera(m_Global.GetCachedViewProj());
-                m_Geometry.AddCullPass(rg, hObjectBuf, hIndirectBuf, camFrustum.planes, baseRegion * k_IndirectRegionStride, "FrustumCull.Cam");
+                m_Geometry.AddCullPass(rg, hObjectBuf, hIndirectBuf, camFrustum.planes, baseRegion * GeometrySubsystem::GetIndirectStride(), "FrustumCull.Cam");
 
             }
 

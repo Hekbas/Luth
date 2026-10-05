@@ -551,9 +551,9 @@ namespace Luth
         return slot;
     }
 
-    // Perf observability: meshes dropped last build because the GPU object cap was hit.
-    static std::atomic<u32> s_DroppedObjects{ 0 };
-    u32 GeometrySubsystem::GetDroppedObjectCount() { return s_DroppedObjects.load(std::memory_order_relaxed); }
+    // Render stage only: written once per frame before any view records, read while views record.
+    static u32 s_IndirectStride = 1024;
+    u32 GeometrySubsystem::GetIndirectStride() { return s_IndirectStride; }
 
     void GeometrySubsystem::BuildGPUObjectBuffer(const RenderSnapshot& snapshot)
     {
@@ -569,9 +569,12 @@ namespace Luth
         const WindSettings& wind = m_Pipeline->GetSystem().GetWindSettings();
 
         auto& heap = Memory::GPUTaggedPageAllocator::Get();
-        const u64 objBytes = static_cast<u64>(RenderPipeline::k_MaxGPUObjects) * sizeof(GPUObjectData);
+        // Capacity follows the snapshot (no object cap), rounded to 1024 so the region size rarely changes.
+        const u32 capacity = std::max(1024u, (static_cast<u32>(snapshot.meshes.size()) + 1023u) & ~1023u);
+        s_IndirectStride = capacity;
+        const u64 objBytes = static_cast<u64>(capacity) * sizeof(GPUObjectData);
         const u64 indBytes = static_cast<u64>(RenderPipeline::k_IndirectRegionCount)
-                           * RenderPipeline::k_IndirectRegionStride
+                           * capacity
                            * sizeof(VkDrawIndexedIndirectCommand);
 
         m_ObjectRegion   = heap.Allocate(jobCtx->GpuCache, objBytes, 16);
@@ -581,7 +584,6 @@ namespace Luth
         auto* objectData   = static_cast<GPUObjectData*>(m_ObjectRegion.mappedPtr);
         auto* indirectCmds = static_cast<VkDrawIndexedIndirectCommand*>(m_IndirectRegion.mappedPtr);
         u32   count        = 0;
-        u32   dropped      = 0;   // meshes skipped due to the k_MaxGPUObjects cap (observability)
 
         // Rebuild entity lookup. Index 0 = null sentinel; valid entities start at 1
         // (the geometry pass writes (entityID + 1) so 0 means "background").
@@ -607,8 +609,6 @@ namespace Luth
 
         for (const MeshDrawSnapshot& meshSnap : snapshot.meshes)
         {
-            if (count >= RenderPipeline::k_MaxGPUObjects) { ++dropped; continue; }
-
             auto model = AssetManager::GetAsset<Model>(meshSnap.modelUUID);
             if (!model) continue;
             const auto& meshesData = model->GetMeshesData();
@@ -659,10 +659,11 @@ namespace Luth
             m_EntityLookup.push_back(entity);
             m_EntityToSSBOIndex[entity] = count;
 
-            auto* ib = std::static_pointer_cast<VKIndexBuffer>(mesh->GetIndexBuffer()).get();
-            obj.indexCount     = ib ? ib->GetCount() : 0;
-            obj.firstIndex     = 0;
-            obj.vertexOffset   = 0;
+            // Pooled geometry: absolute offsets into the bound chunk (deformed meshes keep vertexOffset 0).
+            const MeshDrawRange range = mesh->GetDrawRange(0);
+            obj.indexCount     = range.indexCount;
+            obj.firstIndex     = range.firstIndex;
+            obj.vertexOffset   = range.vertexOffset;
             // Address the dual-buffer SSBO's previous-bones region for skinned motion vectors.
             // Don't-care for non-skinned draws (their shaders never read bones[]).
             obj.prevBoneOffset = meshSnap.boneOffset + BoneMatrixBuffer::PREV_BLOCK_OFFSET;
@@ -686,25 +687,15 @@ namespace Luth
             VkDrawIndexedIndirectCommand baseCmd{};
             baseCmd.indexCount    = obj.indexCount;
             baseCmd.instanceCount = 1;
-            baseCmd.firstIndex    = 0;
-            baseCmd.vertexOffset  = 0;
+            baseCmd.firstIndex    = obj.firstIndex;
+            baseCmd.vertexOffset  = obj.vertexOffset;
             baseCmd.firstInstance = count;
             for (u32 r = 0; r < RenderPipeline::k_IndirectRegionCount; ++r)
-                indirectCmds[r * RenderPipeline::k_IndirectRegionStride + count] = baseCmd;
+                indirectCmds[r * GeometrySubsystem::GetIndirectStride() + count] = baseCmd;
             count++;
         }
 
         m_GPUObjectCount = count;
-
-        s_DroppedObjects.store(dropped, std::memory_order_relaxed);
-        if (dropped > 0)
-        {
-            static std::atomic<bool> warned{ false };
-            bool expected = false;
-            if (warned.compare_exchange_strong(expected, true))
-                LH_LOG(Renderer, warn, "GPU object cap ({}) exceeded - up to {} draws dropped. Raise k_MaxGPUObjects or add culling/LOD.",
-                             (u32)RenderPipeline::k_MaxGPUObjects, dropped);
-        }
 
         // Atomic-replace the prev-model cache from this frame's snapshot. Reads the ungated
         // snapshot list so entities with transient asset-load issues keep their prev-frame
@@ -927,7 +918,7 @@ namespace Luth
                     vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                     const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));
@@ -1094,7 +1085,7 @@ namespace Luth
                     vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                     const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));
@@ -1154,7 +1145,7 @@ namespace Luth
                         vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                         const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                        const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                        const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                         VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                         vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                             sizeof(VkDrawIndexedIndirectCommand));
@@ -1374,7 +1365,7 @@ namespace Luth
                         // GPU cull sets instanceCount=0 for culled draws. gl_BaseInstance =
                         // dc.gpuObjectIndex; shader reads objects[gl_BaseInstance] via Set 5.
                         const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                        const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                        const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                         VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                         vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                             sizeof(VkDrawIndexedIndirectCommand));
@@ -1437,7 +1428,8 @@ namespace Luth
                             // Direct draw (not indirect): firstInstance = gpuObjectIndex feeds gl_BaseInstance
                             // so the VS reads objects[idx]. Skips GPU cull (minor overdraw, fine for a debug
                             // overlay) and stays independent of which indirect region a draw list lives in.
-                            vkCmdDrawIndexed(cmd, ib->GetCount(), 1, 0, 0, dc.gpuObjectIndex);
+                            vkCmdDrawIndexed(cmd, dc.range.indexCount, 1, dc.range.firstIndex, dc.range.vertexOffset,
+                                             dc.gpuObjectIndex);
                         }
                     };
                     DrawOverlay(sys.GetDrawList().opaque);
