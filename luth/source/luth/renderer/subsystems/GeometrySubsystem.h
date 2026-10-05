@@ -10,9 +10,13 @@
 #include "luth/renderer/backend/vulkan/VulkanComputePipeline.h"
 #include "luth/renderer/pipeline/PipelineManager.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
+#include "luth/memory/ReservedTagRange.h"
+#include "luth/renderer/GPUScene.h"
+#include "luth/renderer/material/Material.h"
 
 #include <entt/entt.hpp>
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -26,6 +30,43 @@ namespace Luth
     struct RenderSnapshot;
     struct GeometryOutput;
     struct SlimGBufferOutput;
+    struct DrawList;
+    struct ViewResources;
+    class FrameTargets;
+
+    // Render-graph handles of one view's GPU-driven cull state, threaded from the early cull to the last reader.
+    struct CullHandles
+    {
+        RG::BufferHandle commands, counts, visibility, flags, hzb;
+        bool             active = false;   // false: the passes take the per-object path
+        bool             hzbBuilt = false; // this frame's pyramid exists (else the late cull is frustum only)
+    };
+
+    // Push constants of cull_instances.slang / cull_compact.slang (BDA pointers + scalars).
+    struct CullInstancesPC
+    {
+        u64 view = 0, objects = 0, items = 0, visibility = 0, flags = 0, hzb = 0;
+        u32 itemCount = 0, phase = 0, options = 0, pad = 0;
+    };
+    struct CullCompactPC
+    {
+        u64 objects = 0, items = 0, buckets = 0, flags = 0, commands = 0, counts = 0, stats = 0;
+        u32 itemCapacity = 0, bucketCapacity = 0, phase = 0, pad = 0;
+    };
+
+    // One draw bucket: the items sharing every piece of draw state, drawn with one indirect-count call per pass.
+    // invariant: items of a bucket are contiguous and in draw-list order (the compaction keeps that order).
+    struct CullBucket
+    {
+        bool               cutout   = false;
+        bool               deformed = false;
+        Material::CullMode cullMode = Material::CullMode::Back;
+        UUID               frag     = UUID::Invalid();
+        u32                vbChunk  = ~0u;   // ~0: deformed (no vertex buffer bound)
+        u32                ibChunk  = 0;
+        u32                first    = 0;
+        u32                count    = 0;
+    };
 
     // Owns Set 5 (per-draw GPU object SSBO + indirect args), the cull compute pipeline, the PBR + depth-prepass
     // graphics pipelines, the per-frame entity<->SSBO mapping, and the geometry-side render-graph passes
@@ -55,10 +96,26 @@ namespace Luth
                          RG::BufferHandle objectBuffer, RG::BufferHandle indirectBuffer,
                          const std::array<Vec4, 6>& frustumPlanes, u32 destOffset,
                          const char* passName);
-        RG::ResourceHandle AddDepthPrepass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle);
+        // GPU-driven cull: per frame BuildCullBatches (after the draw list), per view EnsureCullView, then the early
+        // cull, early prepass, HZB, late cull and late prepass. Without an active cull the passes keep the
+        // per-object loop (frame-debugger capture, gpuDriven off, nothing to draw).
+        void        BuildCullBatches(const DrawList& drawList);
+        void        EnsureCullView(ViewResources& vr, FrameTargets& targets);
+        void        ReleaseCullView(ViewResources& vr);
+        CullHandles AddCullEarlyPass(RG::RenderGraph& rg, RG::BufferHandle objectBuffer);
+        RG::ResourceHandle AddHzbPass(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth, CullHandles& cull);
+        void        AddCullLatePass(RG::RenderGraph& rg, RG::BufferHandle objectBuffer, CullHandles& cull);
+        GPUScene&   GetGPUScene() { return m_Scene; }
+        const std::vector<CullBucket>& GetCullBuckets() const { return m_Buckets; }
+
+        // phase: 0 = per-object (no cull), 1 = early list (clears depth), 2 = late list (loads depth).
+        RG::ResourceHandle AddDepthPrepass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle,
+                                           const CullHandles* cull = nullptr, u32 phase = 0,
+                                           RG::ResourceHandle depthIn = {});
         SlimGBufferOutput  AddSlimGBufferPass(RG::RenderGraph& rg,
                                               RG::BufferHandle indirectBufferHandle,
-                                              RG::ResourceHandle sceneDepth);
+                                              RG::ResourceHandle sceneDepth,
+                                              const CullHandles* cull = nullptr);
         GeometryOutput     AddGeometryPass(RG::RenderGraph& rg,
                                            RG::BufferHandle indirectBufferHandle,
                                            RG::ResourceHandle sceneDepth,
@@ -67,7 +124,8 @@ namespace Luth
                                            RG::ResourceHandle diHandle,
                                            RG::ResourceHandle giDIHandle,
                                            RG::ResourceHandle reflHandle,
-                                           RG::ResourceHandle diSpecHandle);
+                                           RG::ResourceHandle diSpecHandle,
+                                           const CullHandles* cull = nullptr);
 
         // ---- Accessors ----
         VkDescriptorSetLayout       GetSet5Layout()         const { return m_ObjectSSBODescLayout; }
@@ -92,6 +150,13 @@ namespace Luth
     private:
         void InitObjectSSBO();
         void InitCullPipeline();
+        void InitGpuCulling();
+        void ShutdownGpuCulling();
+
+        // Records one indirect-count draw per bucket of `list` (0 early, 1 late, 2 main) whose cutout flag matches.
+        // `bind` binds the bucket's pipeline when it differs from the last one and returns false to skip the bucket.
+        void DrawBucketList(VkCommandBuffer cmd, const ViewResources& vr, u32 list, bool cutout,
+                            const std::function<bool(const CullBucket&)>& bind) const;
         void BuildPBRPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts);
         void BuildDepthPrepassPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts);
         void BuildSlimGBufferPipelines(const std::vector<VkDescriptorSetLayout>& geoLayouts);
@@ -155,6 +220,24 @@ namespace Luth
         std::vector<u32> m_PBRVertSpv;
         std::vector<u32> m_PBRFragSpv;
         std::vector<u32> m_PBRSkinnedVertSpv;
+
+        // GPU-driven cull state. Items and buckets are rebuilt per frame from the draw list; the GPU copy of the
+        // items/buckets lives in this frame's tagged-heap regions.
+        GPUScene                m_Scene;
+        std::vector<CullBucket> m_Buckets;
+        u32                     m_CullItemCount = 0;
+        Memory::GPUSubRegion    m_CullItemsRegion{};
+        Memory::GPUSubRegion    m_BucketRegion{};
+        std::vector<Vec4>       m_ObjBoxMin, m_ObjBoxMax;   // per GPU object, object space, conservative
+        std::unique_ptr<VKComputePipeline> m_CullInstancesPipeline;
+        std::unique_ptr<VKComputePipeline> m_CullCompactPipeline;
+        std::unique_ptr<VKComputePipeline> m_HzbPipeline;
+        VkDescriptorSetLayout   m_HzbDescLayout = VK_NULL_HANDLE;
+        VkDescriptorPool        m_HzbDescPool   = VK_NULL_HANDLE;
+        Memory::ReservedTagRange m_CullTags{ 0xFFFD0000u, 0x10000u };
+        // The early pass's push constants, reused by the late pass of the same view (phase 1 + stats slot).
+        struct LateCull { CullInstancesPC inst; CullCompactPC compact; u32 itemGroups = 0, bucketCount = 0; u64 stats = 0; };
+        LateCull                m_LateCull;
 
         // Shaded-wireframe overlay: flat line-polygon pipelines redrawn over the lit fill (static + skinned).
         std::unique_ptr<VKPipeline> m_WireframeOverlayPipeline;

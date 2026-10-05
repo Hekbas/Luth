@@ -318,6 +318,7 @@ namespace Luth
         // on the real-time path (PT traces its own primary rays, so it needs none of these).
         RG::ResourceHandle prepassDepth{};
         SlimGBufferOutput  slimGB{};
+        CullHandles        cull{};
         if (!ptEnabled)
         {
             // Frustum cull: one dispatch per view. Each view owns a disjoint range within the indirect region.
@@ -328,12 +329,22 @@ namespace Luth
 
             }
 
-            // Z-prepass produces SceneDepth before forward shading.
-            prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf);
+            // GPU-driven two-pass occlusion: early cull -> early prepass -> HZB -> late cull -> late prepass; the slim
+            // and forward passes draw the main list. Without an active cull the prepass draws the per-object list.
+            cull = m_Geometry.AddCullEarlyPass(rg, hObjectBuf);
+            if (cull.active)
+            {
+                prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf, &cull, 1);
+                prepassDepth = m_Geometry.AddHzbPass(rg, prepassDepth, cull);
+                m_Geometry.AddCullLatePass(rg, hObjectBuf, cull);
+                prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf, &cull, 2, prepassDepth);
+            }
+            else
+                prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf);
 
             // Slim G-buffer: opaque normal/roughness/motion/matID. Reads prepass depth with EQUAL test;
             // feeds TAA + downstream RT denoise + RT reflections.
-            slimGB = m_Geometry.AddSlimGBufferPass(rg, hIndirectBuf, prepassDepth);
+            slimGB = m_Geometry.AddSlimGBufferPass(rg, hIndirectBuf, prepassDepth, &cull);
         }
 
         // Forward+ cluster AABB builder + light-to-cluster assignment. Both async-compute; the assign pass
@@ -499,7 +510,7 @@ namespace Luth
         RG::ResourceHandle  taaColor{};
         if (!ptEnabled)
         {
-            geoOutput  = m_Geometry.AddGeometryPass(rg, hIndirectBuf, prepassDepth, gtaoFinalAO, rtShadowMaskHandle, denoisedDIHandle, denoisedGiHandle, denoisedReflHandle, denoisedDiSpecHandle);
+            geoOutput  = m_Geometry.AddGeometryPass(rg, hIndirectBuf, prepassDepth, gtaoFinalAO, rtShadowMaskHandle, denoisedDIHandle, denoisedGiHandle, denoisedReflHandle, denoisedDiSpecHandle, &cull);
             maskOutput = view.drawSelectionOutline
                          ? m_EditorOverlays.AddSelectionMaskPass(rg)
                          : SelectionMaskOutput{};

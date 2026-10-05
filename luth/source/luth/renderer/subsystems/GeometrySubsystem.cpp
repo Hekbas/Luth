@@ -80,6 +80,7 @@ namespace Luth
 
         InitObjectSSBO();
         InitCullPipeline();
+        InitGpuCulling();
     }
 
     const std::vector<u32>& GeometrySubsystem::ResolveFragSpv(const UUID& fragShaderUUID)
@@ -462,6 +463,7 @@ namespace Luth
         // PipelineManagers tear down internally on destruction.
 
         m_CullPipeline.reset();
+        ShutdownGpuCulling();
         if (m_CullDescPool)   { vkDestroyDescriptorPool(device, m_CullDescPool, nullptr); m_CullDescPool = VK_NULL_HANDLE; }
         if (m_CullDescLayout) { vkDestroyDescriptorSetLayout(device, m_CullDescLayout, nullptr); m_CullDescLayout = VK_NULL_HANDLE; }
         m_CullDescSet.fill(VK_NULL_HANDLE);
@@ -581,6 +583,14 @@ namespace Luth
         m_IndirectRegion = heap.Allocate(jobCtx->GpuCache, indBytes, 16);
         if (!m_ObjectRegion.buffer || !m_IndirectRegion.buffer) { m_GPUObjectCount = 0; return; }
 
+        // Stable slots for every snapshot row (also rows skipped below while their assets load), so the per-view
+        // visibility history keeps its meaning across frames.
+        m_Scene.BeginFrame(snapshot.sceneEpoch);
+        for (const MeshDrawSnapshot& m : snapshot.meshes) m_Scene.Acquire(m.entity);
+        m_Scene.EndFrame();
+        m_ObjBoxMin.resize(capacity);
+        m_ObjBoxMax.resize(capacity);
+
         auto* objectData   = static_cast<GPUObjectData*>(m_ObjectRegion.mappedPtr);
         auto* indirectCmds = static_cast<VkDrawIndexedIndirectCommand*>(m_IndirectRegion.mappedPtr);
         u32   count        = 0;
@@ -649,6 +659,20 @@ namespace Luth
                 const f32 gust   = 1.0f + std::abs(wind.gustStrength) * mul.y;
                 const f32 detail = std::abs(wind.detailScale) * mul.z * (1.0f + std::abs(wind.turbulenceAmplitude) * mul.z);
                 obj.boundingSphere.w += s * (std::abs(wind.mainBendScale) * height * gust + detail);
+            }
+
+            // Cull box (object space): the bind box for rigid rows; the padded or posed sphere's box for deformed
+            // rows, whose vertices leave the bind box.
+            if (meshSnap.isSkinned || meshSnap.isDeformable)
+            {
+                const Vec3 c = Vec3(obj.boundingSphere), r = Vec3(obj.boundingSphere.w);
+                m_ObjBoxMin[count] = Vec4(c - r, 0.0f);
+                m_ObjBoxMax[count] = Vec4(c + r, 0.0f);
+            }
+            else
+            {
+                m_ObjBoxMin[count] = Vec4(aabb.Min, 0.0f);
+                m_ObjBoxMax[count] = Vec4(aabb.Max, 0.0f);
             }
 
             obj.materialIndex = meshSnap.materialSlot;
@@ -810,18 +834,35 @@ namespace Luth
             });
     }
 
-    RG::ResourceHandle GeometrySubsystem::AddDepthPrepass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle)
+    RG::ResourceHandle GeometrySubsystem::AddDepthPrepass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle,
+                                                          const CullHandles* cull, u32 phase, RG::ResourceHandle depthIn)
     {
         LH_PROFILE_FUNCTION();
         struct DepthPrepassData {
             RG::ResourceHandle depthTex;
             RG::BufferHandle   indirectBuf;
+            RG::BufferHandle   cullCommands, cullCounts;
         };
         RG::ResourceHandle depthHandle;
+        // GPU-driven: phase 1 draws the early list into a cleared depth, phase 2 the late list on top of it.
+        const bool gpu = cull && cull->active && phase != 0;
+        const u32  list = phase == 2 ? 1u : 0u;
 
-        rg.AddPass<DepthPrepassData>("DepthPrepass",
+        rg.AddPass<DepthPrepassData>(gpu ? (phase == 2 ? "DepthPrepassLate" : "DepthPrepassEarly") : "DepthPrepass",
             [&](DepthPrepassData& data, RG::RenderPassBuilder& builder)
             {
+                if (gpu)
+                {
+                    data.cullCommands = builder.ReadIndirectBuffer(cull->commands);
+                    data.cullCounts   = builder.ReadIndirectBuffer(cull->counts);
+                }
+                if (gpu && phase == 2)
+                {
+                    data.depthTex = builder.WriteDepth(depthIn, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
+                    data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
+                    depthHandle = data.depthTex;
+                    return;
+                }
                 const auto* view = m_Pipeline->GetCurrentView();
                 RG::TextureDesc depthDesc;
                 depthDesc.name   = "SceneDepth";
@@ -843,7 +884,7 @@ namespace Luth
                 data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
                 depthHandle = data.depthTex;
             },
-            [this](DepthPrepassData& data, RG::RenderPassContext& ctx)
+            [this, gpu, list](DepthPrepassData& data, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -880,6 +921,24 @@ namespace Luth
                 vkCmdSetScissor(cmd, 0, 1, &scissor);
 
                 bool currentSkinned = false;
+
+                if (gpu)
+                {
+                    // Opaque buckets only; the static pipeline is bound above.
+                    DrawBucketList(cmd, *m_Pipeline->GetCurrentViewResources(), list, false, [&](const CullBucket& b) {
+                        if (b.deformed && !m_DepthPrepassSkinnedPipeline) return false;
+                        if (b.deformed != currentSkinned)
+                        {
+                            currentSkinned = b.deformed;
+                            VKPipeline* p = currentSkinned ? m_DepthPrepassSkinnedPipeline.get() : m_DepthPrepassPipeline.get();
+                            p->Bind(cmd);
+                            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->GetLayout(), 0, 6, sets, 0, nullptr);
+                        }
+                        return true;
+                    });
+                    sys.GetFrameDebugger().EndCapturePass();
+                    return;
+                }
 
                 // Opaque-only: cutouts/transparents write their depth in GeometryPass.
                 for (const auto& dc : sys.GetDrawList().opaque)
@@ -947,8 +1006,10 @@ namespace Luth
 
     SlimGBufferOutput GeometrySubsystem::AddSlimGBufferPass(RG::RenderGraph& rg,
                                                             RG::BufferHandle indirectBufferHandle,
-                                                            RG::ResourceHandle sceneDepth)
+                                                            RG::ResourceHandle sceneDepth,
+                                                            const CullHandles* cull)
     {
+        const bool gpu = cull && cull->active;
         LH_PROFILE_FUNCTION();
         struct SlimGBufferData {
             RG::ResourceHandle normalTex;
@@ -958,6 +1019,7 @@ namespace Luth
             RG::ResourceHandle specularF0Tex;
             RG::ResourceHandle depthTex;
             RG::BufferHandle   indirectBuf;
+            RG::BufferHandle   cullCommands, cullCounts;
         };
         SlimGBufferOutput output;
 
@@ -1002,6 +1064,11 @@ namespace Luth
                 // are preserved bit-for-bit.
                 data.depthTex    = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
                 data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
+                if (gpu)
+                {
+                    data.cullCommands = builder.ReadIndirectBuffer(cull->commands);
+                    data.cullCounts   = builder.ReadIndirectBuffer(cull->counts);
+                }
 
                 output.normal     = data.normalTex;
                 output.roughness  = data.roughnessTex;
@@ -1009,7 +1076,7 @@ namespace Luth
                 output.materialID = data.materialIDTex;
                 output.specularF0 = data.specularF0Tex;
             },
-            [this](SlimGBufferData& data, RG::RenderPassContext& ctx)
+            [this, gpu](SlimGBufferData& data, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -1046,6 +1113,31 @@ namespace Luth
                 vkCmdSetScissor(cmd, 0, 1, &scissor);
 
                 bool currentSkinned = false;
+
+                if (gpu)
+                {
+                    // Main list: opaque buckets (EQUAL against the prepass depth), then cutout buckets.
+                    const ViewResources& vr = *m_Pipeline->GetCurrentViewResources();
+                    VKPipeline* boundPipe = m_SlimGBufferPipeline.get();
+                    auto bindFor = [&](VKPipeline* staticPipe, VKPipeline* deformedPipe) {
+                        return [&, staticPipe, deformedPipe](const CullBucket& b) {
+                            VKPipeline* want = b.deformed ? deformedPipe : staticPipe;
+                            if (!want) return false;
+                            if (want != boundPipe)
+                            {
+                                boundPipe = want;
+                                want->Bind(cmd);
+                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want->GetLayout(), 0, 6, sets, 0, nullptr);
+                            }
+                            return true;
+                        };
+                    };
+                    DrawBucketList(cmd, vr, 2, false, bindFor(m_SlimGBufferPipeline.get(), m_SlimGBufferSkinnedPipeline.get()));
+                    if (m_SlimGBufferCutoutPipeline)
+                        DrawBucketList(cmd, vr, 2, true, bindFor(m_SlimGBufferCutoutPipeline.get(), m_SlimGBufferCutoutSkinnedPipeline.get()));
+                    sys.GetFrameDebugger().EndCapturePass();
+                    return;
+                }
 
                 // Opaque pass: EQUAL against prepass depth, no depth write. Cutout follows in its own
                 // loop below (writes depth + alpha-tests). See arch/rendering-pipeline.md.
@@ -1181,8 +1273,10 @@ namespace Luth
                                                       RG::ResourceHandle diHandle,
                                                       RG::ResourceHandle giDIHandle,
                                                       RG::ResourceHandle reflHandle,
-                                                      RG::ResourceHandle diSpecHandle)
+                                                      RG::ResourceHandle diSpecHandle,
+                                                      const CullHandles* cull)
     {
+        const bool gpu = cull && cull->active;
         LH_PROFILE_FUNCTION();
         struct GeometryPassData {
             RG::ResourceHandle outputTex;
@@ -1195,6 +1289,7 @@ namespace Luth
             RG::ResourceHandle reflHandle;
             RG::ResourceHandle diSpecHandle;
             RG::BufferHandle   indirectBuf;
+            RG::BufferHandle   cullCommands, cullCounts;
         };
         GeometryOutput output;
 
@@ -1274,12 +1369,17 @@ namespace Luth
                     data.diSpecHandle = builder.Read(diSpecHandle);
 
                 data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
+                if (gpu)
+                {
+                    data.cullCommands = builder.ReadIndirectBuffer(cull->commands);
+                    data.cullCounts   = builder.ReadIndirectBuffer(cull->counts);
+                }
 
                 output.color    = data.outputTex;
                 output.depth    = data.depthTex;
                 output.entityID = data.entityIDTex;
             },
-            [this](GeometryPassData& data, RG::RenderPassContext& ctx)
+            [this, gpu](GeometryPassData& data, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -1391,8 +1491,30 @@ namespace Luth
                 };
 
                 // Transparent moved to TransparencySubsystem's pass after skybox + fog composite.
-                DrawBatch(sys.GetDrawList().opaque, Material::RenderMode::Opaque);
-                DrawBatch(sys.GetDrawList().cutout, Material::RenderMode::Cutout);
+                if (gpu)
+                {
+                    // Main list, one indirect-count draw per bucket; a bucket is exactly one forward pipeline.
+                    const ViewResources& vr = *m_Pipeline->GetCurrentViewResources();
+                    for (const bool cutout : { false, true })
+                    {
+                        const Material::RenderMode mode = cutout ? Material::RenderMode::Cutout : Material::RenderMode::Opaque;
+                        DrawBucketList(cmd, vr, 2, cutout, [&](const CullBucket& b) {
+                            const UUID keyUUID = b.frag.IsValid() ? b.frag : pbrUUID;
+                            const std::vector<u32>& fragSpv = ResolveFragSpv(b.frag);
+                            VKPipeline* p = b.deformed
+                                ? m_GeoSkinnedPipelineManager.GetOrCreate(keyUUID, mode, b.cullMode, polyMode, m_PBRSkinnedVertSpv, fragSpv)
+                                : m_GeoPipelineManager.GetOrCreate       (keyUUID, mode, b.cullMode, polyMode, m_PBRVertSpv,        fragSpv);
+                            if (!p) return false;
+                            p->Bind(cmd);
+                            return true;
+                        });
+                    }
+                }
+                else
+                {
+                    DrawBatch(sys.GetDrawList().opaque, Material::RenderMode::Opaque);
+                    DrawBatch(sys.GetDrawList().cutout, Material::RenderMode::Cutout);
+                }
 
                 // Shaded wireframe: redraw opaque + cutout as flat lines over the lit fill. LEQUAL depth
                 // against the prepass depth hides occluded edges; reuses the bound Sets 0-5 + indirect draws.

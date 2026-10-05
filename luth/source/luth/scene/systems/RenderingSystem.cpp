@@ -181,6 +181,8 @@ namespace Luth
         // Partition snapshot mesh rows into opaque/cutout/transparent buckets. Must follow
         // BuildGPUObjectBuffer so gpuObjectIndex/entityIndex reference the freshly populated indirect buffer.
         m_DrawListBuilder.Build(snapshot, m_Pipeline->GetEntityToSSBOIndex(), m_DrawList);
+        // Cull items + draw buckets from the (upload-gated) draw list: the GPU-driven passes draw only these.
+        m_Pipeline->GetGeometry().BuildCullBatches(m_DrawList);
 
         // Light gathering is view-independent; the LightSSBO upload + Set 3 writes happen per view in BuildGraph
         // (cluster grid + light index differ per view).
