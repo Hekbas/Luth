@@ -51,7 +51,8 @@ project "Luth"
       IncludeDir["vulkan"],
       IncludeDir["spirv_cross"],
       IncludeDir["jolt"],
-      IncludeDir["bc7enc"]
+      IncludeDir["bc7enc"],
+      IncludeDir["meshoptimizer"]
    }
 
    libdirs
@@ -87,6 +88,7 @@ project "Luth"
       "spirv-cross",
       "Jolt",
       "bc7enc",
+      "meshoptimizer",
       "ws2_32",
       "dbghelp"
    }

@@ -40,10 +40,23 @@ namespace Luth
         Vec4  BoneWeights = Vec4(0.0f);
     };
 
+    // One discrete LOD: an index range into the mesh's GPU index buffer (LOD 0 = Indices, the rest =
+    // LodIndices appended after it) over the shared vertex buffer, plus the simplifier's error bound in
+    // mesh units (0 for LOD 0). Projected error at runtime picks the coarsest LOD under the pixel threshold.
+    struct MeshLod {
+        u32 FirstIndex = 0;
+        u32 IndexCount = 0;
+        f32 Error      = 0.0f;
+    };
+
     struct MeshData {
         std::vector<Vertex> Vertices;
         std::vector<SkinnedVertex> SkinnedVertices;
+        // LOD 0 only. CPU consumers (physics, emissive gatherer, picking) read the full-detail triangles;
+        // the coarser LODs live in LodIndices and only reach the GPU index buffer.
         std::vector<uint32_t> Indices;
+        std::vector<uint32_t> LodIndices;
+        std::vector<MeshLod>  Lods;     // [0] covers Indices; empty = LOD 0 only (filled at load if absent)
         uint32_t MaterialIndex = 0;
         std::string Name;
         bool IsSkinned = false;

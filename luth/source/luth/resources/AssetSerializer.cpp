@@ -38,6 +38,8 @@ namespace Luth
     // V2: BCn payload + MipLevels. V3: Color-role textures carry an *_Srgb format with mips built in linear
     // light, so a V2 colour artifact (UNORM, gamma-space mips) must reimport.
     static constexpr u32 kTextureArtifactVersion = 3;
+    // V8: cooked geometry (meshoptimizer order) + LOD table. V7: photometric ModelLight. V6: tangent.w + Vec4 color.
+    static constexpr u32 kModelArtifactVersion = 8;
 
     bool AssetSerializer::SerializeTexture(const fs::path& path, const TextureAssetData& data)
     {
@@ -288,7 +290,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         return SerializeAtomic(path, [&](std::ofstream& out) {
             AssetHeader header;
-            header.Version = 7; // V7: ModelLight intensities photometric (lux / cd). V6: tangent.w sign + Vec4 color
+            header.Version = kModelArtifactVersion;
             header.Type = AssetType::Model;
             out.write((const char*)&header, sizeof(AssetHeader));
 
@@ -328,6 +330,14 @@ namespace Luth
                 }
 
                 out.write((const char*)mesh.Indices.data(), mesh.Indices.size() * sizeof(u32));
+
+                // V8: LOD table + the coarser levels' indices (LOD 0 is Indices above).
+                const u32 lodCount = (u32)mesh.Lods.size();
+                const u32 lodIndexCount = (u32)mesh.LodIndices.size();
+                out.write((const char*)&lodCount, sizeof(u32));
+                out.write((const char*)mesh.Lods.data(), lodCount * sizeof(MeshLod));
+                out.write((const char*)&lodIndexCount, sizeof(u32));
+                out.write((const char*)mesh.LodIndices.data(), lodIndexCount * sizeof(u32));
             }
 
             // Write Skeleton
@@ -358,9 +368,8 @@ namespace Luth
         in.read((char*)&header, sizeof(AssetHeader));
         if (header.Type != AssetType::Model) return false;
 
-        // V6 schema: Vertex gains tangent.w handedness sign + Vec4 color. Older artifacts are rejected so
-        // they get re-imported under the new schema on first load (mirrors the Shader V1->V2 reject pattern).
-        if (header.Version != 7) return false;
+        // Older artifacts are rejected so they get re-imported under the current schema on first load.
+        if (header.Version != kModelArtifactVersion) return false;
 
         ModelHeader modelHeader;
         in.read((char*)&modelHeader, sizeof(ModelHeader));
@@ -398,6 +407,16 @@ namespace Luth
 
             mesh.Indices.resize(meshHeader.IndexCount);
             in.read((char*)mesh.Indices.data(), meshHeader.IndexCount * sizeof(u32));
+
+            u32 lodCount = 0, lodIndexCount = 0;
+            in.read((char*)&lodCount, sizeof(u32));
+            if (lodCount > 16) return false;
+            mesh.Lods.resize(lodCount);
+            in.read((char*)mesh.Lods.data(), lodCount * sizeof(MeshLod));
+            in.read((char*)&lodIndexCount, sizeof(u32));
+            mesh.LodIndices.resize(lodIndexCount);
+            in.read((char*)mesh.LodIndices.data(), lodIndexCount * sizeof(u32));
+            if (!in) return false;
         }
 
         // Read Skeleton
