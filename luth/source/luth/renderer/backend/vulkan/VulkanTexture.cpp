@@ -1,4 +1,5 @@
 #include "luthpch.h"
+#include "luth/renderer/resources/TextureBudget.h"
 #include "VulkanTexture.h"
 #include "VulkanContext.h"
 #include "VulkanAllocator.h"
@@ -117,6 +118,7 @@ namespace Luth
 
     VKTexture::~VKTexture()
     {
+        TextureBudget::Release(m_BudgetBytes);
         // Must precede image/view/sampler teardown so the pump cannot deref freed handles.
         UploadContext::Get().CancelPendingBind(m_ImageView);
 

@@ -64,6 +64,9 @@ namespace Luth
         bool seqPostTaa = false;
         std::filesystem::path seqDumpDir;
         u32 seqDumpFrom = 0;
+        // --seq-dump-ids <dir>: every sequence frame's EntityID buffer as <dir>/ids_NNN.bin (u32 w, u32 h, w*h u32), the
+        // exact per-pixel visibility the culling gate compares between runs.
+        std::filesystem::path seqDumpIdsDir;
 
         // --camera ex,ey,ez,tx,ty,tz,fovDeg: an explicit eye/target/vertical-FOV that wins over the scene's
         // Camera entity, so one scene can carry several reference viewpoints without editing its content.
@@ -93,6 +96,9 @@ namespace Luth
         u32 height       = 720;
         u32 warmupFrames = 32;
         u32 benchFrames  = 300;
+        // --bench-stats: also capture per-pass pipeline statistics (primitives) and the cull counters. Queries cost a
+        // little GPU time, so timing runs leave it off.
+        bool benchStats  = false;
 
         // Benchmarks want Immediate: Mailbox couples frame pacing to the presentation engine, which
         // shows up as acquire stall rather than as the render work we are trying to measure.

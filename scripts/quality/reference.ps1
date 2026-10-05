@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | temporal | scenes
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | temporal | scenes | geometry
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -20,13 +20,19 @@ param(
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
     [int]      $SceneHeight = 540,
-    [string]   $Out         = "reference"
+    [string]   $Out         = "reference",
+    [string]   $Config      = "Debug",    # LuthShot build to run (Debug carries the validation layer)
+    # geometry suite, LOD 0 parity: a previous build (LuthShot.exe + its engine root) and its own copy of the test
+    # project (a model artifact bump makes two builds re-import each other's library).
+    [string]   $RefExe      = "",
+    [string]   $RefRoot     = "",
+    [string]   $RefProject  = ""
 )
 
 $ErrorActionPreference = 'Stop'
 $Suites = @($Suites | ForEach-Object { $_ -split ',' })   # -File passes 'a,b' as one string
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$exe  = Join-Path $repo 'bin\windows-x86_64\Debug\LuthShot\LuthShot.exe'
+$exe  = Join-Path $repo "bin\windows-x86_64\$Config\LuthShot\LuthShot.exe"
 if (-not (Test-Path $exe)) { throw "LuthShot not built: $exe" }
 if ([string]::IsNullOrEmpty($Project)) { $Project = Join-Path $repo 'samples\Samples.luthproj' }
 if ([string]::IsNullOrEmpty($TestProject)) {
@@ -648,6 +654,194 @@ $testScenes = Join-Path (Split-Path -Parent $TestProject) 'assets\scenes'
 # runs force renderMode=0: a project may persist the path tracer as its render mode.
 $sceneCommon = @('--hdr-exposed')
 $rasterOnly  = @('--set', 'renderMode=0')
+
+# ---- Geometry: GPU-driven culling, LODs shared by raster and the TLAS, VRAM budget ----
+# Every gate has a negative control that must fail: a biased HZB test must false-cull, a TLAS pinned to LOD 0 under a
+# coarse raster LOD must self-shadow, a forced LOD 2 must exceed the auto-LOD error bound, a 256 MB texture budget
+# must cap textures. Results: docs/development/quality/geometry-scale.md.
+if ($Suites -contains 'geometry') {
+    $gDir = Join-Path $Out 'geometry'
+    New-Item -ItemType Directory -Force $gDir | Out-Null
+    $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
+    $idsCompare = Join-Path $PSScriptRoot 'ids_compare.py'
+    # A gate whose run wrote nothing must show up as a failure, never as a missing row.
+    function Missing-Row([string] $case) { Add-Row 'geometry' $case 'result' 'missing' 'present' 'FAIL' 'run produced no result file' }
+    # Short --bench-stats run: what the cull kept (items, main draws, main triangles) for one configuration.
+    function Bench-Geo([string] $scene, [string[]] $sets, [string] $tag, [string] $camera = '') {
+        $j = "$gDir\stats.$tag.json"
+        $argv = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight", '--wind', 'off',
+                  '--bench', $j, '--bench-frames', '8', '--bench-stats') + $rasterOnly
+        if ($camera) { $argv += @('--camera', $camera) }
+        foreach ($kv in $sets) { $argv += @('--set', $kv) }
+        $c = Invoke-Shot $argv "$gDir\stats.$tag.log"
+        $b = Read-Json $j
+        if (-not $b) { return $null }
+        return [pscustomobject]@{ code = $c; items = $b.geometry.cullItems.mean; draws = $b.geometry.cullMainDraws.mean;
+                                  tris = $b.geometry.cullMainTriangles.mean }
+    }
+
+    # Raster == RT under LOD: a sun-lit sphere forced to its coarsest LOD. Raster draws the facets; if the TLAS kept the
+    # smooth LOD 0 sphere (which lies outside the facets) every sun ray from the lit side would hit it.
+    $lodScene = Join-Path $sceneDir 'qa_lod_sphere.luth'
+    $lum = @{}
+    foreach ($v in @(@{ Tag = 'lod0'; Set = @('geometry.forceLod=0') },
+                     @{ Tag = 'coarse'; Set = @('geometry.forceLod=8') },
+                     @{ Tag = 'coarse-tlas-lod0'; Set = @('geometry.forceLod=8', 'geometry.tlasLodOverride=0') })) {
+        $sets = @(); foreach ($kv in $v.Set) { $sets += @('--set', $kv) }
+        $f = "$gDir\lodsphere.$($v.Tag).pfm"
+        $c = Invoke-Shot (@($Project, '--scene', $lodScene, '--width', '320', '--height', '240', '--frames', '24',
+                            '--hdr', $f) + $sets) "$gDir\lodsphere.$($v.Tag).log"
+        $j = (& python $hdrStats $f '0.5,0.5,0.40') | ConvertFrom-Json
+        $lum[$v.Tag] = @{ code = $c; lum = $j.rois[0].meanLum }
+    }
+    $r1 = $lum['coarse'].lum / $lum['lod0'].lum; $r2 = $lum['coarse-tlas-lod0'].lum / $lum['lod0'].lum
+    Add-Row 'geometry' 'raster==RT: coarsest LOD sphere, TLAS follows raster' 'lit lum / LOD 0' ([math]::Round($r1, 4)) '1+/-0.10' (Status-For ([math]::Max($lum['coarse'].code, $lum['lod0'].code)) ([math]::Abs($r1 - 1) -le 0.10))
+    Add-Row 'geometry' 'raster==RT: negative control, TLAS pinned to LOD 0' 'lit lum / LOD 0' ([math]::Round($r2, 4)) '<=0.5 (caught)' (Status-For $lum['coarse-tlas-lod0'].code ($r2 -le 0.5))
+
+    if (Test-Path $TestProject) {
+        # Warm-up: a first open after an artifact bump re-imports models and materials, and textures can land after
+        # the capture; one throwaway run per scene keeps that out of every measurement below.
+        foreach ($s in $scenes) {
+            [void](Invoke-Shot @($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', '320', '--height', '180',
+                                 '--frames', '8', '--shot', "$gDir\warm.$($s.Name).png") "$gDir\warm.$($s.Name).log")
+        }
+
+        # Culling correctness: a camera path through occluders and back (stale visibility on the return leg), the
+        # per-pixel EntityID of every frame compared against the frustum-only run. No instance may go missing.
+        $paths = @{
+            Sponza = @{ Scene = 'Sponza.luth'; From = @(-9.0, 1.6, 0.0); To = @(9.0, 1.6, 0.0); Look = 10.0 }
+            Bistro = @{ Scene = 'Bistro.luth'; From = @(-26.4, 3.2, 11.2); To = @(-2.0, 2.0, 1.0); Look = 12.0 }
+        }
+        foreach ($name in 'Sponza', 'Bistro') {
+            $p = $paths[$name]
+            $frames = 48
+            $ev = @()
+            for ($f = 1; $f -lt $frames; $f += 2) {
+                $t = $f / ($frames - 1)
+                # Out along the path for 2/3, then back with the view swung round: the early pass then draws last
+                # frame's set from a different place, the case where a non-conservative test would drop geometry.
+                $u = if ($t -lt 0.66) { $t / 0.66 } else { 1.0 - ($t - 0.66) / 0.34 }
+                $x = $p.From[0] + ($p.To[0] - $p.From[0]) * $u
+                $y = $p.From[1] + ($p.To[1] - $p.From[1]) * $u
+                $z = $p.From[2] + ($p.To[2] - $p.From[2]) * $u
+                $a = 2.0 * [math]::PI * $t
+                $tx = $x + $p.Look * [math]::Cos($a); $tz = $z + $p.Look * [math]::Sin($a)
+                $ev += @('--seq-event', ("{0}:move:{1:F3},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},70" -f $f, $x, $y, $z, $tx, $y, $tz))
+            }
+            $cam = "{0},{1},{2},{3},{4},{5},70" -f $p.From[0], $p.From[1], $p.From[2], ($p.From[0] + $p.Look), $p.From[1], $p.From[2]
+            $codes = @{}
+            foreach ($v in @(@{ Tag = 'frustum'; Set = 'geometry.occlusion=false' }, @{ Tag = 'occlusion'; Set = 'geometry.occlusion=true' },
+                             @{ Tag = 'bias'; Set = 'geometry.hzbDebugBias=true' }, @{ Tag = 'legacy'; Set = 'geometry.gpuDriven=false' })) {
+                $dir = "$gDir\cull.$name.$($v.Tag)"
+                Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+                # 48 warm-up frames: in the first frames after load, a draw-list upload gate or an LOD whose BLAS is
+                # still building can move a seam pixel between two runs of the same configuration (seen in the
+                # per-object path too); the gate measures culling, not load settling.
+                $codes[$v.Tag] = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $p.Scene), '--width', '960',
+                                                '--height', '540', '--frames', '48', '--camera', $cam, '--wind', 'off',
+                                                '--set', $v.Set, '--sequence', "$dir.seq.json", '--seq-frames', "$frames",
+                                                '--seq-dump-ids', $dir) + $ev + $rasterOnly) "$dir.log"
+            }
+            $on   = (& python $idsCompare "$gDir\cull.$name.frustum" "$gDir\cull.$name.occlusion") | ConvertFrom-Json
+            $bias = (& python $idsCompare "$gDir\cull.$name.frustum" "$gDir\cull.$name.bias") | ConvertFrom-Json
+            $leg  = (& python $idsCompare "$gDir\cull.$name.legacy" "$gDir\cull.$name.frustum") | ConvertFrom-Json
+            if (-not $on -or -not $bias -or -not $leg -or $on.frames -lt $frames - 1) { Missing-Row "culling: $name"; continue }
+            $c = [math]::Max($codes['frustum'], $codes['occlusion'])
+            # Culling keeps or drops a whole draw item and the EntityID is per item, so a pixel whose frustum-run
+            # instance is absent from the occlusion frame is a false occlusion: exactly zero. A pixel traded between
+            # two instances both still drawn is an exact-depth seam tie (the two-pass split reorders the prepass);
+            # those must stay single pixels on a shared edge and rare.
+            Add-Row 'geometry' "culling: $name occlusion vs frustum-only" 'false-occlusion px (instance dropped)' $on.droppedPixels '0' (Status-For $c ($on.droppedPixels -eq 0)) ("{0} frames, {1} px" -f $on.frames, $on.pixels)
+            $tradeMax = [math]::Floor($on.pixels * 1e-6)
+            Add-Row 'geometry' "culling: $name seam trades vs frustum-only" 'px traded between drawn instances' $on.tradedPixels "<=$tradeMax, all within 1 px" (Status-For $c ($on.tradedPixels -le $tradeMax -and $on.tradedFar -eq 0)) ("{0} beyond 1 px" -f $on.tradedFar)
+            Add-Row 'geometry' "culling: $name negative control (HZB biased 25 % nearer)" 'false-occlusion px (instance dropped)' $bias.droppedPixels '>0 (caught)' (Status-For $codes['bias'] ($bias.droppedPixels -gt 0)) ("worst frame {0}" -f $bias.worstFramePixels)
+            # The GPU path against the per-object path (different code: frustum test, compaction, bucket draws), so a
+            # bug both culled runs share cannot cancel. Bucket order can flip exact-depth ties, a few pixels at most;
+            # a dropped or misplaced draw costs a whole mesh.
+            $legFrac = $leg.differingPixels / $leg.pixels
+            Add-Row 'geometry' "culling: $name GPU-driven (frustum) vs per-object path" 'differing EntityID px' $leg.differingPixels '<=5e-5 of px, <=64 in any frame' (Status-For ([math]::Max($codes['legacy'], $codes['frustum'])) ($legFrac -le 5e-5 -and $leg.worstFramePixels -le 64)) ("worst frame {0} px" -f $leg.worstFramePixels)
+            # And occlusion must actually cull: fewer main-list draws than frustum-only from the same viewpoint.
+            $so = Bench-Geo (Join-Path $testScenes $p.Scene) @('geometry.occlusion=true') "cull.$name.occ" $cam
+            $sf = Bench-Geo (Join-Path $testScenes $p.Scene) @('geometry.occlusion=false') "cull.$name.frust" $cam
+            if ($so -and $sf) {
+                Add-Row 'geometry' "culling: $name occlusion is active" 'main draws occl / frustum' ("{0:N0} / {1:N0}" -f $so.draws, $sf.draws) 'occl < frustum <= items' (Status-For ([math]::Max($so.code, $sf.code)) ($so.draws -lt $sf.draws -and $sf.draws -le $so.items)) ("{0:N0} items" -f $so.items)
+            } else { Missing-Row "culling: $name occlusion is active" }
+        }
+
+        # LOD error: auto LOD against LOD 0 on the same frame, on the EntityID buffer (deterministic, no lighting
+        # noise: any geometry change reshuffles ReSTIR/TAA noise, which a lit metric would count). A projected error of
+        # at most 1 px may move a silhouette by one pixel, so pixels are matched within a 3x3 neighbourhood; forced
+        # LOD 2 is the control that must exceed the bound. The lit-image relMSE is recorded alongside.
+        foreach ($s in $scenes) {
+            $scene = Join-Path $testScenes $s.Scene
+            $codes = @{}
+            foreach ($v in @(@{ Tag = 'lod0'; Set = 'geometry.forceLod=0' }, @{ Tag = 'auto'; Set = 'geometry.forceLod=-1' }, @{ Tag = 'lod2'; Set = 'geometry.forceLod=2' })) {
+                $dir = "$gDir\lod.$($s.Name).$($v.Tag)"
+                Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+                $extra = @('--hdr', "$dir.hdr")
+                if ($v.Tag -ne 'lod0') { $extra += @('--compare', "$gDir\lod.$($s.Name).lod0.hdr", '--metrics', "$dir.json") }
+                $codes[$v.Tag] = Invoke-Shot (@($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight",
+                                                '--frames', '32', '--wind', 'off', '--set', $v.Set, '--sequence', "$dir.seq.json",
+                                                '--seq-frames', '2', '--seq-dump-ids', $dir) + $extra + $sceneCommon + $rasterOnly) "$dir.log"
+            }
+            $px = $SceneWidth * $SceneHeight * 2
+            $au = (& python $idsCompare "$gDir\lod.$($s.Name).lod0" "$gDir\lod.$($s.Name).auto" --tolerance 1) | ConvertFrom-Json
+            $l2 = (& python $idsCompare "$gDir\lod.$($s.Name).lod0" "$gDir\lod.$($s.Name).lod2" --tolerance 1) | ConvertFrom-Json
+            $ma = Read-Json "$gDir\lod.$($s.Name).auto.json"
+            if (-not $au -or -not $l2 -or $au.frames -lt 2 -or $l2.frames -lt 2) { Missing-Row "LOD error: $($s.Name)"; continue }
+            $fa = $au.differingPixels / $px; $f2 = $l2.differingPixels / $px
+            Add-Row 'geometry' "LOD error: $($s.Name) auto vs LOD 0" 'px beyond 1 px' ([math]::Round($fa, 6)) '<=0.0005' (Status-For ([math]::Max($codes['lod0'], $codes['auto'])) ($fa -le 0.0005)) ("lit relMSE {0:N5}" -f $ma.relMSE)
+            Add-Row 'geometry' "LOD error: $($s.Name) negative control (forced LOD 2)" 'px beyond 1 px' ([math]::Round($f2, 6)) '>0.0005 (caught)' (Status-For $codes['lod2'] ($f2 -gt 0.0005))
+            # The error gate passes trivially if nothing ever leaves LOD 0: auto must draw fewer triangles than LOD 0.
+            $ta = Bench-Geo $scene @('geometry.forceLod=-1') "lod.$($s.Name).auto"
+            $t0 = Bench-Geo $scene @('geometry.forceLod=0') "lod.$($s.Name).lod0"
+            if ($ta -and $t0) {
+                Add-Row 'geometry' "LOD: $($s.Name) auto LOD coarsens" 'main triangles auto / LOD 0' ([math]::Round($ta.tris / [math]::Max($t0.tris, 1), 4)) '<1' (Status-For ([math]::Max($ta.code, $t0.code)) ($ta.tris -lt $t0.tris)) ("{0:N0} vs {1:N0}" -f $ta.tris, $t0.tris)
+            } else { Missing-Row "LOD: $($s.Name) auto LOD coarsens" }
+        }
+
+        # Parity with the reference build at LOD 0. The renderer is bit-deterministic, but the cook reorders triangles
+        # (BVH, per-primitive coverage hash), so some noise realizations change. The reference against itself one frame
+        # later is recorded as a floor; it is dominated by sparse specular sparkles, so the gate is fixed instead:
+        # relMSE <= 1e-3 and mean luminance within 1 %, and the same build at forced LOD 2 must break the bound.
+        if ($RefExe -and (Test-Path $RefExe) -and (Test-Path $RefProject)) {
+            $refScenes = Join-Path (Split-Path -Parent $RefProject) 'assets\scenes'
+            foreach ($s in $scenes) {
+                $common = @('--width', "$SceneWidth", '--height', "$SceneHeight", '--wind', 'off') + $sceneCommon + $rasterOnly
+                $refScene = Join-Path $refScenes $s.Scene
+                $ref32 = "$gDir\parity.$($s.Name).ref32.hdr"
+                $null = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '8', '--shot', "$gDir\parity.$($s.Name).refwarm.png") + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
+                $p1 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '32', '--hdr', $ref32) + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
+                $p2 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '33', '--hdr', "$gDir\parity.$($s.Name).ref33.hdr",
+                                                             '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).floor.json") + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
+                $c3 = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--frames', '32', '--set', 'geometry.forceLod=0',
+                                     '--hdr', "$gDir\parity.$($s.Name).new.hdr", '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).new.json") + $common) "$gDir\parity.$($s.Name).new.log"
+                $c4 = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--frames', '32', '--set', 'geometry.forceLod=2',
+                                     '--hdr', "$gDir\parity.$($s.Name).lod2.hdr", '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).lod2.json") + $common) "$gDir\parity.$($s.Name).lod2.log"
+                $fl = Read-Json "$gDir\parity.$($s.Name).floor.json"; $nw = Read-Json "$gDir\parity.$($s.Name).new.json"; $l2 = Read-Json "$gDir\parity.$($s.Name).lod2.json"
+                if (-not ($fl -and $nw -and $l2)) { Missing-Row "parity: $($s.Name)"; continue }
+                $code = [math]::Max([math]::Max($p1.ExitCode, $p2.ExitCode), $c3)
+                Add-Row 'geometry' "parity: $($s.Name) LOD 0 vs reference build" 'relMSE' ([math]::Round($nw.relMSE, 5)) '<=1e-3, lum 1+/-0.01' (Status-For $code ($nw.relMSE -le 1e-3 -and [math]::Abs($nw.meanLumRatio - 1) -le 0.01)) ("lum ratio {0:N4}; floor (ref +1 frame) {1:N5}" -f $nw.meanLumRatio, $fl.relMSE)
+                Add-Row 'geometry' "parity: $($s.Name) negative control (forced LOD 2)" 'relMSE' ([math]::Round($l2.relMSE, 5)) '>1e-3 (caught)' (Status-For $c4 ($l2.relMSE -gt 1e-3))
+            }
+        }
+
+        # VRAM: the Bistro ledger under the default budget, and enforcement under a 256 MB texture budget.
+        $bistro = Join-Path $testScenes 'Bistro.luth'
+        foreach ($v in @(@{ Tag = 'default'; Set = @() }, @{ Tag = 'tex256'; Set = @('--set', 'memory.textureBudgetMB=256') })) {
+            $j = "$gDir\vram.$($v.Tag).json"
+            $c = Invoke-Shot (@($TestProject, '--scene', $bistro, '--width', '1920', '--height', '1080', '--wind', 'off',
+                                '--bench', $j, '--bench-frames', '30', '--bench-stats') + $v.Set + $rasterOnly) "$gDir\vram.$($v.Tag).log"
+            $b = Read-Json $j
+            if (-not $b) { Missing-Row "VRAM: $($v.Tag)"; continue }
+            if ($v.Tag -eq 'default') {
+                Add-Row 'geometry' 'VRAM: Bistro device-local usage' 'MB' ([math]::Round($b.vram.deviceLocalUsageMB, 0)) ("<={0:N0}" -f $b.vram.budgetMB) (Status-For $c ($b.vram.deviceLocalUsageMB -le $b.vram.budgetMB)) ("textures {0:N0} MB, BLAS {1:N0} MB, geometry pool {2:N0} MB" -f $b.vram.textureMB, $b.vram.classAccelStructureMB, $b.vram.geometryPoolMB)
+            } else {
+                Add-Row 'geometry' 'VRAM: 256 MB texture budget enforced' 'texture MB' ([math]::Round($b.vram.textureMB, 2)) '<=256.3 and capped>0' (Status-For $c ($b.vram.textureMB -le 256.0 * 1.001 -and $b.vram.texturesCapped -gt 0)) ("{0} textures capped, {1} mips skipped" -f $b.vram.texturesCapped, $b.vram.textureMipsSkipped)
+            }
+        }
+    }
+}
 
 if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {

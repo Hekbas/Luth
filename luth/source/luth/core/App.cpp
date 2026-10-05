@@ -926,6 +926,8 @@ namespace Luth
             else if (std::strcmp(argv[i], "--seq-post-taa") == 0) m_Harness.seqPostTaa = true;
             else if (wantsValue(i, "--seq-dump"))      m_Harness.seqDumpDir  = argv[++i];
             else if (wantsValue(i, "--seq-dump-from")) m_Harness.seqDumpFrom = toU32(argv[++i], 0);
+            else if (wantsValue(i, "--seq-dump-ids"))  m_Harness.seqDumpIdsDir = argv[++i];
+            else if (std::strcmp(argv[i], "--bench-stats") == 0) m_Harness.benchStats = true;
             else if (wantsValue(i, "--shade"))     m_Harness.shadeMode = static_cast<i32>(toU32(argv[++i], 0));
             else if (wantsValue(i, "--dump"))
             {

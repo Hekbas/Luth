@@ -44,6 +44,9 @@ namespace Luth
         u32 SlotCapacity() const { return static_cast<u32>(m_Slots.size()); }
         u32 SlotOf(u32 entity) const;
         u32 LodOf(u32 entity) const;   // this frame's LOD (0 when unknown)
+        // The LOD the TLAS instance uses: LodOf, unless a negative-control override pins it (clamped per mesh later).
+        u32  TlasLodOf(u32 entity) const { return m_TlasLodOverride >= 0 ? static_cast<u32>(m_TlasLodOverride) : LodOf(entity); }
+        void SetTlasLodOverride(i32 lod) { m_TlasLodOverride = lod; }
 
     private:
         struct Slot { u32 entity = ~0u; u64 seenFrame = 0; u32 lod = 0; bool lodValid = false; };
@@ -52,5 +55,6 @@ namespace Luth
         std::vector<u32>             m_Free;
         u64                          m_Epoch = ~0ull;
         u64                          m_Frame = 0;
+        i32                          m_TlasLodOverride = -1;
     };
 }

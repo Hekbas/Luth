@@ -727,6 +727,13 @@ namespace Luth
             return false;
         };
 
+        // Real per-heap usage and OS budget for the VRAM ledger (VMA reads it); estimated from heap sizes without it.
+        if (hasDeviceExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
+        {
+            deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            m_MemoryBudgetAvailable = true;
+        }
+
         // Optional diagnostic (NV-only): localizes the failing GPU command after TDR.
         // Absence is a soft-fail (the dump path checks HasCheckpoints() before invoking).
         if (hasDeviceExt(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME))
@@ -868,7 +875,7 @@ namespace Luth
 
     void VulkanContext::InitAllocator()
     {
-        VulkanAllocator::Init(m_Instance, m_PhysicalDevice, m_Device);
+        VulkanAllocator::Init(m_Instance, m_PhysicalDevice, m_Device, m_MemoryBudgetAvailable);
         m_Allocator = VulkanAllocator::Get();
     }
 

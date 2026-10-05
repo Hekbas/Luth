@@ -24,6 +24,7 @@
 #include "luth/renderer/settings/ReflectionsSettings.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/renderer/settings/GeometrySettings.h"
+#include "luth/renderer/settings/MemorySettings.h"
 #include "luth/renderer/settings/WindSettings.h"
 #include "luth/renderer/settings/ViewRenderSettings.h"
 
@@ -250,6 +251,8 @@ namespace Luth
         ReflectionsSettings& GetReflectionsSettings() { return m_ReflectionsSettings; }
         const ReflectionsSettings& GetReflectionsSettings() const { return m_ReflectionsSettings; }
         GeometrySettings& GetGeometrySettings() { return m_GeometrySettings; }
+        MemorySettings& GetMemorySettings() { return m_MemorySettings; }
+        const MemorySettings& GetMemorySettings() const { return m_MemorySettings; }
         const GeometrySettings& GetGeometrySettings() const { return m_GeometrySettings; }
 
         // Emissive-as-area-lights. EmissiveLightGatherer reads .enabled / .minPowerLum; rides with ReSTIR DI.
@@ -387,6 +390,7 @@ namespace Luth
         PathTraceSettings    m_PathTraceSettings;
         ReflectionsSettings  m_ReflectionsSettings;
         GeometrySettings     m_GeometrySettings;
+        MemorySettings       m_MemorySettings;
         EmissiveLightSettings m_EmissiveLightSettings;
         ViewRenderSettings   m_ViewRenderSettings;
         std::filesystem::path m_DefaultSkyPath;

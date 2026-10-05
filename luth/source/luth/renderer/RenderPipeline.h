@@ -560,6 +560,7 @@ namespace Luth
 
         // Per-view resource cache. Entries are owned here; panels call ReleaseViewResources on destruction.
         std::unordered_map<FrameTargets*, ViewResources> m_ViewResources;
+        bool m_VramOverBudgetLogged = false;
 
         // ---- Constants (shared with RS-side callers when needed) ----
     public:

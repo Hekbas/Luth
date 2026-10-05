@@ -15,5 +15,6 @@ namespace Luth
         f32  lodErrorPixels = 1.0f;    // coarsest LOD whose projected error stays under this many pixels
         i32  forceLod       = -1;      // >= 0: every instance at this LOD (clamped per mesh); harness and A/B
         bool hzbDebugBias   = false;   // negative control: test against a depth 25 % nearer (must false-cull)
+        i32  tlasLodOverride = -1;     // negative control: >= 0 pins the TLAS to this LOD whatever raster draws
     };
 }

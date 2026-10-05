@@ -71,7 +71,7 @@ namespace Luth
                 h ^= static_cast<u64>(inst.meshIndex);
                 h *= 0x100000001b3ull;
                 // An LOD switch swaps the instance's BLAS: the TLAS must rebuild even though nothing moved.
-                h ^= static_cast<u64>(scene ? scene->LodOf(inst.entity) : 0u);
+                h ^= static_cast<u64>(scene ? scene->TlasLodOf(inst.entity) : 0u);
                 h *= 0x100000001b3ull;
                 h ^= inst.materialUUID.GetHalf0(); h *= 0x100000001b3ull;
                 h ^= inst.materialUUID.GetHalf1(); h *= 0x100000001b3ull;
@@ -133,7 +133,7 @@ namespace Luth
             auto mesh = model->GetMesh(inst.meshIndex);
             if (!mesh) return r;
             r.mesh = mesh.get();
-            r.lod  = scene ? scene->LodOf(inst.entity) : 0u;
+            r.lod  = scene ? std::min(scene->TlasLodOf(inst.entity), mesh->GetLodCount() ? mesh->GetLodCount() - 1 : 0u) : 0u;
             r.blas = mesh->GetLodBlas(r.lod);
             if (!r.blas) { r.lod = 0; r.blas = mesh->GetBlas().get(); }
             return r;

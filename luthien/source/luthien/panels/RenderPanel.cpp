@@ -13,6 +13,8 @@
 #include "luth/renderer/settings/RestirGiSettings.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/renderer/settings/SvgfSettings.h"
+#include "luth/renderer/resources/TextureBudget.h"
+#include "luth/renderer/backend/vulkan/VulkanAllocator.h"
 #include "luthien/widgets/Icons.h"
 #include "luthien/widgets/Widgets.h"
 #include "luthien/CommandHistory.h"
@@ -24,8 +26,9 @@ namespace Luth
     {
         // Category tabs, ordered by pipeline stage (light -> denoise -> world -> finish -> reference path).
         // Section bodies gate on the active tab; search mode renders every title-matching section flat.
-        enum RenderTab { Tab_Lighting, Tab_Denoise, Tab_Environment, Tab_Post, Tab_PathTrace, Tab_Count };
-        const char* const kTabLabels[Tab_Count] = { "Lighting", "Denoise", "Environment", "Post FX", "Path Tracing" };
+        // Appended only: the selected tab persists as an index in the editor settings.
+        enum RenderTab { Tab_Lighting, Tab_Denoise, Tab_Environment, Tab_Post, Tab_PathTrace, Tab_Geometry, Tab_Count };
+        const char* const kTabLabels[Tab_Count] = { "Lighting", "Denoise", "Environment", "Post FX", "Path Tracing", "Geometry" };
 
         // Label column weight against the value column's 2: settings labels run longer than inspector fields
         // ("Sky Intensity (nits)", "Scattering Intensity") and were clipped at the default dock width.
@@ -603,6 +606,44 @@ namespace Luth
                     m_RS->GetPipeline().GetPathTrace().RequestReset();
                 ImGui::SameLine();
                 ImGui::Text("%u spp accumulated", m_RS->GetPipeline().GetPathTrace().GetLastSampleCount());
+                endSection();
+            }
+
+            // ---- Geometry: GPU-driven culling, LODs, VRAM budget ----
+            if (beginSection(Tab_Geometry, "Culling and LOD")) {
+                auto& gs = m_RS->GetGeometrySettings();
+                if (UI::BeginProperties("GeometryProps", k_LabelWeight)) {
+                    UI::Property("GPU Driven", gs.gpuDriven);
+                    Tip("Prepass, slim G-buffer and forward draw GPU-culled, compacted indirect lists (one draw per\npipeline bucket). Off = the per-object loop.");
+                    UI::Property("Occlusion Culling", gs.occlusion);
+                    Tip("Two-pass HZB occlusion. Off = frustum only.");
+                    UI::Property("LODs", gs.lod);
+                    UI::Property("LOD Error (px)", gs.lodErrorPixels, 0.05f, 0.0f, 16.0f);
+                    Tip("Coarsest LOD whose projected simplification error stays under this many pixels in every view.\nRaster and the TLAS always use the same LOD.");
+                    UI::Property("Force LOD", gs.forceLod, -1, 8);
+                    Tip("-1 = automatic. Otherwise every instance at this LOD (clamped per mesh).");
+                    UI::EndProperties();
+                }
+                if (const ViewResources* vr = m_RS->GetPipeline().GetViewResources(&m_RS->GetSceneTargets()); vr && vr->cull.latest.valid)
+                    ImGui::Text("Scene view: %u of %u items drawn, %.2f M triangles", vr->cull.latest.draws[2], vr->cull.latest.items,
+                                vr->cull.latest.triangles[2] / 1.0e6);
+                endSection();
+            }
+            if (beginSection(Tab_Geometry, "Memory")) {
+                auto& ms = m_RS->GetMemorySettings();
+                if (UI::BeginProperties("MemoryProps", k_LabelWeight)) {
+                    int vram = static_cast<int>(ms.vramBudgetMB), tex = static_cast<int>(ms.textureBudgetMB);
+                    if (UI::Property("VRAM Budget (MB)", vram, 0, 65536)) ms.vramBudgetMB = static_cast<u32>(std::max(vram, 0));
+                    Tip("0 = min(9 GiB, the OS device-local budget).");
+                    if (UI::Property("Texture Budget (MB)", tex, 0, 65536)) ms.textureBudgetMB = static_cast<u32>(std::max(tex, 0));
+                    Tip("0 = 60 % of the VRAM budget. Applies to textures as they load: an overflowing BCn texture\nskips its top mips. Reload the scene to re-apply.");
+                    UI::EndProperties();
+                }
+                const auto heap = VulkanAllocator::GetDeviceLocalBudget();
+                const auto tb   = TextureBudget::GetStats();
+                ImGui::Text("Device-local: %.0f / %.0f MB budget (OS %.0f MB)", heap.usage / 1048576.0, tb.vramBudgetBytes / 1048576.0,
+                            heap.budget / 1048576.0);
+                ImGui::Text("Textures: %.0f / %.0f MB, %u capped", tb.textureBytes / 1048576.0, tb.textureBudgetBytes / 1048576.0, tb.capped);
                 endSection();
             }
         }

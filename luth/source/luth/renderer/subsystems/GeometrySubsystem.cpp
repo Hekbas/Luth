@@ -587,6 +587,7 @@ namespace Luth
         // Stable slots for every snapshot row (also rows skipped below while their assets load), so the per-view
         // visibility history keeps its meaning across frames.
         m_Scene.BeginFrame(snapshot.sceneEpoch);
+        m_Scene.SetTlasLodOverride(m_Pipeline->GetSystem().GetGeometrySettings().tlasLodOverride);
         for (const MeshDrawSnapshot& m : snapshot.meshes) m_Scene.Acquire(m.entity);
         m_Scene.EndFrame();
         m_ObjBoxMin.resize(capacity);

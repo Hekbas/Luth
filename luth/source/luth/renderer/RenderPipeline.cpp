@@ -1,4 +1,5 @@
 #include "luthpch.h"
+#include "luth/renderer/resources/TextureBudget.h"
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/subsystems/SvgfDenoiser.h"
 #include "luth/renderer/debug/FrameDebuggerContext.h"
@@ -1073,6 +1074,18 @@ namespace Luth
 
     void RenderPipeline::BeginFrame(const RenderSnapshot& snapshot)
     {
+        // VRAM ledger: refresh VMA's budget figures, follow budget edits, and say once when usage passes the budget.
+        VulkanAllocator::SetFrameIndex(static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()));
+        TextureBudget::Configure(m_System.GetMemorySettings());
+        {
+            const u64 usage  = VulkanAllocator::GetDeviceLocalBudget().usage;
+            const u64 budget = TextureBudget::GetStats().vramBudgetBytes;
+            if (budget > 0 && usage > budget && !m_VramOverBudgetLogged)
+            {
+                m_VramOverBudgetLogged = true;
+                LH_LOG(Renderer, error, "VRAM usage {} MiB is over the {} MiB budget", usage >> 20, budget >> 20);
+            }
+        }
         m_SceneResources.BeginFrame(Renderer::GetFrameData()->GetRenderFrameIndex(), snapshot.sceneEpoch);
         if (HarnessRenderSettings::Get().sceneProbe)
             m_ProbeBuffer = m_SceneResources.Ensure("HarnessProbe", k_SceneProbeWords * sizeof(u32));

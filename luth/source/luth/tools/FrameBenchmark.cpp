@@ -9,6 +9,11 @@
 #include "luth/renderer/backend/vulkan/VulkanSwapchain.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/rendergraph/RenderGraphSnapshot.h"
+#include "luth/renderer/backend/vulkan/GPUTimerPool.h"
+#include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include "luth/renderer/backend/vulkan/GeometryPool.h"
+#include "luth/renderer/resources/TextureBudget.h"
+#include "luth/renderer/RenderPipeline.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/scene/systems/SystemRegistry.h"
 
@@ -72,6 +77,40 @@ namespace Luth
         }
     }
 
+    FrameBenchmark::FrameBenchmark(const HarnessSpec& spec) : m_Spec(spec)
+    {
+        if (m_Spec.benchStats) GPUTimerPool::SetStatsEnabled(true);
+    }
+
+    void FrameBenchmark::CaptureVram()
+    {
+            constexpr f64 MiB = 1024.0 * 1024.0;
+            const auto heap = VulkanAllocator::GetDeviceLocalBudget();
+            const auto tex  = TextureBudget::GetStats();
+            const auto pool = GeometryPool::Get().GetStats();
+            const GPUMemoryStats vma = VulkanAllocator::GetStats();
+            auto cls = [&](GpuResourceClass c) { return f64(vma.ClassBytes[static_cast<u32>(c)]) / MiB; };
+            m_Vram = {
+                { "deviceLocalUsageMB",  f64(heap.usage) / MiB },
+                { "deviceLocalOsBudgetMB", f64(heap.budget) / MiB },
+                { "budgetMB",            f64(tex.vramBudgetBytes) / MiB },
+                { "withinBudget",        tex.vramBudgetBytes == 0 || heap.usage <= tex.vramBudgetBytes },
+                { "textureMB",           f64(tex.textureBytes) / MiB },
+                { "textureBudgetMB",     f64(tex.textureBudgetBytes) / MiB },
+                { "texturesCapped",      tex.capped },
+                { "textureMipsSkipped",  tex.skippedMips },
+                { "textureCount",        tex.textures },
+                { "geometryPoolMB",      f64(pool.vertexChunkBytes + pool.indexChunkBytes) / MiB },
+                { "geometryUsedMB",      f64(pool.vertexUsedBytes + pool.indexUsedBytes) / MiB },
+                { "classTextureMB",      cls(GpuResourceClass::Texture) },
+                { "classRenderTargetMB", cls(GpuResourceClass::RenderTarget) },
+                { "classMeshMB",         cls(GpuResourceClass::Mesh) },
+                { "classBufferMB",       cls(GpuResourceClass::Buffer) },
+                { "classAccelStructureMB", cls(GpuResourceClass::AccelStructure) },
+                { "classOtherMB",        cls(GpuResourceClass::Other) }
+            };
+    }
+
     bool FrameBenchmark::Sample(bool ready)
     {
         if (m_Done) return true;
@@ -121,11 +160,27 @@ namespace Luth
                 ++row.passCount;
                 row.drawCalls += p.drawCalls;
             }
+            if (snap.totalStats.valid)
+            {
+                row.iaPrimitives   = (f32)snap.totalStats.inputPrimitives;
+                row.clipPrimitives = (f32)snap.totalStats.clipPrimitives;
+                row.fsInvocations  = (f32)snap.totalStats.fsInvocations;
+            }
+            if (const ViewResources* vr = rs->GetPipeline().GetViewResources(&rs->GetSceneTargets()); vr && vr->cull.latest.valid)
+            {
+                row.cullItems         = (f32)vr->cull.latest.items;
+                row.cullEarlyDraws    = (f32)vr->cull.latest.draws[0];
+                row.cullLateDraws     = (f32)vr->cull.latest.draws[1];
+                row.cullMainDraws     = (f32)vr->cull.latest.draws[2];
+                row.cullMainTriangles = (f32)vr->cull.latest.triangles[2];
+            }
             AccumulatePasses(snap);
         }
 
         m_Rows.push_back(row);
         if ((u32)m_Rows.size() >= m_Spec.benchFrames) m_Done = true;
+        // Steady state after load; walking the allocations costs a little, so not every frame.
+        if (m_Done || m_Rows.size() % 32 == 1) CaptureVram();
         return m_Done;
     }
 
@@ -209,6 +264,21 @@ namespace Luth
         };
         j["verdict"] = verdict;
 
+        // Geometry: GPU work the frame submitted (pipeline statistics, --bench-stats) and what the GPU cull kept.
+        j["geometry"] = {
+            { "iaPrimitives",      ToJson(column(&FrameRow::iaPrimitives)) },
+            { "clipPrimitives",    ToJson(column(&FrameRow::clipPrimitives)) },
+            { "fsInvocations",     ToJson(column(&FrameRow::fsInvocations)) },
+            { "cullItems",         ToJson(column(&FrameRow::cullItems)) },
+            { "cullEarlyDraws",    ToJson(column(&FrameRow::cullEarlyDraws)) },
+            { "cullLateDraws",     ToJson(column(&FrameRow::cullLateDraws)) },
+            { "cullMainDraws",     ToJson(column(&FrameRow::cullMainDraws)) },
+            { "cullMainTriangles", ToJson(column(&FrameRow::cullMainTriangles)) },
+            { "statsCaptured",     m_Spec.benchStats }
+        };
+
+        j["vram"] = m_Vram;
+
         // Caveats a reader of this file has to know to not misread it.
         j["notes"] = nlohmann::json::array({
             "gpuSpanMs is elapsed GPU time (earliest begin to latest end) and is what the verdict "
@@ -252,7 +322,9 @@ namespace Luth
                 { "wallMs", r.wallMs }, { "gameStageMs", r.gameStageMs },
                 { "renderStageMs", r.renderStageMs }, { "acquireMs", r.acquireMs },
                 { "presentMs", r.presentMs }, { "gpuSumMs", r.gpuSumMs }, { "gpuSpanMs", r.gpuSpanMs },
-                { "passes", r.passCount }, { "drawCalls", r.drawCalls }, { "jobs", r.jobsExecuted }
+                { "passes", r.passCount }, { "drawCalls", r.drawCalls }, { "jobs", r.jobsExecuted },
+                { "iaPrimitives", r.iaPrimitives }, { "cullMainDraws", r.cullMainDraws },
+                { "cullMainTriangles", r.cullMainTriangles }
             });
         }
         j["rows"] = std::move(rows);
