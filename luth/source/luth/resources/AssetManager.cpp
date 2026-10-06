@@ -39,6 +39,7 @@ namespace Luth
     std::unordered_map<UUID, u32, UUIDHash> AssetManager::s_SourceGeneration;
     std::vector<AssetManager::PendingPublish> AssetManager::s_PendingPublish;
     std::vector<AssetManager::RetiredAsset> AssetManager::s_Retired;
+    std::vector<std::pair<u32, AssetManager::ReloadListener>> AssetManager::s_ReloadListeners;
     const void* AssetManager::s_SourceWriter = nullptr;
     u32 AssetManager::s_ActiveCooks = 0;
     u32 AssetManager::s_WritersWaiting = 0;
@@ -558,89 +559,117 @@ namespace Luth
         PublishReadyReloads();
         DispatchReloads();
 
-        std::lock_guard<std::mutex> lock(s_UploadMutex);
-        if (s_UploadQueue.empty()) return;
-
-        for (auto& upload : s_UploadQueue)
+        // In-place reloads are announced after s_UploadMutex is released (a listener may load or resolve assets).
+        std::vector<std::shared_ptr<Asset>> inPlace;
         {
-            std::shared_ptr<Asset> newAsset = nullptr;
-
-            // Reload ticketing: a plain load that read the artifact before a source change, or a reload superseded
-            // by a newer change, is dropped before it creates anything (no GPU resources made and thrown away).
-            const UploadClass kind = ClassifyUpload(upload.Handle, upload.Ticket);
-            if (kind == UploadClass::Drop) continue;
-            const bool isReload = kind == UploadClass::Reload;
-
-            if (upload.Data)
+            std::lock_guard<std::mutex> lock(s_UploadMutex);
+            for (auto& upload : s_UploadQueue)
             {
-                newAsset = FinalizeAsset(upload.Type, upload.Data.get(), {});
+                std::shared_ptr<Asset> newAsset = nullptr;
 
-                // Material-specific: load texture dependencies
-                if (upload.Type == AssetType::Material && newAsset)
+                // Reload ticketing: a plain load that read the artifact before a source change, or a reload
+                // superseded by a newer change, is dropped before it creates anything (no GPU resources made and
+                // thrown away).
+                const UploadClass kind = ClassifyUpload(upload.Handle, upload.Ticket);
+                if (kind == UploadClass::Drop) continue;
+                const bool isReload = kind == UploadClass::Reload;
+
+                if (upload.Data)
                 {
-                    auto* material = static_cast<Material*>(newAsset.get());
-                    for (const auto& map : material->GetTextures())
+                    newAsset = FinalizeAsset(upload.Type, upload.Data.get(), {});
+
+                    // Material-specific: load texture dependencies
+                    if (upload.Type == AssetType::Material && newAsset)
                     {
-                        if (map.Uuid.IsValid())
-                            LoadAsync(map.Uuid);
+                        auto* material = static_cast<Material*>(newAsset.get());
+                        for (const auto& map : material->GetTextures())
+                        {
+                            if (map.Uuid.IsValid())
+                                LoadAsync(map.Uuid);
+                        }
+                    }
+
+                    // Model-specific: async-load the model's animation clips so AnimationSystem can sample them
+                    // next frame.
+                    if (upload.Type == AssetType::Model && newAsset)
+                    {
+                        auto* model = static_cast<Model*>(newAsset.get());
+                        for (const auto& clipUUID : model->GetAnimationClipUUIDs())
+                        {
+                            if (clipUUID.IsValid())
+                                LoadAsync(clipUUID);
+                        }
                     }
                 }
 
-                // Model-specific: async-load the model's animation clips so AnimationSystem can sample them next
-                // frame.
-                if (upload.Type == AssetType::Model && newAsset)
+                if (newAsset)
                 {
-                    auto* model = static_cast<Model*>(newAsset.get());
-                    for (const auto& clipUUID : model->GetAnimationClipUUIDs())
+                    newAsset->Handle = upload.Handle;
+                    newAsset->LastAccessedTime = Time::GetTime();
+                }
+
+                std::shared_ptr<Asset> live;
+                {
+                    std::lock_guard<std::mutex> assetLock(s_AssetMutex);
+                    s_LoadingAssets.erase(upload.Handle);
+                    if (auto it = s_Assets.find(upload.Handle); it != s_Assets.end()) live = it->second;
+                    // Only a first load inserts; a plain load never replaces a live instance (a reload does,
+                    // below).
+                    if (newAsset && !live)
+                        s_Assets[upload.Handle] = newAsset;
+                }
+
+                if (!newAsset || !isReload || !live) continue;
+
+                if (upload.Type == AssetType::Material && live->GetType() == AssetType::Material)
+                {
+                    // In place: the renderer's material slots hold this instance by UUID, so the live object takes
+                    // the new data (between stages, on the main thread) instead of being replaced.
+                    auto* target = static_cast<Material*>(live.get());
+                    *target = *static_cast<Material*>(newAsset.get());
+                    target->Handle = upload.Handle;
+                    target->SetGeneration(target->Generation() + 1);
+                    // A graph material's shader is generated from its graph: lower the reloaded graph again (the
+                    // renderer compiles a material only on first sight). Shaders are keyed by graph structure, so
+                    // a changed graph gets a new shader and an unchanged one reuses its own. Posted, so the
+                    // compile runs on the main thread outside s_UploadMutex (a LoadJob finishing meanwhile must
+                    // not block on it).
+                    if (target->HasGraph())
                     {
-                        if (clipUUID.IsValid())
-                            LoadAsync(clipUUID);
+                        std::shared_ptr<Material> keep(live, target);
+                        MainThreadPump::Post([keep]() { MaterialGraphCodegen::GenerateAndCompile(*keep); });
                     }
+                    LH_LOG(Assets, info, "AssetManager: reloaded {0} in place", upload.Handle.ToString());
+                    inPlace.push_back(live);
                 }
-            }
-
-            if (newAsset)
-            {
-                newAsset->Handle = upload.Handle;
-                newAsset->LastAccessedTime = Time::GetTime();
-            }
-
-            std::shared_ptr<Asset> live;
-            {
-                std::lock_guard<std::mutex> assetLock(s_AssetMutex);
-                s_LoadingAssets.erase(upload.Handle);
-                if (auto it = s_Assets.find(upload.Handle); it != s_Assets.end()) live = it->second;
-                // Only a first load inserts; a plain load never replaces a live instance (a reload does, below).
-                if (newAsset && !live)
-                    s_Assets[upload.Handle] = newAsset;
-            }
-
-            if (!newAsset || !isReload || !live) continue;
-
-            if (upload.Type == AssetType::Material && live->GetType() == AssetType::Material)
-            {
-                // In place: the renderer's material slots hold this instance by UUID, so the live object takes the
-                // new data (between stages, on the main thread) instead of being replaced.
-                auto* target = static_cast<Material*>(live.get());
-                *target = *static_cast<Material*>(newAsset.get());
-                target->Handle = upload.Handle;
-                // A graph material's shader is generated from its graph: lower the reloaded graph again (the
-                // renderer compiles a material only on first sight). Shaders are keyed by graph structure, so a
-                // changed graph gets a new shader and an unchanged one reuses its own. Posted, so the compile runs
-                // on the main thread outside s_UploadMutex (a LoadJob finishing meanwhile must not block on it).
-                if (target->HasGraph())
+                else
                 {
-                    std::shared_ptr<Material> keep(live, target);
-                    MainThreadPump::Post([keep]() { MaterialGraphCodegen::GenerateAndCompile(*keep); });
+                    s_PendingPublish.push_back({ upload.Handle, newAsset, 0 });
                 }
-                LH_LOG(Assets, info, "AssetManager: reloaded {0} in place", upload.Handle.ToString());
             }
-            else
-            {
-                s_PendingPublish.push_back({ upload.Handle, newAsset, 0 });
-            }
+            s_UploadQueue.clear();
         }
-        s_UploadQueue.clear();
+        for (const auto& asset : inPlace) NotifyReloaded(asset->Handle, asset, asset);
+    }
+
+    u32 AssetManager::AddReloadListener(ReloadListener fn)
+    {
+        static u32 s_NextListener = 0;
+        s_ReloadListeners.push_back({ ++s_NextListener, std::move(fn) });
+        return s_NextListener;
+    }
+
+    void AssetManager::RemoveReloadListener(u32 id)
+    {
+        std::erase_if(s_ReloadListeners, [id](const auto& l) { return l.first == id; });
+    }
+
+    void AssetManager::NotifyReloaded(UUID handle, const std::shared_ptr<Asset>& prev,
+                                      const std::shared_ptr<Asset>& next)
+    {
+        // A copy: a listener may add or remove listeners.
+        const auto listeners = s_ReloadListeners;
+        for (const auto& [id, fn] : listeners) fn(handle, prev, next);
     }
 
     // ---- Reload ----
@@ -795,12 +824,14 @@ namespace Luth
             std::lock_guard<std::mutex> lock(s_AssetMutex);
             auto& slot = s_Assets[handle];
             previous = std::move(slot);
-            slot = std::move(asset);
+            if (previous) asset->SetGeneration(previous->Generation() + 1);   // before any reader can see it
+            slot = asset;
             s_LoadingAssets.erase(handle);
         }
         if (previous)
         {
             previous->MarkSuperseded();
+            NotifyReloaded(handle, previous, asset);
             s_Retired.push_back({ std::move(previous), s_UpdateFrame });
         }
     }

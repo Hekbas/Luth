@@ -166,7 +166,7 @@ namespace Luth
         for (const auto& inst : snapshot.meshes)
         {
             if (!inst.isSkinned) continue;
-            auto model = Luth::AssetManager::GetAsset<Model>(inst.modelUUID);
+            auto model = ResolveRowModel(inst);
             if (!model) continue;
             auto mesh = model->GetMesh(inst.meshIndex);
             if (!mesh) continue;
@@ -207,7 +207,7 @@ namespace Luth
         for (const auto& inst : snapshot.meshes)
         {
             if (!inst.isDeformable || inst.isSkinned) continue;   // skinned deforms via skinning.slang
-            auto model = Luth::AssetManager::GetAsset<Model>(inst.modelUUID);
+            auto model = ResolveRowModel(inst);
             if (!model) continue;
             auto mesh = model->GetMesh(inst.meshIndex);
             if (!mesh) continue;

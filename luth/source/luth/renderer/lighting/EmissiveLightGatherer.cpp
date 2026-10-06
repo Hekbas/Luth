@@ -6,6 +6,7 @@
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
+#include "luth/renderer/resources/Texture.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/Image.h"
@@ -29,33 +30,46 @@ namespace Luth
         // triangle list emits factor * strength * mean instead of a flat factor, so a mostly black emissive
         // map no longer lights like a white panel. Same value space the shader multiplies in (raw texel /
         // 255, no transfer decode); per-texel radiance across the triangle is a later step.
+        // An average and the texture generation (Asset::Generation) it was read for: a reloaded texture reads its
+        // source again.
+        struct TextureAverage { Vec3 value = Vec3(1.0f); u32 generation = 0; };
+        struct TextureRequest { std::chrono::steady_clock::time_point issued; u32 generation = 0; };
+
         struct TextureAverages
         {
-            SpinLock                                 lock;
-            std::unordered_map<UUID, Vec3, UUIDHash>                                  done;
-            std::unordered_map<UUID, std::chrono::steady_clock::time_point, UUIDHash> requested;   // last issue
-            std::atomic<u32>                                                          pending{ 0 };
+            SpinLock                                             lock;
+            std::unordered_map<UUID, TextureAverage, UUIDHash>   done;
+            std::unordered_map<UUID, TextureRequest, UUIDHash>   requested;   // the read in flight, if any
+            std::atomic<u32>                                     pending{ 0 };   // == requested.size()
         };
         TextureAverages& Averages() { static TextureAverages a; return a; }
 
-        // True with `out` once the average is known; the first call queues the source read on the IOThread.
-        // The IOThread drops a read when its callback slots are all busy, so an unanswered request is
+        // True with `out` once an average is known; the first call (and the first after the texture reloaded)
+        // queues the source read on the IOThread, and a reloaded texture keeps its previous average until the new
+        // one lands. The IOThread drops a read when its callback slots are all busy, so an unanswered request is
         // re-issued after a timeout; a late duplicate answer just rewrites the same value.
         bool EmissiveTextureAverage(const UUID& tex, Vec3& out)
         {
             constexpr auto k_Retry = std::chrono::seconds(3);
             TextureAverages& a = Averages();
+            const auto resident = AssetManager::GetAsset<Texture>(tex);
+            const u32 gen = resident ? resident->Generation() : 0u;
             const auto now = std::chrono::steady_clock::now();
-            bool retry = false;
+            bool known = false;
             {
                 SpinLockGuard g(a.lock);
-                if (auto it = a.done.find(tex); it != a.done.end()) { out = it->second; return true; }
-                auto [req, first] = a.requested.try_emplace(tex, now);
-                if (!first)
+                if (auto it = a.done.find(tex); it != a.done.end())
                 {
-                    if (now - req->second < k_Retry) return false;
-                    req->second = now;
-                    retry = true;
+                    out = it->second.value;
+                    if (it->second.generation == gen) return true;
+                    known = true;
+                }
+                auto [req, first] = a.requested.try_emplace(tex, TextureRequest{ now, gen });
+                if (first) a.pending.fetch_add(1, std::memory_order_relaxed);
+                else
+                {
+                    if (req->second.generation == gen && now - req->second.issued < k_Retry) return known;
+                    req->second = { now, gen };
                 }
             }
             const std::filesystem::path path = AssetDatabase::Exists(tex) ? AssetDatabase::GetMetadata(tex).Path
@@ -64,13 +78,12 @@ namespace Luth
             if (path.empty() || !std::filesystem::exists(path, ec))
             {
                 SpinLockGuard g(a.lock);
-                a.done[tex] = Vec3(1.0f);   // unknown source: keep the untextured power rather than none
+                a.done[tex] = { Vec3(1.0f), gen };   // unknown source: keep the untextured power rather than none
                 out = Vec3(1.0f);
-                if (retry) a.pending.fetch_sub(1, std::memory_order_release);
+                if (a.requested.erase(tex)) a.pending.fetch_sub(1, std::memory_order_release);
                 return true;
             }
-            if (!retry) a.pending.fetch_add(1, std::memory_order_relaxed);
-            IOThread::ReadFile(path.string(), [tex](std::vector<u8> bytes) {
+            IOThread::ReadFile(path.string(), [tex, gen](std::vector<u8> bytes) {
                 Vec3 avg(1.0f);
                 const Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
                 if (img.valid && img.width > 0 && img.height > 0)
@@ -85,14 +98,17 @@ namespace Luth
                     avg = Vec3(f32(sum[0] / n), f32(sum[1] / n), f32(sum[2] / n));
                 }
                 TextureAverages& av = Averages();
-                bool first = false;
+                SpinLockGuard g(av.lock);
+                // Only the answer to the read in flight lands; a late one for another generation is stale. (Generations
+                // are not monotonic here: an evicted or reopened texture starts again at 0.)
+                if (auto req = av.requested.find(tex); req != av.requested.end() && req->second.generation == gen)
                 {
-                    SpinLockGuard g(av.lock);
-                    first = av.done.insert_or_assign(tex, avg).second;
+                    av.done[tex] = { avg, gen };
+                    av.requested.erase(req);
+                    av.pending.fetch_sub(1, std::memory_order_release);
                 }
-                if (first) av.pending.fetch_sub(1, std::memory_order_release);
             });
-            return false;
+            return known;
         }
 
         // The material's emissive map, if it samples one.
@@ -181,12 +197,16 @@ namespace Luth
         u64 h = 0xcbf29ce484222325ull;
         auto mix  = [&h](u64 v) { h ^= v; h *= 0x100000001b3ull; };
         auto mixF = [&](f32 f) { u32 u; std::memcpy(&u, &f, 4); mix(u); };
+        bool stale = false;
         for (const auto& m : snapshot.meshes)
         {
             auto mat = AssetManager::GetAsset<Material>(m.materialUUID);
             if (!mat || !IsEmissiveLightMaterial(*mat, m.isSkinned, m.isDeformable)) continue;
             mix(m.entity); mix(m.modelUUID.GetHalf0()); mix(m.meshIndex);
-            mix(AssetManager::GetAsset<Model>(m.modelUUID) ? 1u : 0u);
+            // Residency and reloads: a reloaded model's triangles rebuild on the first render that captured it.
+            const auto model = ResolveRowModel(m);
+            mix(model ? u64(m.modelGeneration) + 1u : 0u);
+            stale = stale || (!model && AssetManager::GetAsset<Model>(m.modelUUID));
             const f32* wm = &m.worldMatrix[0][0];
             for (int i = 0; i < 16; ++i) mixF(wm[i]);
             const Vec3 le = instanceLe(*mat);
@@ -197,7 +217,10 @@ namespace Luth
         const f32 floorExposure = Units::ExposureFromEV100(snapshot.environment.exposure.ev100
                                                            + HarnessRenderSettings::Get().evOffset);
         mixF(floorExposure);
-        if (h == m_LastHash) { BuildLightAliasTable(lights); return; }   // static emitters: keep cached tris
+        // Static emitters keep their cached tris. So does the one render whose rows predate a model reload (their
+        // mesh indices may name other meshes in the new model): its emitters change on the next render instead of
+        // dropping out for one.
+        if (h == m_LastHash || stale) { BuildLightAliasTable(lights); return; }
         m_LastHash = h;
         ++lights.triEpoch;   // triangle indices move: ReSTIR drops history that names a triangle
 
@@ -208,7 +231,7 @@ namespace Luth
         {
             auto mat = AssetManager::GetAsset<Material>(m.materialUUID);
             if (!mat || !IsEmissiveLightMaterial(*mat, m.isSkinned, m.isDeformable)) continue;
-            auto model = AssetManager::GetAsset<Model>(m.modelUUID);
+            auto model = ResolveRowModel(m);
             if (!model) continue;
             auto& meshes = model->GetMeshesData();
             if (m.meshIndex >= meshes.size()) continue;

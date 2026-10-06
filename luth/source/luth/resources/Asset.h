@@ -53,9 +53,16 @@ namespace Luth
         bool IsSuperseded() const { return m_Superseded.load(std::memory_order_acquire); }
         void MarkSuperseded() { m_Superseded.store(true, std::memory_order_release); }
 
+        // Reloads this UUID has been through: a published replacement carries its predecessor's count + 1 and an
+        // in-place reload bumps it. Render rows capture it, so a row captured against the previous instance is not
+        // drawn with the replacement (its mesh index may name another mesh there).
+        u32 Generation() const { return m_Generation.load(std::memory_order_acquire); }
+        void SetGeneration(u32 g) { m_Generation.store(g, std::memory_order_release); }
+
         std::string GetName() const;
 
     private:
         std::atomic<bool> m_Superseded{ false };
+        std::atomic<u32>  m_Generation{ 0 };   // not copied: an in-place reload keeps the live instance's count
     };
 }

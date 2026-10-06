@@ -142,12 +142,14 @@ namespace Luth
         const ModelInfo& GetCachedModelInfo() const { return m_ModelInfo; }
 
         void AddMaterial(UUID uuid, u32 index) {
+            if (index == ~0u) return;   // index + 1 would wrap (an emptied renderer's ModelReload::k_NoMesh)
             if (index >= m_Materials.size()) {
                 m_Materials.resize(index + 1);
             }
             m_Materials[index] = uuid;
         }
         std::vector<UUID>& GetMaterials() { return m_Materials; }
+        const std::vector<UUID>& GetMaterials() const { return m_Materials; }
 
         bool IsSkinned() const { return m_IsSkinned; }
         void SetIsSkinned(bool value) { m_IsSkinned = value; }

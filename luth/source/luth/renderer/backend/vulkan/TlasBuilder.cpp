@@ -70,6 +70,9 @@ namespace Luth
                 }
                 h ^= static_cast<u64>(inst.meshIndex);
                 h *= 0x100000001b3ull;
+                // A model reload swaps the instance's BLAS (the previous one goes with the retired model).
+                h ^= static_cast<u64>(inst.modelGeneration);
+                h *= 0x100000001b3ull;
                 // An LOD switch swaps the instance's BLAS: the TLAS must rebuild even though nothing moved.
                 h ^= static_cast<u64>(scene ? scene->TlasLodOf(inst.entity) : 0u);
                 h *= 0x100000001b3ull;
@@ -128,7 +131,7 @@ namespace Luth
         ResolvedMesh Resolve(const MeshDrawSnapshot& inst, const GPUScene* scene)
         {
             ResolvedMesh r;
-            auto model = AssetManager::GetAsset<Model>(inst.modelUUID);
+            auto model = ResolveRowModel(inst);
             if (!model) return r;
             auto mesh = model->GetMesh(inst.meshIndex);
             if (!mesh) return r;

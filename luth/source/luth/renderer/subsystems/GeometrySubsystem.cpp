@@ -621,7 +621,7 @@ namespace Luth
 
         for (const MeshDrawSnapshot& meshSnap : snapshot.meshes)
         {
-            auto model = AssetManager::GetAsset<Model>(meshSnap.modelUUID);
+            auto model = ResolveRowModel(meshSnap);
             if (!model) continue;
             const auto& meshesData = model->GetMeshesData();
             auto mesh = model->GetMesh(meshSnap.meshIndex);

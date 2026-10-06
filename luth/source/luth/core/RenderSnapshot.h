@@ -15,12 +15,14 @@
 #include "luth/scene/SceneEnvironment.h"
 #include "luth/renderer/lighting/SkyExtraction.h"
 
+#include <memory>
 #include <span>
 
 namespace Luth
 {
     namespace Memory { class LinearAllocator; }
     class Scene;
+    class Model;
 
     // ---- Per-draw snapshot ----
     // One row per (WorldTransform + MeshRenderer) entity. Animation parent chain is pre-resolved
@@ -42,6 +44,7 @@ namespace Luth
         // bounds. w == 0: no animated bounds, the renderer uses the bind-pose box.
         Vec4 cullSphere  = Vec4(0.0f);
         u32  meshIndex   = 0;
+        u32  modelGeneration = 0;    // the model's Asset::Generation at capture; see ResolveRowModel
         u32  boneOffset  = 0;        // Pre-resolved from Animation / Parent chain
         bool isSkinned   = false;
         bool isDeformable = false;   // static wind-deformable (reads the deformed buffer like skinned)
@@ -157,4 +160,10 @@ namespace Luth
     // Walks the registry once, allocates the spans from `mem`, fills `out`.
 
     void CaptureSnapshot(Scene& scene, Memory::LinearAllocator& mem, RenderSnapshot& out);
+
+    // The model a mesh row was captured against, or null when a reload replaced it since: the render stage runs a
+    // frame behind the game stage, so for one render after a model reload its rows name the previous topology, and
+    // their mesh index may name another mesh (or none) in the new one. Every render-side model lookup for a row
+    // goes through here, so that render skips the reloaded model's rows instead of drawing a wrong mesh.
+    std::shared_ptr<Model> ResolveRowModel(const MeshDrawSnapshot& row);
 }

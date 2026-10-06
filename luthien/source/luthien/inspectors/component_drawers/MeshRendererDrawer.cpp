@@ -52,7 +52,9 @@ namespace Luth::ComponentDrawers
                     {
                         auto state = UI::PropertyAsset("Material", meshRenderer.MaterialUUID, AssetType::Material);
                         if (state.committed) {
-                            if (auto model = AssetManager::GetAsset<Model>(meshRenderer.ModelUUID))
+                            // A renderer whose mesh a reload removed (ModelReload::k_NoMesh) names no model slot.
+                            auto model = AssetManager::GetAsset<Model>(meshRenderer.ModelUUID);
+                            if (model && meshRenderer.MeshIndex < model->GetMeshes().size())
                                 model->AddMaterial(meshRenderer.MaterialUUID, meshRenderer.MeshIndex);
                             CommandHistory::Execute(std::make_unique<ComponentPropertyCommand<MeshRenderer, UUID>>(
                                 "Change Material", scene, ent, &MeshRenderer::MaterialUUID,
