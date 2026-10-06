@@ -249,7 +249,9 @@ namespace Luth
             const u64 gt = static_cast<u64>(m_Pipeline->GetRt().GetGeometryTableBDA());
             ubo.geomTableLo = static_cast<u32>(gt);
             ubo.geomTableHi = static_cast<u32>(gt >> 32);
-            ubo.frameIndex  = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
+            // A random-sequence index (fog inject, RT coverage): two captures must draw the same samples however
+            // many frames their assets took to stream, so it counts from the harness's seed reset.
+            ubo.frameIndex  = Renderer::GetFrameData()->GetSeedFrameIndex();
         }
 
         // Participating medium (the scene's) + froxel fog controls. The medium is active for light paths only while

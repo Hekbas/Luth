@@ -531,7 +531,7 @@ namespace Luth
                 pc.projParams  = { P[0][0], std::abs(P[1][1]) };
                 pc.nearZ       = m_Pipeline->GetCurrentView()->camera.nearZ;
                 pc.farZ        = m_Pipeline->GetCurrentView()->camera.farZ;
-                pc.frameIndex  = (u32)Renderer::GetFrameData()->GetFrameIndex();
+                pc.frameIndex  = Renderer::GetFrameData()->GetSeedFrameIndex();   // noise rotation sequence
                 vkCmdPushConstants(cmd, m_MainPipeline->GetLayout(),
                     VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GTAOMainPC), &pc);
 
