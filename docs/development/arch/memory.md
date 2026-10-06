@@ -23,9 +23,29 @@ Engine hot paths must not call `new`/`delete` directly. Allocations are categori
 
 **Device-local (Garlic) path.** The page pool + `AllocateLargeTagged` above are the **Onion** half (host-visible, CPU-writes-sequentially → GPU-reads): Material / Object / Indirect / Bone / per-frame UBOs. `AllocateLargeTaggedDeviceLocal` is the **Garlic** sibling for GPU-only **read+write** buffers (ReSTIR reservoirs, the PPLL OIT node pool) — host-visible memory would thrash PCIe on a discrete GPU. (The SVGF denoiser's history is GPU-only read+write too, but uses persistent VMA `VKTexture` **images**, not this buffer path — à-trous + reprojection need bilinear taps, so it follows the `restirDI` / `taaHistory` per-view-image precedent.) It allocates `DEVICE_LOCAL` non-mapped buffers via `VulkanAllocator::AllocateBuffer(..., AUTO_PREFER_DEVICE)`, recycled by tag in a pool kept **disjoint** from the host-visible large pool (a same-size host-visible buffer must never satisfy a device-local request), and is exempt from `FlushRegion` (nothing mapped). Same tag/`FreeTag` lifetime — but **persistent** consumers (per-view ping-pong retained for the view's lifetime) use a reserved tag outside the per-frame range and `FreeTag` only on resize, not on the N-2 sweep. Reserved ranges: ReSTIR DI `0xFFFF0000+`, ReSTIR GI `0xFFFF8000+`, OIT node pool `0xFFFFC000+` (per-view `16 + W·H·avgLayers·16` B; also freed on a runtime layer-budget change).
 
-**Reserved tag ranges.** Scene-global resources `0xFFFE0000+` (64 Ki), ReSTIR DI `0xFFFF0000+` (32 Ki), ReSTIR GI `0xFFFF8000+` (16 Ki), OIT node pool `0xFFFFC000+` (16 Ki). Each range is a `ReservedTagRange` ([luth/source/luth/memory/ReservedTagRange.h](../../../luth/source/luth/memory/ReservedTagRange.h)): a tag released after its `FreeTagAndDestroy` goes back on a free list, so reallocations recycle tags instead of counting into the next range. Device-local large buffers carry TRANSFER_SRC as well as TRANSFER_DST, so persistent buffers can be cleared and read back.
+**Reserved tag ranges.** GPU culling per-view buffers `0xFFFD0000+` (64 Ki), scene-global resources `0xFFFE0000+` (64 Ki), ReSTIR DI `0xFFFF0000+` (32 Ki), ReSTIR GI `0xFFFF8000+` (16 Ki), OIT node pool `0xFFFFC000+` (16 Ki). Each range is a `ReservedTagRange` ([luth/source/luth/memory/ReservedTagRange.h](../../../luth/source/luth/memory/ReservedTagRange.h)): a tag released after its `FreeTagAndDestroy` goes back on a free list, so reallocations recycle tags instead of counting into the next range. Device-local large buffers carry TRANSFER_SRC as well as TRANSFER_DST, so persistent buffers can be cleared and read back.
 
 **Scene-global class.** `SceneResources` (see [rendering-pipeline.md](rendering-pipeline.md) "Persistence") owns buffers that outlive views and frames: the same device-local reserved-tag allocation, one record per name, allocated or grown only in the frame setup window before any view records, zeroed on a scene change, released with `FreeTagAndDestroy`. Per-view persistent buffers (reservoirs, OIT pool) stay on `ViewResources`.
+
+**Geometry pools.** `GeometryPool` (`renderer/backend/vulkan/GeometryPool.h`) holds model vertices (72 B `Vertex`) and
+all model indices in large device-local chunks (256 MiB vertex, 128 MiB index), sub-allocated with VMA virtual blocks
+counted in elements, so a range's first element is a draw's `vertexOffset` / `firstIndex` and one bind serves every
+mesh in a chunk. Ranges are freed through `PushDeletion`; allocation and free take a `SpinLock` (load and unload only,
+never per frame). Skinned vertex buffers (104 B) stay dedicated: raster reads the deformed buffer, not them.
+
+**Per-view culling buffers.** `ViewResources::cull` (visibility history per `GPUScene` slot, per-item flags, the three
+compacted command lists and their counts, the HZB pyramid) are device-local reserved-tag buffers like the ReSTIR
+reservoirs, grown in power-of-two capacity classes and freed with `FreeTagAndDestroy`. `AllocateLargeTaggedDeviceLocal`
+buffers carry `INDIRECT_BUFFER` usage for them. A host-mapped stats ring follows the clamp-stats pattern.
+
+**VRAM ledger and budget.** `VK_EXT_memory_budget` (when present) feeds VMA's heap budgets;
+`VulkanAllocator::GetDeviceLocalBudget` reports device-local usage against the OS budget and `TextureBudget`
+(`renderer/resources/TextureBudget.h`) tracks asset texture bytes. `MemorySettings` (`memory.vramBudgetMB`,
+`memory.textureBudgetMB`, 0 = automatic: min(9 GiB, OS budget), textures 60 % of it) set the budget; it is enforced at
+load on the elastic class: a BCn texture that would overflow the texture budget skips its top mips (an offset into
+the stored chain), first to a 64 px quality floor, then to one block. First come, first served (a deterministic
+level-wide cap is a follow-up); usage over the VRAM budget is logged once. Allocation failures now return null
+instead of reading an uninitialised VMA allocation.
 
 **V6 driver wiring.** Both halves of the Onion/Garlic split are driven from a single site — `VulkanBackend::AcquireImage`. It block-waits the retiring frame's cached timeline values (CPU backpressure), then runs a **direct completion sweep**: for each consuming-frame `label` that `IsFrameComplete(label)` confirms GPU-done, `FreeTag(label-1)` on both heaps — the submit labeled `L` consumed all data tagged `L-1`. **Tag rule:** allocations are tagged with the consuming frame (render-stage producers use `GetRenderFrameIndex()`; game-stage producers use `GetFrameIndex()`). Pre-`gpu-tagged-heap` (v2.8.10) the CPU heap shipped without this driver — `FreeTag` had zero callsites and `JobContext::Allocator` was unassigned across the entire fiber pool — so the CPU heap was effectively dead code. The same epic that built the GPU heap also operationalized the CPU one.
 

@@ -88,15 +88,33 @@ Project Load (Phase 2, after user selects a project):
 | Importer | Input | Process | Output |
 |----------|-------|---------|--------|
 | **TextureImporter** | .png/.jpg/.tga | stb_image → RGBA8 pixels, reads .meta settings | `[AssetHeader][TextureHeader][pixels]` |
-| **ModelImporter** | .fbx/.obj/.gltf/.dae | Assimp (triangulate, normals, tangents, flip UVs), axis correction, extracts embedded textures + materials as side-effect, and skinned clips as `<stem>_Animations/<clip>.anim` (first-import UUID derived from model UUID + clip name). Extracted assets live beside the model and are committed with it | `[AssetHeader][ModelHeader][MaterialUUIDs][Meshes]` |
+| **ModelImporter** | .fbx/.obj/.gltf/.dae | Assimp (triangulate, normals, tangents, flip UVs), axis correction, extracts embedded textures + materials as side-effect, and skinned clips as `<stem>_Animations/<clip>.anim` (first-import UUID derived from model UUID + clip name). Extracted assets live beside the model and are committed with it. Every mesh then goes through the geometry cook (below) | `[AssetHeader][ModelHeader][MaterialUUIDs][Meshes]` |
 | **MaterialImporter** | .mat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
 | **ShaderImporter** | .slang | Compiles via the in-process Slang session; stage read from the `[shader("...")]` attribute via reflection (the shared `common/*.slang` include modules have no entry point, so the importer skips them) | `[AssetHeader(v=2)][ShaderHeader{Stage,SpirVSize}][SpirV]` |
 
 All importers run on worker threads (no Vulkan access). GPU resource creation happens on main thread only.
 
+### Geometry cook
+
+`GeometryCook::Cook` (`resources/importers/GeometryCook.cpp`, meshoptimizer 1.3, vendored MIT) runs on every imported
+mesh after the wind-deformable flag is known:
+
+- **Order.** `meshopt_optimizeVertexCache` then `meshopt_optimizeVertexFetch` (unused vertices dropped). Attributes,
+  tangents included, are untouched.
+- **LODs** (rigid meshes of 32+ triangles only; skinned and wind-deformable keep LOD 0 because their BLAS is refit per
+  mesh). Each level simplifies LOD 0 (not its predecessor) to half the previous target with
+  `meshopt_simplifyWithAttributes` (normal weight 1), `LockBorder` (submeshes of one model share split borders: no
+  cracks), `ErrorAbsolute` and `ErrorClamped` (the error is in mesh units, attribute error clamped to the positional
+  scale, so the runtime scales it by the instance and projects it to pixels). Up to 4 extra levels; the chain stops at
+  less than 15 % reduction or 5 % of the mesh extent. Errors are made monotone.
+- **Storage.** `MeshData::Indices` stays LOD 0 (physics, the emissive gatherer and picking read full detail);
+  `LodIndices` holds the coarser levels and `Lods` the `{firstIndex, indexCount, error}` table. The GPU index buffer is
+  LOD 0 followed by the rest; the vertices are shared.
+
 ## Binary Artifact Format
 
-All artifacts start with `AssetHeader { magic='LUTH', version, type }`. Most assets use `version=1`; Model uses `version=2` (skeleton + animations); Shader uses `version=2` (single-stage — V1 paired `.vert+.frag` artifacts are rejected on load and re-imported). Type-specific headers follow with dimensions, counts, or sizes, then raw data. See `AssetSerializer.h` for exact layouts.
+All artifacts start with `AssetHeader { magic='LUTH', version, type }`. Most assets use `version=1`; Model is `version=8` (V8: cooked order + LOD table after each mesh's indices; older
+versions are rejected and re-imported under the same UUID); Shader uses `version=2` (single-stage: V1 paired `.vert+.frag` artifacts are rejected on load and re-imported). Type-specific headers follow with dimensions, counts, or sizes, then raw data. See `AssetSerializer.h` for exact layouts.
 
 ## Supporting Systems
 

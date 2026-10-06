@@ -295,6 +295,8 @@
 ## Current RenderGraph Pass Order
 
 ```
+GPU-driven (geometry.gpuDriven, default): CullEarly -> DepthPrepassEarly (clears) -> HzbBuild -> CullLate ->
+DepthPrepassLate (loads); see "GPU-driven geometry". Otherwise / frame-debugger capture:
 DepthPrepass (depth-only, main view, indirect draw)
   ↓
 SlimGBufferPass (normal RG16F + roughness R8 + motion RG16F + matID R16U; opaque reads prepass depth via EQUAL test; cutout alpha-tests + writes its own depth via LESS_OR_EQUAL so RT shadows/reflections + GTAO reconstruct from the holed surface)
@@ -598,6 +600,53 @@ explicit, as in UE's `bCameraCut`.
   post-TAA image); a control without the reset, and one per channel keeping its history, must fail; moves, light
   switches and EV steps must not reset; the scene-global probe survives cuts and resizes and restarts on a scene
   change. Results: `docs/development/quality/persistence-slice.md`.
+
+### GPU-driven geometry
+
+Normative since `geometry-scale` (fidelity Phase 7). Code: `subsystems/GeometryCulling.cpp`, `GPUScene.h`,
+`cull_instances.slang`, `cull_compact.slang`, `hzb_build.slang`; memory side in [memory.md](memory.md).
+
+- **Scene.** `GPUScene` gives every renderable entity a stable slot (reset on a new scene epoch). The per-frame
+  `GPUObjectData` array stays a tagged-heap region rebuilt each frame (raster readers sit on graphics-A, which
+  scene-global buffers cannot order across views); slot-indexed GPU state (visibility history) and LOD hysteresis
+  persist through the slot. The 4096-object cap is gone: capacity follows the snapshot.
+- **Geometry.** Model geometry lives in `GeometryPool` chunks. Draws carry absolute `firstIndex` and `vertexOffset`;
+  a deformed draw keeps `vertexOffset = 0`, because its shaders read the per-mesh deformed buffer by vertex index.
+- **Items and buckets.** `BuildCullBatches` turns the upload-gated draw list (opaque, then cutout) into cull items
+  grouped in buckets: one bucket per forward pipeline key (cutout, deformed, cull mode, graph fragment, pool chunks),
+  items contiguous and in draw-list order.
+- **Two-pass occlusion** (graphics queue, per view): `CullEarly` flags opaque prepass items visible last frame and in
+  the frustum; `DepthPrepassEarly` draws them into a cleared depth; `HzbBuild` reduces it to a max-depth pyramid
+  (float buffer, ceil-halved levels, so texel t of level L covers pixels [t << (L+1), (t+1) << (L+1)): conservative
+  for any size); `CullLate` tests every item against the frustum (8 clip-space corners) and the HZB (nearest corner
+  depth vs the max over at most 2x2 texels of the finest level the rect fits, a few ulp toward visible; any corner
+  on or behind the camera plane is visible), writes the visibility history, and flags late opaque draws and the
+  main list; `DepthPrepassLate` draws the late list. Slim G-buffer and forward draw the main list. Last frame's
+  visibility only chooses early or late, so stale or garbage history costs time, never correctness.
+- **Compaction.** `cull_compact` runs one workgroup per bucket and compacts with a workgroup prefix sum in item
+  order, so the k-th survivor is command k and draw order matches the CPU order: coplanar ties resolve the same way
+  every run (an atomic append would not, and the history gates are bit-exact). Each bucket's count is written every
+  dispatch (no clear). One `vkCmdDrawIndexedIndirectCount` per bucket per pass.
+- **Buffers.** Per-view, persistent (`ViewResources::cull`), imported each frame: commands and counts in
+  `IndirectRead` (last frame's draws), the rest in `StorageBufferWrite`, so the first writer waits on the previous
+  frame's readers. Render-graph transient buffers are not used: the pool hands a buffer back at record end, which
+  would race one view's graphics-B draws against the next view's cull.
+- **Per-object path.** Transparents, selection, wireframe and the frame debugger keep the per-object
+  indirect regions (frustum cull, `firstInstance` = object). A frame-debugger capture frame draws everything through
+  it so individual draws stay replayable.
+- **LOD.** `GPUScene::SelectLod`, once per frame for every instance: the coarsest LOD whose projected error
+  (`error x maxScale x pixelsPerRadian / (distance to the bounding sphere)`) is at most `geometry.lodErrorPixels`
+  (1 px) in every view of the frame (the finest any view needs), coarsening only under 0.75x the threshold
+  (hysteresis). Emitters stay at LOD 0 (area-light triangles are LOD 0). The committed LOD falls back to a LOD whose
+  BLAS is built. **Raster and the TLAS use the same LOD**: one static BLAS per LOD over the shared vertices, the TLAS
+  instance and geometry-table index base follow `GPUScene`, and the LOD folds into the TLAS and path-tracer hashes.
+- **Settings** (`geometry.*`): `gpuDriven`, `occlusion`, `lod`, `lodErrorPixels`, `forceLod`, and the negative controls
+  `hzbDebugBias`, `tlasLodOverride`.
+- **Gates** (`reference.ps1 -Suites geometry`): culling against frustum-only over a camera path (no instance dropped),
+  raster==RT on a coarsest-LOD sphere, LOD error bound, VRAM in budget with an enforced texture budget, LOD 0 parity
+  with a reference build; each with a control that must fail. Results: `docs/development/quality/geometry-scale.md`.
+- **Forward+ vs deferred (decision 9).** Kept forward+: after culling and LOD the forward pass's raster and decode share is
+  about 0.5 ms (3 % of the frame) and a deferred resolve would add G-buffer bandwidth back (quality doc).
 
 ### Cross-pass numerical contracts
 
