@@ -43,7 +43,11 @@ namespace Luth
     struct MeshData {
         std::vector<Vertex> Vertices;
         std::vector<SkinnedVertex> SkinnedVertices;
+        // LOD 0 only. CPU consumers (physics, emissive gatherer, picking) read the full-detail triangles;
+        // the coarser LODs live in LodIndices and only reach the GPU index buffer.
         std::vector<uint32_t> Indices;
+        std::vector<uint32_t> LodIndices;
+        std::vector<MeshLod>  Lods;     // [0] covers Indices; empty = LOD 0 only (filled at load if absent)
         uint32_t MaterialIndex = 0;
         std::string Name;
         bool IsSkinned = false;

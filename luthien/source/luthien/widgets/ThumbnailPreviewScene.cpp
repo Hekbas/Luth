@@ -560,7 +560,7 @@ namespace Luth::UI::ThumbnailPreviewScene
     }
 
     // One sub-mesh draw plus the node-tree world matrix that places it (identity if no node tree).
-    struct ThumbDraw { VkBuffer vb; VkBuffer ib; u32 indexCount; Mat4 model; };
+    struct ThumbDraw { VkBuffer vb; VkBuffer ib; u32 indexCount; u32 firstIndex; i32 vertexOffset; Mat4 model; };
 
     static void ExpandByTransformedAABB(AABB& out, const Mat4& m, const AABB& box)
     {
@@ -585,7 +585,8 @@ namespace Luth::UI::ThumbnailPreviewScene
             VkBuffer vb = vkVB->GetVulkanBuffer(), ib = vkIB->GetVulkanBuffer();
             u32 ic = vkIB->GetCount();
             if (vb == VK_NULL_HANDLE || ib == VK_NULL_HANDLE || ic == 0) return;
-            draws.push_back({ vb, ib, ic, world });
+            // Pooled geometry: the buffers are shared chunks; the mesh's range sits at these bases (LOD 0).
+            draws.push_back({ vb, ib, ic, vkIB->GetBaseIndex(), static_cast<i32>(vkVB->GetBaseVertex()), world });
             if (meshIdx < meshData.size() && meshData[meshIdx].BindPoseAABB.IsValid())
                 ExpandByTransformedAABB(aabb, world, meshData[meshIdx].BindPoseAABB);
         };
@@ -626,7 +627,7 @@ namespace Luth::UI::ThumbnailPreviewScene
                 vkCmdPushConstants(cmd, graphPipe->GetLayout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Mat4), &mvp);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &d.vb, offsets);
                 vkCmdBindIndexBuffer(cmd, d.ib, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, d.indexCount, 1, 0, 0, 0);
+                vkCmdDrawIndexed(cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, 0);
             }
         } else {
             VKPipeline* pipeline = model->IsSkinned() ? s_PipelineSkinned.get() : s_PipelineStatic.get();
@@ -639,7 +640,7 @@ namespace Luth::UI::ThumbnailPreviewScene
                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &d.vb, offsets);
                 vkCmdBindIndexBuffer(cmd, d.ib, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, d.indexCount, 1, 0, 0, 0);
+                vkCmdDrawIndexed(cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, 0);
             }
         }
     }

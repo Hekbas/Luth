@@ -529,7 +529,7 @@ namespace Luth
 
                     // invariant: cmdIndex must match the camera-region layout the live cull wrote into.
                     const u32 viewBaseRegion = cf.capturedView.viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = rp.GetGeometry().GetIndirectRegion().offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, rp.GetGeometry().GetIndirectRegion().buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));
@@ -751,7 +751,7 @@ namespace Luth
                 vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                 const u32 viewBaseRegion = cf.capturedView.viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                 VkDeviceSize indirectOffset = rp.GetGeometry().GetIndirectRegion().offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                 vkCmdDrawIndexedIndirect(cmd, rp.GetGeometry().GetIndirectRegion().buffer, indirectOffset, 1,
                     sizeof(VkDrawIndexedIndirectCommand));
@@ -1057,7 +1057,8 @@ namespace Luth
                     VkDeviceSize offsets[] = { 0 };
                     vkCmdBindVertexBuffers(cmd, 0, 1, vbuf, offsets);
                     vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexed(cmd, ib->GetCount(), 1, 0, 0, 0);
+                    vkCmdDrawIndexed(cmd, dc.range.indexCount, 1, dc.range.firstIndex,
+                                     static_cast<i32>(vb->GetBaseVertex()), 0);
                     --drawsRemaining;
                 }
             };

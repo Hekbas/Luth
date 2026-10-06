@@ -68,7 +68,7 @@ namespace Luth
         }
     }
 
-    void VulkanAllocator::Init(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device)
+    void VulkanAllocator::Init(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, bool memoryBudget)
     {
         s_Data = LH_NEW(Memory::Category::Rendering, AllocatorData);
 
@@ -78,6 +78,7 @@ namespace Luth
         allocatorInfo.instance = instance;
         allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
         allocatorInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        if (memoryBudget) allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 
         if (vmaCreateAllocator(&allocatorInfo, &s_Data->allocator) != VK_SUCCESS) {
             LH_LOG(Renderer, critical, "Failed to create VMA allocator!");
@@ -106,11 +107,16 @@ namespace Luth
         allocInfo.usage = usage;
         allocInfo.pUserData = ClassTag(cls);
 
-        VmaAllocation allocation;
-        if (minAlignment > 0)
-            vmaCreateBufferWithAlignment(s_Data->allocator, &bufferInfo, &allocInfo, minAlignment, &outBuffer, &allocation, nullptr);
-        else
-            vmaCreateBuffer(s_Data->allocator, &bufferInfo, &allocInfo, &outBuffer, &allocation, nullptr);
+        VmaAllocation allocation = nullptr;
+        const VkResult res = (minAlignment > 0)
+            ? vmaCreateBufferWithAlignment(s_Data->allocator, &bufferInfo, &allocInfo, minAlignment, &outBuffer, &allocation, nullptr)
+            : vmaCreateBuffer(s_Data->allocator, &bufferInfo, &allocInfo, &outBuffer, &allocation, nullptr);
+        if (res != VK_SUCCESS)
+        {
+            LH_LOG(Renderer, error, "VMA buffer allocation of {} bytes failed ({})", bufferInfo.size, static_cast<i32>(res));
+            outBuffer = VK_NULL_HANDLE;
+            return nullptr;
+        }
 
         VmaAllocationInfo vmaAllocInfo;
         vmaGetAllocationInfo(s_Data->allocator, allocation, &vmaAllocInfo);
@@ -162,8 +168,13 @@ namespace Luth
         allocInfo.usage = usage;
         allocInfo.pUserData = ClassTag(cls);
 
-        VmaAllocation allocation;
-        vmaCreateImage(s_Data->allocator, &imageInfo, &allocInfo, &outImage, &allocation, nullptr);
+        VmaAllocation allocation = nullptr;
+        if (vmaCreateImage(s_Data->allocator, &imageInfo, &allocInfo, &outImage, &allocation, nullptr) != VK_SUCCESS)
+        {
+            LH_LOG(Renderer, error, "VMA image allocation {}x{} failed", imageInfo.extent.width, imageInfo.extent.height);
+            outImage = VK_NULL_HANDLE;
+            return nullptr;
+        }
 
         VmaAllocationInfo vmaAllocInfo;
         vmaGetAllocationInfo(s_Data->allocator, allocation, &vmaAllocInfo);
@@ -222,5 +233,28 @@ namespace Luth
             stats.ClassCount[i] = g_ClassCount[i].load(std::memory_order_relaxed);
         }
         return stats;
+    }
+
+    VulkanAllocator::HeapBudget VulkanAllocator::GetDeviceLocalBudget()
+    {
+        HeapBudget out;
+        if (!s_Data || !s_Data->allocator) return out;
+        const VkPhysicalDeviceMemoryProperties* props = nullptr;
+        vmaGetMemoryProperties(s_Data->allocator, &props);
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+        vmaGetHeapBudgets(s_Data->allocator, budgets);
+        for (u32 h = 0; props && h < props->memoryHeapCount; ++h)
+        {
+            if (!(props->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+            out.usage     += budgets[h].usage;
+            out.budget    += budgets[h].budget;
+            out.allocated += budgets[h].statistics.allocationBytes;
+        }
+        return out;
+    }
+
+    void VulkanAllocator::SetFrameIndex(u32 frame)
+    {
+        if (s_Data && s_Data->allocator) vmaSetCurrentFrameIndex(s_Data->allocator, frame);
     }
 }

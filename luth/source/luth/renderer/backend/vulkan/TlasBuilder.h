@@ -12,6 +12,7 @@
 namespace Luth
 {
     struct MeshDrawSnapshot;
+    class GPUScene;
 
     // Per-frame TLAS build helper. Hash-based dirty short-circuit (reuses last frame's handle when
     // the instance set is unchanged); the prior TLAS + its backing storage are kept alive across
@@ -68,7 +69,8 @@ namespace Luth
                                          const TlasBuildResult& prev,
                                          u64 blasReadyGen,
                                          bool markEmitters,
-                                         std::span<const u32> emitters);
+                                         std::span<const u32> emitters,
+                                         const GPUScene* scene);   // per-instance LOD (null: LOD 0)
 
         // Batched skinned-BLAS refit. Walks `instances` filtering for isSkinned + non-null skinned BLAS, packs one
         // VkAccelerationStructureBuildGeometryInfoKHR per mesh, all sharing a single tagged-heap scratch allocation

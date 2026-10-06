@@ -71,6 +71,7 @@ namespace Luth
         const CheckpointFunctions& GetCheckpointFn() const { return m_CheckpointFn; }
         const DebugUtilsFunctions& GetDebugUtilsFn() const { return m_DebugUtilsFn; }
         bool HasCheckpoints() const { return m_CheckpointFn.vkCmdSetCheckpointNV != nullptr; }
+        bool HasMemoryBudget() const { return m_MemoryBudgetAvailable; }
         const VkPhysicalDeviceRayTracingPipelinePropertiesKHR&    GetRtPipelineProperties() const { return m_RtPipelineProperties; }
         const VkPhysicalDeviceAccelerationStructurePropertiesKHR& GetAsProperties()         const { return m_AsProperties; }
         // UBO descriptor base offsets (and size) must satisfy this when sub-allocating from a tagged page.
@@ -182,6 +183,7 @@ namespace Luth
         CheckpointFunctions m_CheckpointFn{};
         DebugUtilsFunctions m_DebugUtilsFn{};
         bool m_CheckpointsAvailable = false;
+        bool m_MemoryBudgetAvailable = false;
         bool m_PipelineStatsSupported = false;  // pipelineStatisticsQuery + inheritedQueries both enabled
         
         // Queue handles. Compute/transfer alias to graphics when no distinct family exists; callers route through

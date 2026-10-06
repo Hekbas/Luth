@@ -1,4 +1,5 @@
 #include "luthpch.h"
+#include "luth/renderer/resources/TextureBudget.h"
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/subsystems/SvgfDenoiser.h"
 #include "luth/renderer/debug/FrameDebuggerContext.h"
@@ -318,22 +319,33 @@ namespace Luth
         // on the real-time path (PT traces its own primary rays, so it needs none of these).
         RG::ResourceHandle prepassDepth{};
         SlimGBufferOutput  slimGB{};
+        CullHandles        cull{};
         if (!ptEnabled)
         {
             // Frustum cull: one dispatch per view. Each view owns a disjoint range within the indirect region.
             {
                 const u32 baseRegion = view.viewIndex * k_IndirectRegionsPerView;
                 Frustum camFrustum = CreateFrustumFromCamera(m_Global.GetCachedViewProj());
-                m_Geometry.AddCullPass(rg, hObjectBuf, hIndirectBuf, camFrustum.planes, baseRegion * k_IndirectRegionStride, "FrustumCull.Cam");
+                m_Geometry.AddCullPass(rg, hObjectBuf, hIndirectBuf, camFrustum.planes, baseRegion * GeometrySubsystem::GetIndirectStride(), "FrustumCull.Cam");
 
             }
 
-            // Z-prepass produces SceneDepth before forward shading.
-            prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf);
+            // GPU-driven two-pass occlusion: early cull -> early prepass -> HZB -> late cull -> late prepass; the slim
+            // and forward passes draw the main list. Without an active cull the prepass draws the per-object list.
+            cull = m_Geometry.AddCullEarlyPass(rg, hObjectBuf);
+            if (cull.active)
+            {
+                prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf, &cull, 1);
+                prepassDepth = m_Geometry.AddHzbPass(rg, prepassDepth, cull);
+                m_Geometry.AddCullLatePass(rg, hObjectBuf, cull);
+                prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf, &cull, 2, prepassDepth);
+            }
+            else
+                prepassDepth = m_Geometry.AddDepthPrepass(rg, hIndirectBuf);
 
             // Slim G-buffer: opaque normal/roughness/motion/matID. Reads prepass depth with EQUAL test;
             // feeds TAA + downstream RT denoise + RT reflections.
-            slimGB = m_Geometry.AddSlimGBufferPass(rg, hIndirectBuf, prepassDepth);
+            slimGB = m_Geometry.AddSlimGBufferPass(rg, hIndirectBuf, prepassDepth, &cull);
         }
 
         // Forward+ cluster AABB builder + light-to-cluster assignment. Both async-compute; the assign pass
@@ -499,7 +511,7 @@ namespace Luth
         RG::ResourceHandle  taaColor{};
         if (!ptEnabled)
         {
-            geoOutput  = m_Geometry.AddGeometryPass(rg, hIndirectBuf, prepassDepth, gtaoFinalAO, rtShadowMaskHandle, denoisedDIHandle, denoisedGiHandle, denoisedReflHandle, denoisedDiSpecHandle);
+            geoOutput  = m_Geometry.AddGeometryPass(rg, hIndirectBuf, prepassDepth, gtaoFinalAO, rtShadowMaskHandle, denoisedDIHandle, denoisedGiHandle, denoisedReflHandle, denoisedDiSpecHandle, &cull);
             maskOutput = view.drawSelectionOutline
                          ? m_EditorOverlays.AddSelectionMaskPass(rg)
                          : SelectionMaskOutput{};
@@ -1013,9 +1025,9 @@ namespace Luth
         m_Global.UpdateUBO(camera, shadowParams);
     }
 
-    void RenderPipeline::BuildGPUObjectBuffer(const RenderSnapshot& snapshot)
+    void RenderPipeline::BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras)
     {
-        m_Geometry.BuildGPUObjectBuffer(snapshot);
+        m_Geometry.BuildGPUObjectBuffer(snapshot, lodCameras);
     }
 
     u32 RenderPipeline::EnsureMaterialRegistered(std::shared_ptr<Material> material)
@@ -1062,6 +1074,18 @@ namespace Luth
 
     void RenderPipeline::BeginFrame(const RenderSnapshot& snapshot)
     {
+        // VRAM ledger: refresh VMA's budget figures, follow budget edits, and say once when usage passes the budget.
+        VulkanAllocator::SetFrameIndex(static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()));
+        TextureBudget::Configure(m_System.GetMemorySettings());
+        {
+            const u64 usage  = VulkanAllocator::GetDeviceLocalBudget().usage;
+            const u64 budget = TextureBudget::GetStats().vramBudgetBytes;
+            if (budget > 0 && usage > budget && !m_VramOverBudgetLogged)
+            {
+                m_VramOverBudgetLogged = true;
+                LH_LOG(Renderer, error, "VRAM usage {} MiB is over the {} MiB budget", usage >> 20, budget >> 20);
+            }
+        }
         m_SceneResources.BeginFrame(Renderer::GetFrameData()->GetRenderFrameIndex(), snapshot.sceneEpoch);
         if (HarnessRenderSettings::Get().sceneProbe)
             m_ProbeBuffer = m_SceneResources.Ensure("HarnessProbe", k_SceneProbeWords * sizeof(u32));

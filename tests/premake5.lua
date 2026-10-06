@@ -50,6 +50,7 @@ project "LuthTests"
       "Jolt",
       "Tracy",
       "bc7enc",
+      "meshoptimizer",
       "vulkan-1",
       "ws2_32",
       "dbghelp"

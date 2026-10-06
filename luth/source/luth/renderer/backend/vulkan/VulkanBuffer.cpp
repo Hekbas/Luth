@@ -42,11 +42,28 @@ namespace Luth
         SetData(data, size);
     }
 
+    VKVertexBuffer::VKVertexBuffer(const void* data, uint32_t size, PooledTag)
+    {
+        LH_PROFILE_FUNCTION();
+        constexpr u32 stride = GeometryPool::ElementSize(GeometryPool::Kind::Vertex);
+        LH_CORE_ASSERT(size % stride == 0, "pooled vertex data must be whole 72 B vertices");
+        auto& pool = GeometryPool::Get();
+        m_Pooled = pool.Allocate(GeometryPool::Kind::Vertex, size / stride);
+        if (!m_Pooled.IsValid()) return;
+        m_Buffer        = pool.GetBuffer(GeometryPool::Kind::Vertex, m_Pooled.chunk);
+        m_DeviceAddress = pool.GetAddress(GeometryPool::Kind::Vertex, m_Pooled.chunk) + u64(m_Pooled.first) * stride;
+        m_UploadFence   = UploadContext::Get().UploadBuffer(data, size, m_Buffer, u64(m_Pooled.first) * stride);
+    }
+
     VKVertexBuffer::~VKVertexBuffer()
     {
-        VulkanContext::Get().PushDeletion([b = m_Buffer, a = m_Allocation]() {
-            VulkanAllocator::FreeBuffer(b, a);
-        });
+        // A pooled range goes back through the deletion queue, so no in-flight frame sees it reused.
+        if (m_Pooled.IsValid())
+            VulkanContext::Get().PushDeletion([r = m_Pooled]() { GeometryPool::Get().Free(GeometryPool::Kind::Vertex, r); });
+        else
+            VulkanContext::Get().PushDeletion([b = m_Buffer, a = m_Allocation]() {
+                VulkanAllocator::FreeBuffer(b, a);
+            });
     }
 
     void VKVertexBuffer::Bind() const
@@ -98,11 +115,27 @@ namespace Luth
         m_UploadFence = UploadContext::Get().UploadBuffer(indices, size, m_Buffer, 0);
     }
 
+    VKIndexBuffer::VKIndexBuffer(const uint32_t* indices, uint32_t totalCount, uint32_t lod0Count)
+        : m_Count(lod0Count)
+    {
+        LH_PROFILE_FUNCTION();
+        auto& pool = GeometryPool::Get();
+        m_Pooled = pool.Allocate(GeometryPool::Kind::Index, totalCount);
+        if (!m_Pooled.IsValid()) { m_Count = 0; return; }
+        m_Buffer        = pool.GetBuffer(GeometryPool::Kind::Index, m_Pooled.chunk);
+        m_DeviceAddress = pool.GetAddress(GeometryPool::Kind::Index, m_Pooled.chunk) + u64(m_Pooled.first) * sizeof(uint32_t);
+        m_UploadFence   = UploadContext::Get().UploadBuffer(indices, u64(totalCount) * sizeof(uint32_t), m_Buffer,
+                                                            u64(m_Pooled.first) * sizeof(uint32_t));
+    }
+
     VKIndexBuffer::~VKIndexBuffer()
     {
-        VulkanContext::Get().PushDeletion([b = m_Buffer, a = m_Allocation]() {
-            VulkanAllocator::FreeBuffer(b, a);
-        });
+        if (m_Pooled.IsValid())
+            VulkanContext::Get().PushDeletion([r = m_Pooled]() { GeometryPool::Get().Free(GeometryPool::Kind::Index, r); });
+        else
+            VulkanContext::Get().PushDeletion([b = m_Buffer, a = m_Allocation]() {
+                VulkanAllocator::FreeBuffer(b, a);
+            });
     }
 
     void VKIndexBuffer::Bind() const {}

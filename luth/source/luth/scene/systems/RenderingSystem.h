@@ -23,6 +23,8 @@
 #include "luth/renderer/settings/PathTraceSettings.h"
 #include "luth/renderer/settings/ReflectionsSettings.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
+#include "luth/renderer/settings/GeometrySettings.h"
+#include "luth/renderer/settings/MemorySettings.h"
 #include "luth/renderer/settings/WindSettings.h"
 #include "luth/renderer/settings/ViewRenderSettings.h"
 
@@ -248,6 +250,10 @@ namespace Luth
         // GlobalSubsystem packs the fade band into reflParams (pbr.frag composite gate). Editor "Reflections".
         ReflectionsSettings& GetReflectionsSettings() { return m_ReflectionsSettings; }
         const ReflectionsSettings& GetReflectionsSettings() const { return m_ReflectionsSettings; }
+        GeometrySettings& GetGeometrySettings() { return m_GeometrySettings; }
+        MemorySettings& GetMemorySettings() { return m_MemorySettings; }
+        const MemorySettings& GetMemorySettings() const { return m_MemorySettings; }
+        const GeometrySettings& GetGeometrySettings() const { return m_GeometrySettings; }
 
         // Emissive-as-area-lights. EmissiveLightGatherer reads .enabled / .minPowerLum; rides with ReSTIR DI.
         EmissiveLightSettings& GetEmissiveLightSettings() { return m_EmissiveLightSettings; }
@@ -383,6 +389,8 @@ namespace Luth
         SvgfSettings         m_SvgfDiSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .antiFireflySigma = 0.0f, .atrousIterations = 3u };  // ReSTIR-DI specular
         PathTraceSettings    m_PathTraceSettings;
         ReflectionsSettings  m_ReflectionsSettings;
+        GeometrySettings     m_GeometrySettings;
+        MemorySettings       m_MemorySettings;
         EmissiveLightSettings m_EmissiveLightSettings;
         ViewRenderSettings   m_ViewRenderSettings;
         std::filesystem::path m_DefaultSkyPath;

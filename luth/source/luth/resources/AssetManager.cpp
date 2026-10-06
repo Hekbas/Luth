@@ -1,4 +1,6 @@
 #include "luthpch.h"
+#include "luth/renderer/resources/TextureBudget.h"
+#include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetSerializer.h"
@@ -445,11 +447,24 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         if (type == AssetType::Texture) {
             auto* d = static_cast<TextureAssetData*>(data);
-            // Pre-baked BCn uploads the stored mip chain directly; uncompressed keeps the blit-mip path.
-            if (GetTextureFormatInfo(d->Format).compressed)
-                return Texture::Create(d->Width, d->Height, d->Format, d->Pixels.data(),
-                                       (u64)d->Pixels.size(), d->MipLevels, d->Settings);
-            return Texture::Create(d->Width, d->Height, d->Format, d->Pixels.data(), d->Settings);
+            // Pre-baked BCn uploads the stored mip chain directly; uncompressed keeps the blit-mip path. The texture
+            // budget may skip a BCn chain's top mips (an offset into the stored chain) to stay under the VRAM budget.
+            const bool compressed = GetTextureFormatInfo(d->Format).compressed;
+            const u64 fullBytes = compressed ? (u64)d->Pixels.size() : u64(d->Width) * d->Height * 4u * 4u / 3u;
+            const TextureBudget::Plan plan = TextureBudget::Reserve(d->Format, d->Width, d->Height, d->MipLevels,
+                                                                    fullBytes, compressed);
+            std::shared_ptr<Texture> tex;
+            if (compressed)
+            {
+                const u64 skipBytes = fullBytes - plan.bytes;
+                tex = Texture::Create(std::max(1u, d->Width >> plan.skipMips), std::max(1u, d->Height >> plan.skipMips),
+                                      d->Format, d->Pixels.data() + skipBytes, plan.bytes,
+                                      d->MipLevels - plan.skipMips, d->Settings);
+            }
+            else tex = Texture::Create(d->Width, d->Height, d->Format, d->Pixels.data(), d->Settings);
+            if (auto vk = std::dynamic_pointer_cast<VKTexture>(tex)) vk->SetBudgetBytes(plan.bytes);
+            else TextureBudget::Release(plan.bytes);
+            return tex;
         }
         else if (type == AssetType::Model) {
             auto* d = static_cast<ModelAssetData*>(data);

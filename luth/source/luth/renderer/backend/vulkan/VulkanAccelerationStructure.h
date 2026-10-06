@@ -55,7 +55,9 @@ namespace Luth
         // DrainPendingStaticBuilds records the MODE_BUILD on the async-compute AS pass once the VB/IB upload
         // retires. PREFER_FAST_TRACE per NVIDIA RTX best practices (static BLAS optimizes for trace, built once).
         // Until the build is recorded the TLAS gather + the raster draw list skip the mesh (progressive load).
-        static std::shared_ptr<VKAccelerationStructure> CreateStaticBLAS(const Mesh& mesh);
+        // `lod` selects the mesh's LOD index range over the shared vertex buffer (one BLAS per LOD, so the TLAS
+        // instance can follow the raster LOD).
+        static std::shared_ptr<VKAccelerationStructure> CreateStaticBLAS(const Mesh& mesh, u32 lod = 0);
 
         // Per-mesh DEFORMABLE BLAS factory (skinned OR static wind-deformable). Creates the AS object + its
         // persistent double-buffered deformed-positions buffer (never blocks, no synchronous build). The first

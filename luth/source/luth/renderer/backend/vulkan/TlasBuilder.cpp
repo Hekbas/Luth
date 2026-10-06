@@ -14,6 +14,7 @@
 #include "luth/renderer/resources/Mesh.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/resources/AssetManager.h"
+#include "luth/renderer/GPUScene.h"
 #include "luth/renderer/lighting/EmissiveLight.h"
 
 #include <vma/vk_mem_alloc.h>
@@ -52,7 +53,8 @@ namespace Luth
             return markEmitters && std::binary_search(emitters.begin(), emitters.end(), entity);
         }
 
-        u64 HashInstances(std::span<const MeshDrawSnapshot> instances, bool markEmitters, std::span<const u32> emitters)
+        u64 HashInstances(std::span<const MeshDrawSnapshot> instances, bool markEmitters, std::span<const u32> emitters,
+                          const GPUScene* scene)
         {
             u64 h = 0xcbf29ce484222325ull; // FNV-1a basis
             for (const auto& inst : instances)
@@ -67,6 +69,9 @@ namespace Luth
                     h ^= b; h *= 0x100000001b3ull;
                 }
                 h ^= static_cast<u64>(inst.meshIndex);
+                h *= 0x100000001b3ull;
+                // An LOD switch swaps the instance's BLAS: the TLAS must rebuild even though nothing moved.
+                h ^= static_cast<u64>(scene ? scene->TlasLodOf(inst.entity) : 0u);
                 h *= 0x100000001b3ull;
                 h ^= inst.materialUUID.GetHalf0(); h *= 0x100000001b3ull;
                 h ^= inst.materialUUID.GetHalf1(); h *= 0x100000001b3ull;
@@ -104,6 +109,7 @@ namespace Luth
         {
             const Mesh*                      mesh = nullptr;
             const VKAccelerationStructure*   blas = nullptr;
+            u32                              lod  = 0;
         };
 
         // TLAS build arguments, heap-allocated so they outlive BuildTlas until RecordBuild consumes them.
@@ -117,7 +123,9 @@ namespace Luth
             const VkAccelerationStructureBuildRangeInfoKHR* pRange = nullptr;
         };
 
-        ResolvedMesh Resolve(const MeshDrawSnapshot& inst)
+        // The instance's BLAS is the one of the LOD raster draws this frame (GPUScene committed it, falling back to a
+        // built LOD), so traced and rasterized geometry are the same triangles. invariant: raster == RT
+        ResolvedMesh Resolve(const MeshDrawSnapshot& inst, const GPUScene* scene)
         {
             ResolvedMesh r;
             auto model = AssetManager::GetAsset<Model>(inst.modelUUID);
@@ -125,7 +133,9 @@ namespace Luth
             auto mesh = model->GetMesh(inst.meshIndex);
             if (!mesh) return r;
             r.mesh = mesh.get();
-            r.blas = mesh->GetBlas().get();
+            r.lod  = scene ? std::min(scene->TlasLodOf(inst.entity), mesh->GetLodCount() ? mesh->GetLodCount() - 1 : 0u) : 0u;
+            r.blas = mesh->GetLodBlas(r.lod);
+            if (!r.blas) { r.lod = 0; r.blas = mesh->GetBlas().get(); }
             return r;
         }
     }
@@ -159,7 +169,7 @@ namespace Luth
         for (const auto& inst : instances)
         {
             if (!inst.isSkinned && !inst.isDeformable) continue;
-            ResolvedMesh r = Resolve(inst);
+            ResolvedMesh r = Resolve(inst, nullptr);   // deformed meshes keep LOD 0
             if (!r.blas || !r.blas->IsDeformable()) continue;
             if (!seen.insert(r.blas).second) continue;
 
@@ -272,9 +282,10 @@ namespace Luth
                                            const TlasBuildResult& prev,
                                            u64 blasReadyGen,
                                            bool markEmitters,
-                                           std::span<const u32> emitters)
+                                           std::span<const u32> emitters,
+                                           const GPUScene* scene)
     {
-        const u64 hash = HashInstances(instances, markEmitters, emitters);
+        const u64 hash = HashInstances(instances, markEmitters, emitters, scene);
         // A newly first-built BLAS changes the ready-generation but not the instance hash; force one rebuild
         // when the generation advances so the now-ready BLAS is gathered, then hash-reuse resumes.
         bool anyDeformable = false;
@@ -304,7 +315,7 @@ namespace Luth
         geomEntries.reserve(instances.size());
         for (const auto& inst : instances)
         {
-            ResolvedMesh r = Resolve(inst);
+            ResolvedMesh r = Resolve(inst, scene);
             // Skip a BLAS whose build hasn't been recorded yet (deferred static build still pending, or
             // upload not retired): its storage is uninitialized and the TLAS builder would TDR on it. The
             // device address is valid pre-build, so IsBuildRecorded (not address) is the readiness test.
@@ -363,7 +374,8 @@ namespace Luth
                 auto vb = std::dynamic_pointer_cast<VKVertexBuffer>(r.mesh->GetVertexBuffer());
                 ge.vertexBDA = vb ? vb->GetDeviceAddress() : 0;
             }
-            ge.indexBDA     = ib ? ib->GetDeviceAddress() : 0;
+            // The LOD's index range: hit primitive i reads indices [3i, 3i+3) of the BLAS it was built from.
+            ge.indexBDA     = ib ? ib->GetDeviceAddress() + u64(r.mesh->GetLod(r.lod).FirstIndex) * sizeof(u32) : 0;
             ge.materialSlot = matSlot;
             // Stride is sizeof(Vertex); bit 31 flags an emissive AREA LIGHT (DI owns its direct lighting,
             // so restir_gi_initial drops its on-hit emission seed). GatherHitGeometry masks bit 31 before >>2.

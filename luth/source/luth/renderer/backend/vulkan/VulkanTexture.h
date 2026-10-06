@@ -13,6 +13,7 @@ namespace Luth
     class VKTexture : public Texture
     {
     public:
+        void SetBudgetBytes(u64 bytes) { m_BudgetBytes = bytes; }   // TextureBudget reservation to release
         VKTexture(u32 width, u32 height, TextureFormat format, const void* data);
         VKTexture(u32 width, u32 height, TextureFormat format, const void* data, const TextureSettings& settings);
         // Pre-baked compressed (BCn) constructor: data = full concatenated mip chain (sizeBytes), mipLevels stored.
@@ -82,6 +83,7 @@ namespace Luth
         u32 m_MipLevels = 1;
         u32 m_ArrayLayers = 1;
         u64 m_UploadBytes = 0; // compressed payload size for the pre-baked upload path (0 = derive w*h*4)
+        u64 m_BudgetBytes = 0; // bytes reserved in TextureBudget (asset textures); released with the texture
         VkImageCreateFlags m_CreateFlags = 0;
         VkImageUsageFlags m_ExtraUsage = 0;
 

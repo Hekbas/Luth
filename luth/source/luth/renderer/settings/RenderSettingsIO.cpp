@@ -4,6 +4,7 @@
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/scene/SceneSerializer.h"
+#include "luth/renderer/resources/TextureBudget.h"
 
 #include <fstream>
 
@@ -118,6 +119,16 @@ namespace Luth
             F(maxRayDistance); F(minLobeAlpha); F(fireflyClamp); F(denoise);
         }
 
+        template<typename J> void Visit(J& j, GeometrySettings& s)
+        {
+            F(gpuDriven); F(occlusion); F(lod); F(lodErrorPixels); F(forceLod); F(hzbDebugBias); F(tlasLodOverride);
+        }
+
+        template<typename J> void Visit(J& j, MemorySettings& s)
+        {
+            F(vramBudgetMB); F(textureBudgetMB);
+        }
+
         template<typename J> void Visit(J& j, EmissiveLightSettings& s)
         {
             F(enabled); F(minPowerLum);
@@ -167,6 +178,8 @@ namespace Luth
         constexpr const char* k_PathTrace   = "pathTrace";
         constexpr const char* k_Reflections = "reflections";
         constexpr const char* k_Emissive    = "emissiveLights";
+        constexpr const char* k_Geometry    = "geometry";
+        constexpr const char* k_Memory      = "memory";
         constexpr const char* k_RenderMode  = "renderMode";
         constexpr const char* k_Harness     = "harness";   // never saved; see HarnessRenderSettings
         constexpr const char* k_Schema      = "schema";
@@ -194,6 +207,8 @@ namespace Luth
             SaveSub(j, k_PathTrace,    rs.GetPathTraceSettings());
             SaveSub(j, k_Reflections,  rs.GetReflectionsSettings());
             SaveSub(j, k_Emissive,     rs.GetEmissiveLightSettings());
+            SaveSub(j, k_Geometry,     rs.GetGeometrySettings());
+            SaveSub(j, k_Memory,       rs.GetMemorySettings());
             j[k_RenderMode] = static_cast<i32>(rs.GetRenderMode());
             SaveSub(j, k_Harness,      HarnessRenderSettings::Get());
             j[k_Schema] = k_SchemaVersion;
@@ -243,6 +258,9 @@ namespace Luth
             LoadSub(j, k_PathTrace,    rs.GetPathTraceSettings());
             LoadSub(j, k_Reflections,  rs.GetReflectionsSettings());
             LoadSub(j, k_Emissive,     rs.GetEmissiveLightSettings());
+            LoadSub(j, k_Geometry,     rs.GetGeometrySettings());
+            LoadSub(j, k_Memory,       rs.GetMemorySettings());
+            TextureBudget::Configure(rs.GetMemorySettings());   // textures finalizing before the next frame see it
             LoadSub(j, k_Harness,      HarnessRenderSettings::Get());
             if (j.contains(k_RenderMode))
                 rs.SetRenderMode(static_cast<RenderMode>(

@@ -12,6 +12,7 @@
 #include "luth/resources/importers/ProjectTextureIndex.h"
 #include "luth/resources/importers/TextureBaker.h"
 #include "luth/resources/importers/ImportReport.h"
+#include "luth/resources/importers/GeometryCook.h"
 #include "luth/resources/importers/AnimationClipImporter.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Skeleton.h"
@@ -1407,6 +1408,21 @@ namespace Luth
         if (settings.MarkDeformable)
             for (auto& m : modelData.Meshes)
                 if (!m.IsSkinned) m.IsDeformable = true;
+
+        // After the deformable flag: deformable meshes keep LOD 0 (their BLAS is refit, not swapped).
+        {
+            LH_PROFILE_SCOPE("CookGeometry");
+            u64 tris0 = 0, trisLod = 0; u32 withLods = 0;
+            for (auto& m : modelData.Meshes)
+            {
+                GeometryCook::Cook(m);
+                tris0 += m.Indices.size() / 3;
+                trisLod += m.LodIndices.size() / 3;
+                withLods += m.Lods.size() > 1 ? 1u : 0u;
+            }
+            LH_LOG(Assets, info, "GeometryCook: '{}' {} meshes, {} with LODs, {} tris at LOD 0, {} in coarser LODs",
+                   source.filename().string(), modelData.Meshes.size(), withLods, tris0, trisLod);
+        }
 
         modelData.Materials = ctx.MaterialUUIDs;
 

@@ -6,11 +6,13 @@
 #include "luth/renderer/resources/Model.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/renderer/backend/vulkan/UploadContext.h"
+#include "luth/renderer/GPUScene.h"
 
 namespace Luth
 {
     void DrawListBuilder::Build(const RenderSnapshot& snapshot,
                                 const std::unordered_map<entt::entity, u32>& entityToSSBOIndex,
+                                const GPUScene& scene,
                                 DrawList& out)
     {
         LH_PROFILE_FUNCTION();
@@ -24,7 +26,7 @@ namespace Luth
         for (const MeshDrawSnapshot& meshSnap : snapshot.meshes)
         {
             // Entities absent from entityToSSBOIndex were skipped by BuildGPUObjectBuffer (over
-            // k_MaxGPUObjects, no GetMesh, etc.); drawing them via indirect would reference stale SSBO slots.
+            // no GetMesh, unready deformed buffer, etc.); drawing them via indirect would reference stale SSBO slots.
             entt::entity entity = static_cast<entt::entity>(meshSnap.entity);
             auto ssboIt = entityToSSBOIndex.find(entity);
             if (ssboIt == entityToSSBOIndex.end()) continue;
@@ -41,7 +43,7 @@ namespace Luth
             if (upFence > uploadDone) continue;
 
             if (ibuf)
-                out.visibleTriCount += ibuf->GetCount() / 3;
+                out.visibleTriCount += mesh->GetDrawRange(scene.LodOf(meshSnap.entity)).indexCount / 3;
 
             DrawCommand dc;
             dc.modelMatrix    = meshSnap.worldMatrix;
@@ -50,6 +52,8 @@ namespace Luth
             dc.meshIndex      = meshSnap.meshIndex;
             dc.entity         = entity;
             dc.gpuObjectIndex = ssboIt->second;
+            dc.lod            = scene.LodOf(meshSnap.entity);   // committed by BuildGPUObjectBuffer this frame
+            dc.range          = mesh->GetDrawRange(dc.lod);
             dc.entityIndex    = ssboIt->second + 1;
 
             Material::RenderMode mode = Material::RenderMode::Opaque;

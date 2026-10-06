@@ -37,7 +37,7 @@ namespace Luth
     class VulkanAllocator
     {
     public:
-        static void Init(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device);
+        static void Init(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, bool memoryBudget = false);
         static void Shutdown();
 
         static VmaAllocator Get();
@@ -71,5 +71,11 @@ namespace Luth
         static void Unmap(VmaAllocation allocation);
 
         static GPUMemoryStats GetStats();
+
+        // VRAM ledger: device-local heaps' usage against the OS budget (VK_EXT_memory_budget when enabled, else
+        // VMA's estimate), refreshed by SetFrameIndex.
+        struct HeapBudget { u64 usage = 0; u64 budget = 0; u64 allocated = 0; };
+        static HeapBudget GetDeviceLocalBudget();
+        static void SetFrameIndex(u32 frame);
     };
 }

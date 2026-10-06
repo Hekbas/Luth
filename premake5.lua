@@ -44,6 +44,7 @@ group "Luth/Extern"
       include "luth/extern/premake5-spirv-cross"
       include "luth/extern/premake5-jolt"
       include "luth/extern/premake5-bc7enc"
+      include "luth/extern/premake5-meshoptimizer"
 group ""
 
 group "Luthien"

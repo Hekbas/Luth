@@ -4,6 +4,7 @@
 #include "luth/core/time/Timer.h"
 #include "luth/core/types/LuthTypes.h"
 
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,7 @@ namespace Luth
     class FrameBenchmark
     {
     public:
-        explicit FrameBenchmark(const HarnessSpec& spec) : m_Spec(spec) {}
+        explicit FrameBenchmark(const HarnessSpec& spec);
 
         // Records one row once warmup is spent. `ready` is false while the scene is still streaming
         // or the camera is unresolved, which holds the window shut so it measures steady state only.
@@ -49,6 +50,14 @@ namespace Luth
             u32 passCount     = 0;
             u32 drawCalls     = 0;
             u32 jobsExecuted  = 0;
+            // --bench-stats: summed graphics-pass pipeline statistics, and the scene view's GPU cull counters
+            // (main list: what the slim G-buffer and forward passes draw).
+            f32 iaPrimitives  = 0.0f;
+            f32 clipPrimitives = 0.0f;
+            f32 fsInvocations = 0.0f;
+            f32 cullItems     = 0.0f;
+            f32 cullEarlyDraws = 0.0f, cullLateDraws = 0.0f, cullMainDraws = 0.0f;
+            f32 cullMainTriangles = 0.0f;
         };
 
         // Per-pass running totals. Resolved positionally because pass order is stable frame to frame,
@@ -61,6 +70,10 @@ namespace Luth
             f32 maxMs   = 0.0f;
             u32 samples = 0;
         };
+
+        // VRAM ledger, captured while the renderer is alive (Write runs after teardown).
+        void CaptureVram();
+        nlohmann::json m_Vram;
 
         HarnessSpec m_Spec;
         std::vector<FrameRow>  m_Rows;

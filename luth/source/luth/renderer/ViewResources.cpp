@@ -738,6 +738,7 @@ namespace Luth
 
     void RenderPipeline::DestroyViewResources(ViewResources& vr)
     {
+        m_Geometry.ReleaseCullView(vr);
         // Pool destruction frees every descriptor set allocated from it.
         for (auto& mip : vr.bloomMip) mip.reset();
         vr.gtaoLinearDepth.reset();

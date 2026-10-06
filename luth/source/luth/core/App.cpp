@@ -112,7 +112,6 @@ namespace Luth
             LH_PROFILE_PLOT("PSO Compiles/Frame", (i64)pso.count);
             LH_PROFILE_PLOT("PSO Compile (ms)",   pso.totalMs);
 
-            LH_PROFILE_PLOT("GPU Objects Dropped",  (i64)GeometrySubsystem::GetDroppedObjectCount());
             LH_PROFILE_PLOT("IO Callback Stalls", (i64)IOThread::GetCallbackStallCount());
 
             const Memory::MemoryTracker::Snapshot mem = Memory::MemoryTracker::GetSnapshot();
@@ -927,6 +926,8 @@ namespace Luth
             else if (std::strcmp(argv[i], "--seq-post-taa") == 0) m_Harness.seqPostTaa = true;
             else if (wantsValue(i, "--seq-dump"))      m_Harness.seqDumpDir  = argv[++i];
             else if (wantsValue(i, "--seq-dump-from")) m_Harness.seqDumpFrom = toU32(argv[++i], 0);
+            else if (wantsValue(i, "--seq-dump-ids"))  m_Harness.seqDumpIdsDir = argv[++i];
+            else if (std::strcmp(argv[i], "--bench-stats") == 0) m_Harness.benchStats = true;
             else if (wantsValue(i, "--shade"))     m_Harness.shadeMode = static_cast<i32>(toU32(argv[++i], 0));
             else if (wantsValue(i, "--dump"))
             {

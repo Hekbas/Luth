@@ -223,8 +223,10 @@ namespace Luth::Memory
         VkBufferCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         info.size  = size;
-        // Pure SSBO (no UNIFORM/VERTEX/INDIRECT); TRANSFER_DST for the one-time zero-clear; BDA for heap parity.
+        // SSBO + INDIRECT (GPU-written draw commands and counts); TRANSFER_DST for the one-time zero-clear; BDA for
+        // heap parity.
         info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                   | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
                    | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
                    | VK_BUFFER_USAGE_TRANSFER_DST_BIT
                    | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;   // readback of persistent buffers (harness, debug)

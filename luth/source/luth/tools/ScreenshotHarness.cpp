@@ -322,12 +322,15 @@ namespace Luth
             // The LDR target ends SHADER_READ_ONLY_OPTIMAL so the editor can sample it, and sceneColor
             // likewise because PostProcess is its last reader; the path tracer's accumulator is a storage
             // image and ends GENERAL. Compute stage on the source covers the storage case.
-            const bool storage = (srcLayout == VK_IMAGE_LAYOUT_GENERAL);
+            const bool storage    = (srcLayout == VK_IMAGE_LAYOUT_GENERAL);
+            const bool attachment = (srcLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);   // EntityID
             VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-            barrier.srcStageMask  = storage ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
-                                            : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            barrier.srcAccessMask = storage ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-                                            : VK_ACCESS_2_SHADER_READ_BIT;
+            barrier.srcStageMask  = storage    ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                                  : attachment ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                                               : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            barrier.srcAccessMask = storage    ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+                                  : attachment ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                                               : VK_ACCESS_2_SHADER_READ_BIT;
             barrier.dstStageMask  = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
             barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
             barrier.oldLayout = srcLayout;
@@ -661,6 +664,22 @@ namespace Luth
             std::error_code ec; std::filesystem::create_directories(m_Spec.seqDumpDir, ec);
             char name[32]; std::snprintf(name, sizeof(name), "frame_%03u.pfm", m_SeqFrame);
             WriteHdrFile(m_Spec.seqDumpDir / name, m_HdrLinear.data(), w, h);
+        }
+        if (!m_Spec.seqDumpIdsDir.empty())
+        {
+            // EntityID ends the frame in COLOR_ATTACHMENT_OPTIMAL (its last writer is a colour attachment).
+            auto* rsI = SystemRegistry::GetSystem<RenderingSystem>();
+            std::vector<u8> raw; u32 iw = 0, ih = 0;
+            if (rsI && Readback(rsI->GetSceneTargets().GetEntityIDBuffer(), 4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, raw, iw, ih))
+            {
+                std::error_code ec; std::filesystem::create_directories(m_Spec.seqDumpIdsDir, ec);
+                char name[32]; std::snprintf(name, sizeof(name), "ids_%03u.bin", m_SeqFrame);
+                std::ofstream f(m_Spec.seqDumpIdsDir / name, std::ios::binary);
+                f.write(reinterpret_cast<const char*>(&iw), 4);
+                f.write(reinterpret_cast<const char*>(&ih), 4);
+                f.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+            }
+            else LH_CORE_ERROR("ScreenshotHarness: EntityID readback failed at sequence frame {}", m_SeqFrame);
         }
         {
             auto* rsH = SystemRegistry::GetSystem<RenderingSystem>();

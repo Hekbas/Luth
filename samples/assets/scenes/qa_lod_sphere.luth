@@ -1,0 +1,127 @@
+{
+    "version": 2,
+    "environment": {
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 0.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        },
+        "exposure": {
+            "ev100": 13.0
+        }
+    },
+    "entities": [
+        {
+            "active": true,
+            "parent": "",
+            "tag": "Camera",
+            "uuid": "fb000000-0000-4000-9000-000000000015",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    4.503086712256116
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.01,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 30.0
+            }
+        },
+        {
+            "active": true,
+            "parent": "",
+            "tag": "Sphere",
+            "uuid": "fb000000-0000-4000-9000-000000000016",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "fb000000-0000-4000-8000-00000000000b",
+                "meshIndex": 0,
+                "modelUUID": "4c5ad301-7125-475e-954d-80c64c38a552"
+            }
+        },
+        {
+            "active": true,
+            "directionalLight": {
+                "cascadeBlendWidth": 0.20000000298023224,
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "debugVisualizeCascades": false,
+                "intensity": 19660.8,
+                "shadowBias": [
+                    0.004999999888241291,
+                    0.00800000037997961,
+                    0.012000000104308128,
+                    0.019999999552965164
+                ],
+                "shadowDistance": 200.0,
+                "shadowNormalBias": [
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "shadowOrthoSize": 200.0,
+                "splitLambda": 0.5,
+                "stabilizeCascades": true
+            },
+            "parent": "",
+            "tag": "Sun",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    -35.0,
+                    35.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-0000000000a1"
+        }
+    ]
+}

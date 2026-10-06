@@ -217,6 +217,25 @@ namespace Luth
         u32 clampStatsTag = 0;
         struct ClampReadout { f64 seen[4] = {}; f64 removed[4] = {}; } clampLatest;
 
+        // GPU-driven culling, owned by GeometrySubsystem (EnsureCullView / ReleaseCullView). Device-local, reserved
+        // tags, view lifetime: visibility history per GPUScene slot, per-item flags, the three compacted command
+        // lists (early, late, main) with their counts, the HZB pyramid, and a host-mapped stats ring.
+        // invariant: commands/counts are imported in IndirectRead (last frame's draws), the rest in
+        // StorageBufferWrite, so the first pass that touches them waits on the previous frame's readers.
+        struct CullView
+        {
+            Memory::GPUSubRegion visibility{}, flags{}, commands{}, counts{}, hzb{}, stats{};
+            u32  visTag = 0, flagsTag = 0, commandsTag = 0, countsTag = 0, hzbTag = 0, statsTag = 0;
+            u32  slotCapacity = 0, itemCapacity = 0, bucketCapacity = 0;
+            u32  hzbW = 0, hzbH = 0, hzbLevels = 0;
+            u32  hzbOffset[16] = {}, hzbLevelW[16] = {}, hzbLevelH[16] = {};
+            bool visWritten = false;   // a late cull has written the history at least once
+            std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> depthSets{};
+            std::array<VkImageView, MAX_FRAMES_IN_FLIGHT>     depthViews{};   // what each set was last written with
+            static constexpr u32 kStatsSlotBytes = 256;
+            struct Readout { u32 draws[3] = {}; u32 triangles[3] = {}; u32 items = 0; bool valid = false; } latest;
+        } cull;
+
         // Per-view previous-frame view-projection; feeds ubo.prevViewProjection for motion vectors.
         // GlobalSubsystem::m_CachedViewProj is shared across views, so multi-view rendering (Scene +
         // Game panel) cross-contaminates the prev-VP. Per-view storage keeps each view's prev-VP
@@ -472,7 +491,7 @@ namespace Luth
         // Allocates this frame's Object + Indirect regions from GPUTaggedPageAllocator, populates them from
         // snapshot, and rewrites Set 5 + cull descriptors. Tagged with the absolute render-frame index so
         // FreeTag(N-2) reclaims them once the GPU has retired the consuming frame.
-        void BuildGPUObjectBuffer(const RenderSnapshot& snapshot);
+        void BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras);
         u32  EnsureMaterialRegistered(std::shared_ptr<Material> material);
 
         // Editor + frame-debugger lookups (RenderingSystem forwards to these).
@@ -541,14 +560,15 @@ namespace Luth
 
         // Per-view resource cache. Entries are owned here; panels call ReleaseViewResources on destruction.
         std::unordered_map<FrameTargets*, ViewResources> m_ViewResources;
+        bool m_VramOverBudgetLogged = false;
 
         // ---- Constants (shared with RS-side callers when needed) ----
     public:
-        static constexpr u32 k_MaxGPUObjects          = 4096;
         static constexpr u32 k_MaxViews               = 2; // scene + game; bump for PIP / reflections later
         static constexpr u32 k_IndirectRegionsPerView = 1;
         static constexpr u32 k_IndirectRegionCount    = k_MaxViews * k_IndirectRegionsPerView;
-        static constexpr u32 k_IndirectRegionStride   = k_MaxGPUObjects;
+        // Per-object indirect regions are GeometrySubsystem::GetIndirectStride() commands apart: the frame's
+        // object capacity, grown with the scene (no fixed object cap).
 
         // Return the cached ViewResources for targets, allocating on first use and rebuilding
         // textures/descriptors on size change. Release* is called from the owning panel's dtor.

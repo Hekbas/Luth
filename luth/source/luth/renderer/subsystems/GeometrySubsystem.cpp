@@ -18,6 +18,7 @@
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
 #include "luth/renderer/backend/vulkan/VulkanAccelerationStructure.h"
+#include "luth/renderer/lighting/EmissiveLight.h"
 #include "luth/core/FrameData.h"
 #include "luth/core/RenderSnapshot.h"
 #include "luth/jobs/JobSystem.h"
@@ -80,6 +81,7 @@ namespace Luth
 
         InitObjectSSBO();
         InitCullPipeline();
+        InitGpuCulling();
     }
 
     const std::vector<u32>& GeometrySubsystem::ResolveFragSpv(const UUID& fragShaderUUID)
@@ -462,6 +464,7 @@ namespace Luth
         // PipelineManagers tear down internally on destruction.
 
         m_CullPipeline.reset();
+        ShutdownGpuCulling();
         if (m_CullDescPool)   { vkDestroyDescriptorPool(device, m_CullDescPool, nullptr); m_CullDescPool = VK_NULL_HANDLE; }
         if (m_CullDescLayout) { vkDestroyDescriptorSetLayout(device, m_CullDescLayout, nullptr); m_CullDescLayout = VK_NULL_HANDLE; }
         m_CullDescSet.fill(VK_NULL_HANDLE);
@@ -551,11 +554,11 @@ namespace Luth
         return slot;
     }
 
-    // Perf observability: meshes dropped last build because the GPU object cap was hit.
-    static std::atomic<u32> s_DroppedObjects{ 0 };
-    u32 GeometrySubsystem::GetDroppedObjectCount() { return s_DroppedObjects.load(std::memory_order_relaxed); }
+    // Render stage only: written once per frame before any view records, read while views record.
+    static u32 s_IndirectStride = 1024;
+    u32 GeometrySubsystem::GetIndirectStride() { return s_IndirectStride; }
 
-    void GeometrySubsystem::BuildGPUObjectBuffer(const RenderSnapshot& snapshot)
+    void GeometrySubsystem::BuildGPUObjectBuffer(const RenderSnapshot& snapshot, std::span<const GPUScene::LodCamera> lodCameras)
     {
         LH_PROFILE_FUNCTION();
         // Allocate fresh regions from the GPU tagged heap. Tag = absolute render-frame index;
@@ -569,19 +572,30 @@ namespace Luth
         const WindSettings& wind = m_Pipeline->GetSystem().GetWindSettings();
 
         auto& heap = Memory::GPUTaggedPageAllocator::Get();
-        const u64 objBytes = static_cast<u64>(RenderPipeline::k_MaxGPUObjects) * sizeof(GPUObjectData);
+        // Capacity follows the snapshot (no object cap), rounded to 1024 so the region size rarely changes.
+        const u32 capacity = std::max(1024u, (static_cast<u32>(snapshot.meshes.size()) + 1023u) & ~1023u);
+        s_IndirectStride = capacity;
+        const u64 objBytes = static_cast<u64>(capacity) * sizeof(GPUObjectData);
         const u64 indBytes = static_cast<u64>(RenderPipeline::k_IndirectRegionCount)
-                           * RenderPipeline::k_IndirectRegionStride
+                           * capacity
                            * sizeof(VkDrawIndexedIndirectCommand);
 
         m_ObjectRegion   = heap.Allocate(jobCtx->GpuCache, objBytes, 16);
         m_IndirectRegion = heap.Allocate(jobCtx->GpuCache, indBytes, 16);
         if (!m_ObjectRegion.buffer || !m_IndirectRegion.buffer) { m_GPUObjectCount = 0; return; }
 
+        // Stable slots for every snapshot row (also rows skipped below while their assets load), so the per-view
+        // visibility history keeps its meaning across frames.
+        m_Scene.BeginFrame(snapshot.sceneEpoch);
+        m_Scene.SetTlasLodOverride(m_Pipeline->GetSystem().GetGeometrySettings().tlasLodOverride);
+        for (const MeshDrawSnapshot& m : snapshot.meshes) m_Scene.Acquire(m.entity);
+        m_Scene.EndFrame();
+        m_ObjBoxMin.resize(capacity);
+        m_ObjBoxMax.resize(capacity);
+
         auto* objectData   = static_cast<GPUObjectData*>(m_ObjectRegion.mappedPtr);
         auto* indirectCmds = static_cast<VkDrawIndexedIndirectCommand*>(m_IndirectRegion.mappedPtr);
         u32   count        = 0;
-        u32   dropped      = 0;   // meshes skipped due to the k_MaxGPUObjects cap (observability)
 
         // Rebuild entity lookup. Index 0 = null sentinel; valid entities start at 1
         // (the geometry pass writes (entityID + 1) so 0 means "background").
@@ -607,8 +621,6 @@ namespace Luth
 
         for (const MeshDrawSnapshot& meshSnap : snapshot.meshes)
         {
-            if (count >= RenderPipeline::k_MaxGPUObjects) { ++dropped; continue; }
-
             auto model = AssetManager::GetAsset<Model>(meshSnap.modelUUID);
             if (!model) continue;
             const auto& meshesData = model->GetMeshesData();
@@ -651,6 +663,20 @@ namespace Luth
                 obj.boundingSphere.w += s * (std::abs(wind.mainBendScale) * height * gust + detail);
             }
 
+            // Cull box (object space): the bind box for rigid rows; the padded or posed sphere's box for deformed
+            // rows, whose vertices leave the bind box.
+            if (meshSnap.isSkinned || meshSnap.isDeformable)
+            {
+                const Vec3 c = Vec3(obj.boundingSphere), r = Vec3(obj.boundingSphere.w);
+                m_ObjBoxMin[count] = Vec4(c - r, 0.0f);
+                m_ObjBoxMax[count] = Vec4(c + r, 0.0f);
+            }
+            else
+            {
+                m_ObjBoxMin[count] = Vec4(aabb.Min, 0.0f);
+                m_ObjBoxMax[count] = Vec4(aabb.Max, 0.0f);
+            }
+
             obj.materialIndex = meshSnap.materialSlot;
             obj.shadeMode     = static_cast<u32>(m_Pipeline->GetSystem().GetShadeMode());
             obj.entityID      = (u32)m_EntityLookup.size();
@@ -659,10 +685,38 @@ namespace Luth
             m_EntityLookup.push_back(entity);
             m_EntityToSSBOIndex[entity] = count;
 
-            auto* ib = std::static_pointer_cast<VKIndexBuffer>(mesh->GetIndexBuffer()).get();
-            obj.indexCount     = ib ? ib->GetCount() : 0;
-            obj.firstIndex     = 0;
-            obj.vertexOffset   = 0;
+            // This frame's LOD, shared by every raster pass and the TLAS. Emitters stay LOD 0: their area-light
+            // triangles come from LOD 0, and a coarser emitter would shadow its own sampled points.
+            u32 lod = 0;
+            {
+                bool emitter = false;
+                if (meshSnap.materialUUID.IsValid())
+                    if (auto mat = AssetManager::GetAsset<Material>(meshSnap.materialUUID))
+                        emitter = IsEmissiveLightMaterial(*mat, meshSnap.isSkinned, meshSnap.isDeformable);
+                const u32 slot = m_Scene.SlotOf(meshSnap.entity);
+                const Vec4 sphere(aabb.Center(), Math::Length(aabb.Extents()));
+                const u32 wanted = m_Scene.SelectLod(slot, *mesh, meshSnap.worldMatrix, sphere, lodCameras,
+                                                     m_Pipeline->GetSystem().GetGeometrySettings(), emitter);
+                // Raster may draw any LOD at once; RT needs its BLAS built. Until it is, keep the previous LOD (or
+                // LOD 0) so raster and the TLAS never disagree.
+                lod = wanted;
+                if (wanted > 0)
+                {
+                    const VKAccelerationStructure* lb = mesh->GetLodBlas(wanted);
+                    if (!lb || !lb->IsBuildRecorded())
+                    {
+                        const u32 prev = m_Scene.PreviousLod(slot);
+                        const VKAccelerationStructure* pb = mesh->GetLodBlas(prev);
+                        lod = (pb && pb->IsBuildRecorded()) ? prev : 0u;
+                    }
+                }
+                m_Scene.CommitLod(slot, lod);
+            }
+            // Pooled geometry: absolute offsets into the bound chunk (deformed meshes keep vertexOffset 0).
+            const MeshDrawRange range = mesh->GetDrawRange(lod);
+            obj.indexCount     = range.indexCount;
+            obj.firstIndex     = range.firstIndex;
+            obj.vertexOffset   = range.vertexOffset;
             // Address the dual-buffer SSBO's previous-bones region for skinned motion vectors.
             // Don't-care for non-skinned draws (their shaders never read bones[]).
             obj.prevBoneOffset = meshSnap.boneOffset + BoneMatrixBuffer::PREV_BLOCK_OFFSET;
@@ -686,25 +740,15 @@ namespace Luth
             VkDrawIndexedIndirectCommand baseCmd{};
             baseCmd.indexCount    = obj.indexCount;
             baseCmd.instanceCount = 1;
-            baseCmd.firstIndex    = 0;
-            baseCmd.vertexOffset  = 0;
+            baseCmd.firstIndex    = obj.firstIndex;
+            baseCmd.vertexOffset  = obj.vertexOffset;
             baseCmd.firstInstance = count;
             for (u32 r = 0; r < RenderPipeline::k_IndirectRegionCount; ++r)
-                indirectCmds[r * RenderPipeline::k_IndirectRegionStride + count] = baseCmd;
+                indirectCmds[r * GeometrySubsystem::GetIndirectStride() + count] = baseCmd;
             count++;
         }
 
         m_GPUObjectCount = count;
-
-        s_DroppedObjects.store(dropped, std::memory_order_relaxed);
-        if (dropped > 0)
-        {
-            static std::atomic<bool> warned{ false };
-            bool expected = false;
-            if (warned.compare_exchange_strong(expected, true))
-                LH_LOG(Renderer, warn, "GPU object cap ({}) exceeded - up to {} draws dropped. Raise k_MaxGPUObjects or add culling/LOD.",
-                             (u32)RenderPipeline::k_MaxGPUObjects, dropped);
-        }
 
         // Atomic-replace the prev-model cache from this frame's snapshot. Reads the ungated
         // snapshot list so entities with transient asset-load issues keep their prev-frame
@@ -819,18 +863,35 @@ namespace Luth
             });
     }
 
-    RG::ResourceHandle GeometrySubsystem::AddDepthPrepass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle)
+    RG::ResourceHandle GeometrySubsystem::AddDepthPrepass(RG::RenderGraph& rg, RG::BufferHandle indirectBufferHandle,
+                                                          const CullHandles* cull, u32 phase, RG::ResourceHandle depthIn)
     {
         LH_PROFILE_FUNCTION();
         struct DepthPrepassData {
             RG::ResourceHandle depthTex;
             RG::BufferHandle   indirectBuf;
+            RG::BufferHandle   cullCommands, cullCounts;
         };
         RG::ResourceHandle depthHandle;
+        // GPU-driven: phase 1 draws the early list into a cleared depth, phase 2 the late list on top of it.
+        const bool gpu = cull && cull->active && phase != 0;
+        const u32  list = phase == 2 ? 1u : 0u;
 
-        rg.AddPass<DepthPrepassData>("DepthPrepass",
+        rg.AddPass<DepthPrepassData>(gpu ? (phase == 2 ? "DepthPrepassLate" : "DepthPrepassEarly") : "DepthPrepass",
             [&](DepthPrepassData& data, RG::RenderPassBuilder& builder)
             {
+                if (gpu)
+                {
+                    data.cullCommands = builder.ReadIndirectBuffer(cull->commands);
+                    data.cullCounts   = builder.ReadIndirectBuffer(cull->counts);
+                }
+                if (gpu && phase == 2)
+                {
+                    data.depthTex = builder.WriteDepth(depthIn, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
+                    data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
+                    depthHandle = data.depthTex;
+                    return;
+                }
                 const auto* view = m_Pipeline->GetCurrentView();
                 RG::TextureDesc depthDesc;
                 depthDesc.name   = "SceneDepth";
@@ -852,7 +913,7 @@ namespace Luth
                 data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
                 depthHandle = data.depthTex;
             },
-            [this](DepthPrepassData& data, RG::RenderPassContext& ctx)
+            [this, gpu, list](DepthPrepassData& data, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -889,6 +950,24 @@ namespace Luth
                 vkCmdSetScissor(cmd, 0, 1, &scissor);
 
                 bool currentSkinned = false;
+
+                if (gpu)
+                {
+                    // Opaque buckets only; the static pipeline is bound above.
+                    DrawBucketList(cmd, *m_Pipeline->GetCurrentViewResources(), list, false, [&](const CullBucket& b) {
+                        if (b.deformed && !m_DepthPrepassSkinnedPipeline) return false;
+                        if (b.deformed != currentSkinned)
+                        {
+                            currentSkinned = b.deformed;
+                            VKPipeline* p = currentSkinned ? m_DepthPrepassSkinnedPipeline.get() : m_DepthPrepassPipeline.get();
+                            p->Bind(cmd);
+                            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->GetLayout(), 0, 6, sets, 0, nullptr);
+                        }
+                        return true;
+                    });
+                    sys.GetFrameDebugger().EndCapturePass();
+                    return;
+                }
 
                 // Opaque-only: cutouts/transparents write their depth in GeometryPass.
                 for (const auto& dc : sys.GetDrawList().opaque)
@@ -927,7 +1006,7 @@ namespace Luth
                     vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                     const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));
@@ -956,8 +1035,10 @@ namespace Luth
 
     SlimGBufferOutput GeometrySubsystem::AddSlimGBufferPass(RG::RenderGraph& rg,
                                                             RG::BufferHandle indirectBufferHandle,
-                                                            RG::ResourceHandle sceneDepth)
+                                                            RG::ResourceHandle sceneDepth,
+                                                            const CullHandles* cull)
     {
+        const bool gpu = cull && cull->active;
         LH_PROFILE_FUNCTION();
         struct SlimGBufferData {
             RG::ResourceHandle normalTex;
@@ -967,6 +1048,7 @@ namespace Luth
             RG::ResourceHandle specularF0Tex;
             RG::ResourceHandle depthTex;
             RG::BufferHandle   indirectBuf;
+            RG::BufferHandle   cullCommands, cullCounts;
         };
         SlimGBufferOutput output;
 
@@ -1011,6 +1093,11 @@ namespace Luth
                 // are preserved bit-for-bit.
                 data.depthTex    = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
                 data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
+                if (gpu)
+                {
+                    data.cullCommands = builder.ReadIndirectBuffer(cull->commands);
+                    data.cullCounts   = builder.ReadIndirectBuffer(cull->counts);
+                }
 
                 output.normal     = data.normalTex;
                 output.roughness  = data.roughnessTex;
@@ -1018,7 +1105,7 @@ namespace Luth
                 output.materialID = data.materialIDTex;
                 output.specularF0 = data.specularF0Tex;
             },
-            [this](SlimGBufferData& data, RG::RenderPassContext& ctx)
+            [this, gpu](SlimGBufferData& data, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -1055,6 +1142,31 @@ namespace Luth
                 vkCmdSetScissor(cmd, 0, 1, &scissor);
 
                 bool currentSkinned = false;
+
+                if (gpu)
+                {
+                    // Main list: opaque buckets (EQUAL against the prepass depth), then cutout buckets.
+                    const ViewResources& vr = *m_Pipeline->GetCurrentViewResources();
+                    VKPipeline* boundPipe = m_SlimGBufferPipeline.get();
+                    auto bindFor = [&](VKPipeline* staticPipe, VKPipeline* deformedPipe) {
+                        return [&, staticPipe, deformedPipe](const CullBucket& b) {
+                            VKPipeline* want = b.deformed ? deformedPipe : staticPipe;
+                            if (!want) return false;
+                            if (want != boundPipe)
+                            {
+                                boundPipe = want;
+                                want->Bind(cmd);
+                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want->GetLayout(), 0, 6, sets, 0, nullptr);
+                            }
+                            return true;
+                        };
+                    };
+                    DrawBucketList(cmd, vr, 2, false, bindFor(m_SlimGBufferPipeline.get(), m_SlimGBufferSkinnedPipeline.get()));
+                    if (m_SlimGBufferCutoutPipeline)
+                        DrawBucketList(cmd, vr, 2, true, bindFor(m_SlimGBufferCutoutPipeline.get(), m_SlimGBufferCutoutSkinnedPipeline.get()));
+                    sys.GetFrameDebugger().EndCapturePass();
+                    return;
+                }
 
                 // Opaque pass: EQUAL against prepass depth, no depth write. Cutout follows in its own
                 // loop below (writes depth + alpha-tests). See arch/rendering-pipeline.md.
@@ -1094,7 +1206,7 @@ namespace Luth
                     vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                     const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                    const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                    const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                     VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                     vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                         sizeof(VkDrawIndexedIndirectCommand));
@@ -1154,7 +1266,7 @@ namespace Luth
                         vkCmdBindIndexBuffer(cmd, ib->GetVulkanBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
                         const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                        const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                        const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                         VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                         vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                             sizeof(VkDrawIndexedIndirectCommand));
@@ -1190,8 +1302,10 @@ namespace Luth
                                                       RG::ResourceHandle diHandle,
                                                       RG::ResourceHandle giDIHandle,
                                                       RG::ResourceHandle reflHandle,
-                                                      RG::ResourceHandle diSpecHandle)
+                                                      RG::ResourceHandle diSpecHandle,
+                                                      const CullHandles* cull)
     {
+        const bool gpu = cull && cull->active;
         LH_PROFILE_FUNCTION();
         struct GeometryPassData {
             RG::ResourceHandle outputTex;
@@ -1204,6 +1318,7 @@ namespace Luth
             RG::ResourceHandle reflHandle;
             RG::ResourceHandle diSpecHandle;
             RG::BufferHandle   indirectBuf;
+            RG::BufferHandle   cullCommands, cullCounts;
         };
         GeometryOutput output;
 
@@ -1283,12 +1398,17 @@ namespace Luth
                     data.diSpecHandle = builder.Read(diSpecHandle);
 
                 data.indirectBuf = builder.ReadIndirectBuffer(indirectBufferHandle);
+                if (gpu)
+                {
+                    data.cullCommands = builder.ReadIndirectBuffer(cull->commands);
+                    data.cullCounts   = builder.ReadIndirectBuffer(cull->counts);
+                }
 
                 output.color    = data.outputTex;
                 output.depth    = data.depthTex;
                 output.entityID = data.entityIDTex;
             },
-            [this](GeometryPassData& data, RG::RenderPassContext& ctx)
+            [this, gpu](GeometryPassData& data, RG::RenderPassContext& ctx)
             {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 auto& sys = m_Pipeline->GetSystem();
@@ -1374,7 +1494,7 @@ namespace Luth
                         // GPU cull sets instanceCount=0 for culled draws. gl_BaseInstance =
                         // dc.gpuObjectIndex; shader reads objects[gl_BaseInstance] via Set 5.
                         const u32 viewBaseRegion = m_Pipeline->GetCurrentView()->viewIndex * RenderPipeline::k_IndirectRegionsPerView;
-                        const u32 cmdIndex = viewBaseRegion * RenderPipeline::k_IndirectRegionStride + dc.gpuObjectIndex;
+                        const u32 cmdIndex = viewBaseRegion * GeometrySubsystem::GetIndirectStride() + dc.gpuObjectIndex;
                         VkDeviceSize indirectOffset = m_IndirectRegion.offset + cmdIndex * sizeof(VkDrawIndexedIndirectCommand);
                         vkCmdDrawIndexedIndirect(cmd, m_IndirectRegion.buffer, indirectOffset, 1,
                             sizeof(VkDrawIndexedIndirectCommand));
@@ -1400,8 +1520,30 @@ namespace Luth
                 };
 
                 // Transparent moved to TransparencySubsystem's pass after skybox + fog composite.
-                DrawBatch(sys.GetDrawList().opaque, Material::RenderMode::Opaque);
-                DrawBatch(sys.GetDrawList().cutout, Material::RenderMode::Cutout);
+                if (gpu)
+                {
+                    // Main list, one indirect-count draw per bucket; a bucket is exactly one forward pipeline.
+                    const ViewResources& vr = *m_Pipeline->GetCurrentViewResources();
+                    for (const bool cutout : { false, true })
+                    {
+                        const Material::RenderMode mode = cutout ? Material::RenderMode::Cutout : Material::RenderMode::Opaque;
+                        DrawBucketList(cmd, vr, 2, cutout, [&](const CullBucket& b) {
+                            const UUID keyUUID = b.frag.IsValid() ? b.frag : pbrUUID;
+                            const std::vector<u32>& fragSpv = ResolveFragSpv(b.frag);
+                            VKPipeline* p = b.deformed
+                                ? m_GeoSkinnedPipelineManager.GetOrCreate(keyUUID, mode, b.cullMode, polyMode, m_PBRSkinnedVertSpv, fragSpv)
+                                : m_GeoPipelineManager.GetOrCreate       (keyUUID, mode, b.cullMode, polyMode, m_PBRVertSpv,        fragSpv);
+                            if (!p) return false;
+                            p->Bind(cmd);
+                            return true;
+                        });
+                    }
+                }
+                else
+                {
+                    DrawBatch(sys.GetDrawList().opaque, Material::RenderMode::Opaque);
+                    DrawBatch(sys.GetDrawList().cutout, Material::RenderMode::Cutout);
+                }
 
                 // Shaded wireframe: redraw opaque + cutout as flat lines over the lit fill. LEQUAL depth
                 // against the prepass depth hides occluded edges; reuses the bound Sets 0-5 + indirect draws.
@@ -1437,7 +1579,8 @@ namespace Luth
                             // Direct draw (not indirect): firstInstance = gpuObjectIndex feeds gl_BaseInstance
                             // so the VS reads objects[idx]. Skips GPU cull (minor overdraw, fine for a debug
                             // overlay) and stays independent of which indirect region a draw list lives in.
-                            vkCmdDrawIndexed(cmd, ib->GetCount(), 1, 0, 0, dc.gpuObjectIndex);
+                            vkCmdDrawIndexed(cmd, dc.range.indexCount, 1, dc.range.firstIndex, dc.range.vertexOffset,
+                                             dc.gpuObjectIndex);
                         }
                     };
                     DrawOverlay(sys.GetDrawList().opaque);

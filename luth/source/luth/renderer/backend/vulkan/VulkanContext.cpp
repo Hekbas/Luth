@@ -2,6 +2,7 @@
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanAllocator.h"
 #include "luth/renderer/backend/vulkan/UploadContext.h"
+#include "luth/renderer/backend/vulkan/GeometryPool.h"
 #include "luth/renderer/backend/vulkan/GpuCheckpoint.h"
 #include "luth/renderer/backend/vulkan/AftermathCrashTracker.h"
 #include "luth/core/diagnostics/Log.h"
@@ -98,6 +99,7 @@ namespace Luth
         // device are still alive.
         UploadContext::Shutdown();
         s_Instance->m_ResourceCache.Shutdown();
+        GeometryPool::Get().Shutdown();
         s_Instance->m_BindlessSet.Shutdown();
         VulkanAllocator::Shutdown();
         s_Instance->ShutdownGpuProfilerContexts();  // destroys the Tracy query pools while the device is alive
@@ -617,6 +619,10 @@ namespace Luth
         deviceFeatures.shaderInt64 = VK_TRUE;
         deviceFeatures.shaderInt16 = VK_TRUE;
         deviceFeatures.fragmentStoresAndAtomics = VK_TRUE;
+        // GPU-driven draws: per-object indirect commands carry firstInstance = object index, and the culled
+        // main passes issue one count-sourced multi-draw per pipeline bucket (drawIndirectCount below).
+        deviceFeatures.multiDrawIndirect         = VK_TRUE;
+        deviceFeatures.drawIndirectFirstInstance = VK_TRUE;
         // Per-pass GPU pipeline statistics (overdraw / geometry counts) for the editor profiler, enabled
         // only when supported; spanning secondary cmd buffers also needs inheritedQueries. GPUTimerPool gates
         // collection on SupportsPipelineStats(), so an unsupported GPU degrades cleanly to timing-only.
@@ -658,6 +664,7 @@ namespace Luth
 
         // Float16 pairs with the base shaderInt16 above; the half-packed reservoirs declare both.
         features12.shaderFloat16 = VK_TRUE;
+        features12.drawIndirectCount = VK_TRUE;
 
         // Vulkan 1.3 Features (Dynamic Rendering, Synchronization2)
         VkPhysicalDeviceVulkan13Features features13{};
@@ -719,6 +726,13 @@ namespace Luth
                 if (strcmp(e.extensionName, name) == 0) return true;
             return false;
         };
+
+        // Real per-heap usage and OS budget for the VRAM ledger (VMA reads it); estimated from heap sizes without it.
+        if (hasDeviceExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
+        {
+            deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            m_MemoryBudgetAvailable = true;
+        }
 
         // Optional diagnostic (NV-only): localizes the failing GPU command after TDR.
         // Absence is a soft-fail (the dump path checks HasCheckpoints() before invoking).
@@ -861,7 +875,7 @@ namespace Luth
 
     void VulkanContext::InitAllocator()
     {
-        VulkanAllocator::Init(m_Instance, m_PhysicalDevice, m_Device);
+        VulkanAllocator::Init(m_Instance, m_PhysicalDevice, m_Device, m_MemoryBudgetAvailable);
         m_Allocator = VulkanAllocator::Get();
     }
 
