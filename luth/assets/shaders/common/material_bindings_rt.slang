@@ -79,6 +79,7 @@ public HitSurface FetchHitSurface(GtGeomEntry* geomTable, uint customIndex, uint
     s.anisotropy = mi.anisotropy;  s.anisotropyRotation = mi.anisotropyRotation;
     s.specular = mi.specular;
     s.transmission = mi.transmission;  s.ior = mi.ior;
+    s.thinWalled = (m.flags & FLAG_THIN_WALLED) != 0u;  s.thickness = max(mi.thickness, 0.0);
     s.attenuationColor = mi.attenuationColor;  s.attenuationDistance = mi.attenuationDistance;
     s.sheenColor = mi.sheenColor;  s.sheenRoughness = mi.sheenRoughness;
     s.subsurfaceColor = mi.subsurfaceColor;  s.subsurfaceRadius = mi.subsurfaceRadius;  s.subsurfaceThickness = mi.subsurfaceThickness;
@@ -150,4 +151,7 @@ public struct RtAlphaConfirm : IAlphaConfirm
 {
     public GtGeomEntry* geomTable;
     public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
+    public GtGeomEntry* GeomTable() { return geomTable; }
+    public GPUMaterialData MaterialAt(uint slot) { return gMaterials[slot]; }
+    public float4 TexelLod0(uint texIndex, float2 uv) { return gTextures[NonUniformResourceIndex(texIndex)].SampleLevel(uv, 0.0); }
 }

@@ -314,6 +314,7 @@ namespace Luth
         // stride} from the table to shade the secondary hit's real material. see arch/rendering-pipeline.md
         std::vector<VkAccelerationStructureInstanceKHR> packed;
         std::vector<GPUGeometryEntry>                   geomEntries;
+        bool anyTransmissive = false;
         packed.reserve(instances.size());
         geomEntries.reserve(instances.size());
         for (const auto& inst : instances)
@@ -354,6 +355,7 @@ namespace Luth
             vkInst.transform                              = ToVkTransform(inst.worldMatrix);
             vkInst.instanceCustomIndex                    = static_cast<u32>(packed.size()) & 0x00FFFFFFu;
             vkInst.mask                                   = (transparent || transmits) ? kVisGlass : kVisSolid;
+            anyTransmissive = anyTransmissive || transmits;
             vkInst.instanceShaderBindingTableRecordOffset = 0;
             // Cutout and blended surface as candidates for the shader's coverage test; the rest auto-confirm.
             vkInst.flags                                  = (cutout || transparent)
@@ -390,6 +392,7 @@ namespace Luth
         result.instanceHash  = hash;
         result.instanceCount = static_cast<u32>(packed.size());
         result.blasReadyGen  = blasReadyGen;
+        result.hasTransmissive = anyTransmissive;
 
         if (packed.empty())
         {

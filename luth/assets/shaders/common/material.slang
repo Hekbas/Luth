@@ -32,6 +32,8 @@ public static const uint FLAG_HAS_SUBSURFACE = (1u << 5);
 public static const uint FLAG_HAS_THICKNESS  = (1u << 7);
 // Blended (Transparent/Fade) render mode: rays see it with probability = coverage (BlendCoverage), shadows never.
 public static const uint FLAG_ALPHA_BLEND    = (1u << 24);
+// Thin-walled transmission: a sheet crossed straight (no refraction, no medium), tinted by the base colour.
+public static const uint FLAG_THIN_WALLED    = (1u << 25);
 public static const uint UV_SHIFT_DIFFUSE    = 16u;
 public static const uint UV_SHIFT_NORMAL     = 18u;
 public static const uint UV_SHIFT_METALROUGH = 20u;
@@ -315,7 +317,9 @@ public struct HitSurface
     public float  tSign;      // bitangent handedness
     public bool   hasTangent;
     public float  clearcoat, clearcoatRoughness, anisotropy, anisotropyRotation;
-    public float  transmission, ior;   // glass thickness unused at RT hits (medium absorption uses the geometric ray length)
+    public float  transmission, ior;   // closed glass absorbs over the geometric ray length; a thin sheet over thickness
+    public bool   thinWalled;          // FLAG_THIN_WALLED: crossed straight, tinted, never enters a medium
+    public float  thickness;           // thin sheet thickness (world units)
     public float3 attenuationColor;
     public float  attenuationDistance;
     public float3 sheenColor;

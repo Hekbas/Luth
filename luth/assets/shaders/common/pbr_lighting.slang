@@ -49,10 +49,10 @@ public float3 EvalClusteredLights<A : IAlphaConfirm>(A alpha, float4 fragCoord, 
         l.radius = 0.0;
         LightSample    ls  = EvalLocalLight(l, 0u, worldPos);
         if (all(ls.Li <= 0.0) || dot(s.N, ls.L) <= 0.0) continue;
-        if ((l.flags & LOCAL_LIGHT_CAST_SHADOWS) != 0u
-            && !Visible(alpha, worldPos, s.N, ls.L, ShadowTMax(false, ls.dist)))
-            continue;
-        Lo += EvalSurfBRDFTimesNdotL(ls.L, ls.Li, V, s);
+        float3 T = ((l.flags & LOCAL_LIGHT_CAST_SHADOWS) != 0u)
+                 ? Transmittance(alpha, worldPos, s.N, ls.L, ShadowTMax(false, ls.dist)) : float3(1.0);
+        if (all(T <= 0.0)) continue;
+        Lo += EvalSurfBRDFTimesNdotL(ls.L, ls.Li * T, V, s);
     }
     return Lo;
 }

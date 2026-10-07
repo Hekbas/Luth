@@ -74,6 +74,8 @@ namespace Luth
         m_GPUData.flags |= (m_GraphVariant & 0xFFu) << 8;
         // bit 24: blended coverage (rays test it stochastically; shadow rays never see the instance).
         if (m_RenderMode == RenderMode::Transparent || m_RenderMode == RenderMode::Fade) m_GPUData.flags |= (1u << 24);
+        // bit 25: thin-walled transmission (only meaningful while the material transmits).
+        if (m_ThinWalled && m_GPUData.transmission > 0.0f) m_GPUData.flags |= (1u << 25);
     }
 
     // v2: colour factors are linear and the emissive strength is luminance in nits (factor x strength); graph
@@ -169,6 +171,7 @@ namespace Luth
         if (m_GPUData.ior != 1.5f)                json["ior"] = m_GPUData.ior;
         if (m_GPUData.transmission != 0.0f)       json["transmission"] = m_GPUData.transmission;
         if (m_GPUData.thickness != 0.0f)          json["thickness"] = m_GPUData.thickness;
+        if (m_GPUData.transmission != 0.0f)       json["thinWalled"] = m_ThinWalled;
         const Vec4& att = m_GPUData.attenuation;
         if (att.x != 1.0f || att.y != 1.0f || att.z != 1.0f || att.w != 0.0f)
             json["attenuation"] = { att.x, att.y, att.z, att.w };
@@ -338,6 +341,8 @@ namespace Luth
         m_GPUData.ior          = json.value("ior", 1.5f);
         m_GPUData.transmission = json.value("transmission", 0.0f);
         m_GPUData.thickness    = json.value("thickness", 0.0f);
+        // Absent = thin-walled: every pane authored before the mode existed is an open sheet, not a closed volume.
+        m_ThinWalled           = json.value("thinWalled", true);
         if (json.contains("attenuation") && json["attenuation"].is_array() && json["attenuation"].size() == 4)
             m_GPUData.attenuation = Vec4(json["attenuation"][0], json["attenuation"][1],
                                          json["attenuation"][2], json["attenuation"][3]);

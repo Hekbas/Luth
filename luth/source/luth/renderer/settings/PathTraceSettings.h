@@ -17,5 +17,8 @@ namespace Luth
         // metric would then blame on the realtime renderer. Costs samples, so it is not the default.
         f32  fireflyClamp    = 20.0f;
         bool accumulate      = true;  // progressive accumulation; off = single-frame (noisy) preview
+        // Debug: next-event estimation. Off, lights are reached only by BSDF sampling (no MIS, no glass partition),
+        // an estimator independent of the shadow-ray transmittance the realtime path shares with NEE.
+        bool nee             = true;
     };
 }

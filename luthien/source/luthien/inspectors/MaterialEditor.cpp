@@ -473,6 +473,8 @@ namespace Luth
                 if (UI::BeginProperties("TransProps")) {
                     float tr = material.GetTransmission();
                     if (UI::Property("Transmission", tr, 0.01f, 0.0f, 1.0f)) { material.SetTransmission(tr); material.MarkDirty(); }
+                    bool thin = material.GetThinWalled();
+                    if (UI::Property("Thin Walled", thin)) { material.SetThinWalled(thin); material.MarkDirty(); }
                     float th = material.GetThickness();
                     if (UI::Property("Glass Thickness", th, 0.01f, 0.0f, 100.0f)) { material.SetThickness(th); material.MarkDirty(); }
                     Vec4 ac(material.GetAttenuationColor(), 1.0f);

@@ -77,6 +77,8 @@ namespace Luth
         // the TLAS, so it pairs with whatever GetTlas() returns from the same m_LastResult. Zero before
         // the first real build (only the empty TLAS exists -> all rays miss -> table never deref'd).
         VkDeviceAddress GetGeometryTableBDA() const { return m_LastResult.geomTableBDA; }
+        // The bound TLAS holds a transmissive instance, so shadow rays run the coloured-transmittance query.
+        bool HasTransmissive() const { return m_LastResult.tlas != VK_NULL_HANDLE && m_LastResult.hasTransmissive; }
 
         // invariant: a pass that ray-queries the TLAS reads this token, or it can trace an unbuilt TLAS.
         RG::BufferHandle GetTlasToken() const;

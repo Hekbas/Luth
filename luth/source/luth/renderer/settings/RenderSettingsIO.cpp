@@ -110,7 +110,7 @@ namespace Luth
 
         template<typename J> void Visit(J& j, PathTraceSettings& s)
         {
-            F(samplesPerFrame); F(maxBounces); F(rrStartDepth); F(fireflyClamp); F(accumulate);
+            F(samplesPerFrame); F(maxBounces); F(rrStartDepth); F(fireflyClamp); F(accumulate); F(nee);
         }
 
         template<typename J> void Visit(J& j, ReflectionsSettings& s)

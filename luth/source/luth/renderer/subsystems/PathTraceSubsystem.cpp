@@ -37,7 +37,7 @@ namespace Luth
             f32   fireflyClamp;
             f32   pad0;
             u32   envReady;          // 1 = IBL prefiltered env bound (else ray-miss returns black)
-            u32   pad1;
+            u32   nee;               // 1 = next-event estimation (debug off: BSDF sampling only)
             u64   geomTableBDA;      // secondary-hit material fetch (paired with the bound TLAS)
         };
         static_assert(sizeof(PtPC) == 112, "PtPC must match path_trace.comp push_constant");
@@ -225,6 +225,7 @@ namespace Luth
         h = mix(h, static_cast<u64>(s.rrStartDepth));
         h = mixF(h, s.fireflyClamp);
         h = mix(h, s.accumulate ? 1ull : 0ull);
+        h = mix(h, s.nee ? 1ull : 0ull);
         return h;
     }
 
@@ -268,6 +269,7 @@ namespace Luth
         pc.reset           = reset ? 1u : 0u;
         pc.fireflyClamp    = s.fireflyClamp;
         pc.envReady        = m_Pipeline->GetLighting().IsIBLReady() ? 1u : 0u;
+        pc.nee             = s.nee ? 1u : 0u;
         // Geometry-table BDA read at preflight, paired with the same m_LastResult that binds Set 0 b6,
         // so the table can't desync from the bound TLAS. Zero before the first real build (all rays miss).
         pc.geomTableBDA    = m_Pipeline->GetRt().GetGeometryTableBDA();

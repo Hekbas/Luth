@@ -302,6 +302,10 @@ namespace Luth
         void SetTransmission(f32 v) { m_GPUData.transmission = v; }
         f32  GetThickness() const { return m_GPUData.thickness; }
         void SetThickness(f32 v) { m_GPUData.thickness = v; }
+        // Thin-walled: the surface is a two-sided sheet of the authored thickness (a pane modelled as one quad), so
+        // light crosses it straight and tinted by the base colour instead of refracting into a closed volume.
+        bool GetThinWalled() const { return m_ThinWalled; }
+        void SetThinWalled(bool v) { m_ThinWalled = v; }
         Vec3 GetAttenuationColor() const { return Vec3(m_GPUData.attenuation); }
         void SetAttenuationColor(const Vec3& c) { m_GPUData.attenuation.x = c.x; m_GPUData.attenuation.y = c.y; m_GPUData.attenuation.z = c.z; }
         f32  GetAttenuationDistance() const { return m_GPUData.attenuation.w; }
@@ -354,6 +358,7 @@ namespace Luth
         UUID m_GraphPreviewShaderUUID = UUID::Invalid();  // editor preview consumer; invalid = stock Lambert
         MaterialGraph m_Graph;                      // authoring source; empty = plain material
         u32 m_GraphVariant = 0;                     // RT eval-variant (0 = stock); packed into flags 8-15
+        bool m_ThinWalled = true;                   // flags bit 25 while transmissive; closed-volume glass opts out
         std::vector<Vec4> m_GraphParams;            // codegen-ordered graph constants (gMatParams upload source)
         std::vector<u32>  m_GraphTexSlots;          // canonical slot -> declared-texture property id (structure-derived)
         std::vector<u32>  m_GraphTexParams;         // per-frame resolved bindless indices (gMatTexParams upload source)

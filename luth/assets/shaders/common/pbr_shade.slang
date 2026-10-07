@@ -20,7 +20,7 @@ struct GTAOUBO
 [[vk::binding(5, 0)]] ConstantBuffer<GTAOUBO> gtao;
 
 // Set 3 b4-b8: opaque-depth-coupled screen-space inputs (b0-b3 lights/cluster/shadow via pbr_lighting).
-[[vk::binding(4, 3)]] Sampler2D sunShadowMask;   // RT sun-shadow visibility (R8)
+[[vk::binding(4, 3)]] Sampler2D sunShadowMask;   // RT sun-shadow visibility (RGBA8, rgb = glass transmittance)
 [[vk::binding(5, 3)]] Sampler2D diIrradiance;    // demodulated DI diffuse irradiance
 [[vk::binding(6, 3)]] Sampler2D giIrradiance;    // demodulated GI indirect-diffuse irradiance
 [[vk::binding(7, 3)]] Sampler2D reflRadiance;    // demodulated RT reflection radiance
@@ -48,10 +48,10 @@ public struct FOut
     [[vk::location(1)]] public uint   entityID : SV_Target1;
 };
 
-// Sun visibility: the per-view ray-traced R8 mask at screen UV (1 when the sun casts no shadows).
-float SunShadow(float2 uv)
+// Sun visibility: the per-view ray-traced mask at screen UV, coloured by glass (1 when the sun casts no shadows).
+float3 SunShadow(float2 uv)
 {
-    return (ubo.rtShadowParams.x < 0.5) ? 1.0 : sunShadowMask.Sample(uv).r;
+    return (ubo.rtShadowParams.x < 0.5) ? float3(1.0) : sunShadowMask.Sample(uv).rgb;
 }
 
 // Shade a decoded surface. The caller supplies MaterialInputs (stock or graph-decoded) + the raw material
@@ -197,8 +197,7 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     // Debug: the raw sun-shadow mask (ShadeMode::SunShadowMask).
     if (i.shadeMode == 16u)
     {
-        const float vis = SunShadow(screenUv);
-        o.color = float4(vis, vis, vis, 1.0);
+        o.color = float4(SunShadow(screenUv), 1.0);
         return o;
     }
 

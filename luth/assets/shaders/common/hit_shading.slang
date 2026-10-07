@@ -32,17 +32,21 @@ public float3 HitDirectLighting(ByteAddressBuffer lb, GtGeomEntry* geomTable, fl
         uint lightIndex; uint uvPacked; float invSourcePdf;
         DrawLightCandidate(lb, seed, lightIndex, uvPacked, invSourcePdf);
         LightSample ls = ReSampleLight(lb, lightIndex, uvPacked, x);
-        if (invSourcePdf > 0.0 && dot(hs.ns, ls.L) > 0.0
-            && (!LightCastsShadow(lb, lightIndex)
-                || VisibleFromHit(alpha, x, hs.ng, ls.L, ShadowTMaxFromHit(LightSampleIsArea(lb, lightIndex), ls.dist))))
-            Lo += EvalSurfBRDFTimesNdotL(ls.L, ls.Li, V, surf) * invSourcePdf;
+        if (invSourcePdf > 0.0 && dot(hs.ns, ls.L) > 0.0)
+        {
+            float3 T = LightCastsShadow(lb, lightIndex)
+                     ? TransmittanceFromHit(alpha, x, hs.ng, ls.L, ShadowTMaxFromHit(LightSampleIsArea(lb, lightIndex), ls.dist))
+                     : float3(1.0);
+            Lo += EvalSurfBRDFTimesNdotL(ls.L, ls.Li * T, V, surf) * invSourcePdf;
+        }
     }
     DirectionalLightData dl = LoadDirLight(lb);
     if (dl.intensity > 0.0)
     {
         float3 Lsun = normalize(-dl.direction);
-        if (dot(hs.ns, Lsun) > 0.0 && VisibleFromHit(alpha, x, hs.ng, Lsun, 1.0e30))
-            Lo += EvalSurfBRDFTimesNdotL(Lsun, dl.color * dl.intensity, V, surf);
+        if (dot(hs.ns, Lsun) > 0.0)
+            Lo += EvalSurfBRDFTimesNdotL(Lsun, dl.color * dl.intensity * TransmittanceFromHit(alpha, x, hs.ng, Lsun, 1.0e30),
+                                         V, surf);
     }
     return Lo;
 }
@@ -56,5 +60,5 @@ public float3 HitSkyLighting(GtGeomEntry* geomTable, float3 x, float3 V, HitSurf
     float3 dir; float3 tp = float3(1.0); bool transmitted; float pdf;
     if (!SampleBSDF(V, hs, surf, lp, seed, dir, tp, transmitted, pdf) || transmitted) return float3(0.0);
     RtAlphaConfirm alpha; alpha.geomTable = geomTable;
-    return VisibleFromHit(alpha, x, hs.ng, dir, 1.0e30) ? tp * SkyRadiance(dir) : float3(0.0);
+    return tp * TransmittanceFromHit(alpha, x, hs.ng, dir, 1.0e30) * SkyRadiance(dir);
 }

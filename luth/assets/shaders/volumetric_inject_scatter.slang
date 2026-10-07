@@ -130,8 +130,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (dl.intensity > 0.0 && dl.volumetricScale > 0.0)
     {
         const float3 Ls = normalize(-dl.direction);
-        if (ubo.rtShadowParams.x < 0.5 || VisibleFrom(alpha, x, Ls, 1.0e30))   // x = the sun casts shadows
-            J += dl.color * dl.intensity * dl.volumetricScale * SunTransmittance(x) * PhaseHG(dot(Ls, v), g);
+        const float3 Ts = (ubo.rtShadowParams.x < 0.5) ? float3(1.0) : TransmittanceFrom(alpha, x, Ls, 1.0e30);
+        J += dl.color * dl.intensity * dl.volumetricScale * Ts * SunTransmittance(x) * PhaseHG(dot(Ls, v), g);
     }
 
     // Local lights: RIS with target = luminance of the unshadowed contribution. Cluster lights are enumerated
@@ -182,9 +182,10 @@ void main(uint3 tid : SV_DispatchThreadID)
             }
             const LightSample ls = ReSampleLight(g_Lights, selIndex, uvShade, x);
             const bool isArea = LightSampleIsArea(g_Lights, selIndex);
-            if (!LightCastsShadow(g_Lights, selIndex) || VisibleFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)))
-                J += ls.Li * SegmentTransmittance(x, x + ls.L * ls.dist) * scale * PhaseHG(dot(ls.L, v), g)
-                   * (wSum / selTarget);
+            const float3 Tl = LightCastsShadow(g_Lights, selIndex)
+                            ? TransmittanceFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)) : float3(1.0);
+            J += ls.Li * Tl * SegmentTransmittance(x, x + ls.L * ls.dist) * scale * PhaseHG(dot(ls.L, v), g)
+               * (wSum / selTarget);
         }
     }
 
@@ -193,8 +194,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (ubo.fogScatter.w > 0.0 && SkyReady())
     {
         const float3 Lsky = SamplePhaseHG(v, g, float2(RandFromSeed(seed), RandFromSeed(seed)));
-        if (VisibleFrom(alpha, x, Lsky, 1.0e30))
-            J += SkyRadiance(Lsky) * ubo.fogScatter.w;
+        J += SkyRadiance(Lsky) * TransmittanceFrom(alpha, x, Lsky, 1.0e30) * ubo.fogScatter.w;
     }
 
     // Clamped below fp16 max: one overflowing froxel would otherwise stay in the history until a view reset.

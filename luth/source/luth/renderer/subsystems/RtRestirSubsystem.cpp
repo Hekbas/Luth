@@ -28,8 +28,9 @@ namespace Luth
             f32 histDepth;    // temporal-validation self-carry (raw depth)
             u32 histOctN;     // origin-pixel oct normal, f16x2
             u32 uvPacked;     // triangle barycentric uv, unorm16x2
+            u32 transmit;     // final-sample glass transmittance, RGB10 unorm
         };
-        static_assert(sizeof(GPUReservoir) == 32, "GPUReservoir must match restir_common.slang Reservoir (32 B)");
+        static_assert(sizeof(GPUReservoir) == 36, "GPUReservoir must match restir_common.slang Reservoir (36 B)");
 
         struct RestirPC {
             Mat4 invViewProj;
