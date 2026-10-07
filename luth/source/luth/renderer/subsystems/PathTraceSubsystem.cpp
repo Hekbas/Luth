@@ -181,6 +181,7 @@ namespace Luth
             h = mix(h, m.materialUUID.GetHalf0());
             h = mix(h, m.materialUUID.GetHalf1());
             h = mix(h, (static_cast<u64>(m.meshIndex) << 32) ^ static_cast<u64>(m.entity));
+            h = mix(h, m.modelGeneration);   // a model reload changes the geometry under the same UUID
             h = mix(h, m_Pipeline->GetGeometry().GetGPUScene().LodOf(m.entity));   // an LOD switch changes the TLAS
         }
 

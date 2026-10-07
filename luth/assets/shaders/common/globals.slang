@@ -40,7 +40,7 @@ public struct GlobalUniforms
     public float4   skyParams;                 // x = cos(yaw), y = sin(yaw), z = cos(sun angular radius), w = env cube bound
     public float4   sunDisk;                   // xyz = pre-exposed sun disk radiance (camera rays only), w = 1 if a sun exists
     public float4   sunToward;                 // xyz = unit direction toward the sun
-    public uint4    geomTable;                 // xy = RT geometry-table address (lo, hi), 0 before the first TLAS; z = frame
+    public uint4    geomTable;                 // xy = RT geometry-table address (lo, hi; 0 before a TLAS); z = seed frame
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;

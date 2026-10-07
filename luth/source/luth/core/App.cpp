@@ -18,6 +18,8 @@
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/scene/Scene.h"
+#include "luth/scene/ModelReload.h"
+#include "luth/renderer/resources/Model.h"
 #include "luth/scene/systems/TransformSystem.h"
 #include "luth/scene/systems/PlayerControllerSystem.h"
 #include "luth/scene/systems/PhysicsSystem.h"
@@ -209,6 +211,15 @@ namespace Luth
         SystemRegistry::SetScene(m_Scene.get());
         if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
             RenderSettingsIO::CaptureDefaults(*rs);
+
+        // A model reload that reordered, dropped or added meshes: the active scene's renderers follow it before
+        // the game stage captures them (the render stage skips the frame's rows still naming the old topology).
+        m_ReloadListener = AssetManager::AddReloadListener(
+            [](UUID id, const std::shared_ptr<Asset>& prev, const std::shared_ptr<Asset>& next) {
+                Scene* scene = SystemRegistry::GetScene();
+                if (!scene || prev == next || next->GetType() != AssetType::Model) return;
+                ModelReload::Apply(*scene, id, static_cast<const Model&>(*prev), static_cast<const Model&>(*next));
+            });
 
         // Editor + Launcher (no-op in runtime-only builds with no hooks registered)
         if (auto* h = EditorHooks::Get())
@@ -697,6 +708,7 @@ namespace Luth
         // torn down; loads and imports cut themselves short while this waits.
         JobSystem::Quiesce();
         Renderer::WaitForGPU();
+        AssetManager::RemoveReloadListener(m_ReloadListener);
 
         // Persist the Vulkan pipeline cache to the active project before tearing down systems / the renderer.
         // SaveToProject is a no-op if no project.

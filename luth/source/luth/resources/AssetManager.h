@@ -101,6 +101,15 @@ namespace Luth
         // thread.
         static void Publish(UUID handle, std::shared_ptr<Asset> asset);
 
+        // Called on the main thread once a reload replaced a UUID's instance, before the frame's game stage
+        // captures anything: prev is the superseded instance, next the live one (an in-place Material reload
+        // passes the same instance twice), with no stage running. A listener may resolve and load assets but must not
+        // publish one (Publish runs inside the publish-list walk). Returns an id for RemoveReloadListener.
+        using ReloadListener = std::function<void(UUID, const std::shared_ptr<Asset>& prev,
+                                                  const std::shared_ptr<Asset>& next)>;
+        static u32 AddReloadListener(ReloadListener fn);
+        static void RemoveReloadListener(u32 id);
+
         // Drops retired instances older than the in-flight frame window (Update calls it once per rendered frame).
         static void ReleaseRetired(u32 frame);
 
@@ -187,6 +196,8 @@ namespace Luth
         static std::unordered_map<UUID, u32, UUIDHash> s_SourceGeneration;
         static std::vector<PendingPublish> s_PendingPublish;
         static std::vector<RetiredAsset> s_Retired;
+        static std::vector<std::pair<u32, ReloadListener>> s_ReloadListeners;   // main thread only
+        static void NotifyReloaded(UUID handle, const std::shared_ptr<Asset>& prev, const std::shared_ptr<Asset>& next);
 
         // Source-writing imports (ModelImporter: extracted materials, textures, clips, role stamps in other metas)
         // run one at a time, and no other cook runs while one does, so no cook reads a .meta a model import is

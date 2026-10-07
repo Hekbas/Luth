@@ -19,6 +19,8 @@
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/renderer/material/Material.h"
+#include "luth/renderer/resources/Model.h"
+#include "luth/scene/ModelReload.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanBackend.h"
 
@@ -121,6 +123,30 @@ namespace Luth
         // Scene LOAD bypasses commands, so the dirty flag stays clean across open/close.
         EventBus::Subscribe<HierarchyChangedSignal>(BusType::MainThread,
             [](Event&) { Editor::MarkDirty(); });
+
+        // A model reload that changed its mesh list: App has already moved the active scene's renderers
+        // (ModelReload). Keeping the new indices needs a save, and undo entries name the old ones, so the history
+        // goes. During Play the restore on Stop would bring the old indices back: it replays the reload instead.
+        s_ReloadListener = AssetManager::AddReloadListener(
+            [](UUID id, const std::shared_ptr<Asset>& prev, const std::shared_ptr<Asset>& next) {
+                if (prev == next || next->GetType() != AssetType::Model) return;
+                if (!ModelReload::ChangesMeshes(static_cast<const Model&>(*prev), static_cast<const Model&>(*next)))
+                    return;
+                if (PlayModeController::GetState() != PlayState::Editing) {
+                    PlayModeController::DeferModelReload(id, prev, next);
+                    return;
+                }
+                auto scene = GetActiveScene();
+                if (!scene) return;
+                bool uses = false;
+                for (auto [e, mr] : scene->Registry().view<Component::MeshRenderer>().each())
+                    if (mr.ModelUUID == id) { uses = true; break; }
+                if (!uses) return;
+                CommandHistory::Clear();
+                MarkDirty();
+                LH_LOG(Editor, info, "Model {} reloaded with other meshes: scene renderers updated, undo history "
+                       "cleared", id.ToString());
+            });
 
         EditorAutoSave::Init();
         UI::ThumbnailCache::Init();
@@ -250,6 +276,7 @@ namespace Luth
 
     void Editor::Shutdown()
     {
+        AssetManager::RemoveReloadListener(s_ReloadListener);
         Control::ControlChannel::Shutdown();
         CommandHistory::FlushPendingEdits();
         CommandHistory::SetPendingEditFlush(nullptr);

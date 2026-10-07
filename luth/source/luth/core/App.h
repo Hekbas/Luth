@@ -90,6 +90,7 @@ namespace Luth
         std::string m_SkyKey;   // path + sun threshold of the current sky bake
         std::string m_SkyPendingKey;
         u32         m_SkyPendingFrames = 0;
+        u32         m_ReloadListener = 0;   // AssetManager reload listener (model topology -> active scene)
 
         // Per-frame state set on main thread before dispatching the game stage. m_RunGameSystems gates the gameplay
         // systems (paused, no-step, no-preview, frozen); m_SimulationMode drives physics.

@@ -31,7 +31,7 @@ namespace Luth
             auto ssboIt = entityToSSBOIndex.find(entity);
             if (ssboIt == entityToSSBOIndex.end()) continue;
 
-            auto model = AssetManager::GetAsset<Model>(meshSnap.modelUUID);
+            auto model = ResolveRowModel(meshSnap);
             if (!model) continue;
             auto mesh = model->GetMesh(meshSnap.meshIndex);
             if (!mesh) continue;

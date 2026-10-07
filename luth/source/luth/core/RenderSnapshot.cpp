@@ -69,6 +69,7 @@ namespace Luth
                             dst->graphShaderUUID = material->GetGraphShaderUUID();
                     }
                 dst->meshIndex    = mr.MeshIndex;
+                dst->modelGeneration = model->Generation();
                 dst->isSkinned    = meshesData[mr.MeshIndex].IsSkinned;
                 dst->isDeformable = meshesData[mr.MeshIndex].IsDeformable;
                 dst->entity       = static_cast<u32>(entity);
@@ -309,5 +310,12 @@ namespace Luth
             MaterialSystem::Update(VK_NULL_HANDLE);
             BoneMatrixBuffer::Update();
         }
+    }
+
+    std::shared_ptr<Model> ResolveRowModel(const MeshDrawSnapshot& row)
+    {
+        auto model = AssetManager::GetAsset<Model>(row.modelUUID);
+        if (!model || model->Generation() != row.modelGeneration) return nullptr;
+        return model;
     }
 }

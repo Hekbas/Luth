@@ -242,6 +242,7 @@ namespace Luth
         // contract so a thrown OnDraw can't take the editor down.
         static void DrawPanelGuarded(Panel* panel, const EditorSnapshot& snapshot);
         static void DrawCrashedPlaceholder(Panel* panel);
+        static inline u32 s_ReloadListener = 0;   // AssetManager reload listener (model mesh-list changes)
         static inline Window* s_Window = nullptr;
         static inline ImGuiContext* s_Context = nullptr;
         static inline VkDescriptorPool s_ImGuiPool = VK_NULL_HANDLE;
