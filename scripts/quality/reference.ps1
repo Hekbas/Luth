@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | temporal | scenes | geometry
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | temporal | scenes | geometry
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -571,6 +571,69 @@ if ($Suites -contains 'history') {
 # Closed form first (transmittance, sun single scatter, furnace), then raster against the path tracer where no closed
 # form exists (cutout shafts), the sealed-room black test, and a scene. Every fixture runs with --fog on; the path
 # tracer side of a single-scatter gate runs with maxBounces 1 (a medium collision is a bounce).
+if ($Suites -contains 'glass') {
+    # Coloured shadow transmittance (make_glass_fixtures.py): floor under the glass over the open floor beside it, per
+    # channel, against the closed form; raster (sun mask) and path tracer (NEE, one bounce, unclamped).
+    $gfx = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_glass_rois.json') -Raw | ConvertFrom-Json
+    function Glass-Ratio([string] $pfm, $roi, [string] $key) {
+        $j = (& python $hdrStats $pfm (($roi.$key) -join ',') (($roi.open) -join ',')) | ConvertFrom-Json
+        return @(0, 1, 2 | ForEach-Object { $j.rois[0].meanRgb[$_] / [math]::Max($j.rois[1].meanRgb[$_], 1e-12) })
+    }
+    $raster = @('--width', '320', '--height', '240', '--set', 'renderMode=0', '--set', 'harness.sky=0',
+                '--set', 'restirGi.enabled=0', '--set', 'reflections.enabled=0', '--set', 'postProcess.taaEnabled=0',
+                '--frames', '16')
+    $pt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
+            '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '64')
+    foreach ($name in 'qa_glass_slab', 'qa_glass_slab_oblique', 'qa_glass_pane', 'qa_glass_pane_oblique', 'qa_glass_pane_closed') {
+        $exp = $gfx.expected.$name; $roi = $gfx.rois.$name
+        foreach ($mode in 'raster', 'pt') {
+            if ($mode -eq 'pt' -and $name -eq 'qa_glass_pane_closed') { continue }
+            $f = "$Out\$name.$mode.pfm"
+            $args_ = if ($mode -eq 'raster') { $raster } else { $pt }
+            $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
+            $r = Glass-Ratio $f $roi 'under'
+            $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
+            $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
+            if ($name -eq 'qa_glass_pane_closed') {
+                # Negative control: an open quad marked closed glass must NOT pass for the thin pane.
+                Add-Row 'glass' "$name.$mode" 'worst channel error (control)' ([math]::Round($worst, 4)) '>0.10 (caught)' (Status-For $c ($worst -gt 0.10)) $note
+            } else {
+                Add-Row 'glass' "$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For $c ($worst -le 0.02)) $note
+            }
+        }
+    }
+
+    # Independent estimator: a large emissive panel over a slab and a pane, black sky. Next-event estimation (the
+    # shadow-ray transmittance) against BSDF sampling alone (real refraction, Fresnel and Beer), per ROI and channel.
+    $panel = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_panel.luth'), '--width', '320', '--height', '240',
+               '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=8', '--set', 'pathTrace.rrStartDepth=8',
+               '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '1024')
+    $pn = "$Out\qa_glass_panel.nee.pfm"; $pb = "$Out\qa_glass_panel.bsdf.pfm"
+    $c1 = Invoke-Shot ($panel + @('--hdr', $pn)) "$Out\qa_glass_panel.nee.log"
+    $c2 = Invoke-Shot ($panel + @('--set', 'pathTrace.nee=0', '--hdr', $pb)) "$Out\qa_glass_panel.bsdf.log"
+    $proi = $gfx.rois.qa_glass_panel
+    foreach ($k in 'slab', 'pane', 'open') {
+        $a = ((& python $hdrStats $pn (($proi.$k) -join ',')) | ConvertFrom-Json).rois[0].meanRgb
+        $b = ((& python $hdrStats $pb (($proi.$k) -join ',')) | ConvertFrom-Json).rois[0].meanRgb
+        $worst = [math]::Max([math]::Max([math]::Abs($a[0] / $b[0] - 1), [math]::Abs($a[1] / $b[1] - 1)), [math]::Abs($a[2] / $b[2] - 1))
+        Add-Row 'glass' "qa_glass_panel.$k" 'NEE / BSDF-only, worst channel' ([math]::Round($worst, 4)) '<=0.02' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.02))
+    }
+
+    # ReSTIR DI through a pane: the raw estimator (time-averaged) against the exhaustive loop, both tinted.
+    $gp = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_point.luth'), '--width', '320', '--height', '240',
+            '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'reflections.enabled=0',
+            '--set', 'restirGi.enabled=0', '--set', 'postProcess.taaEnabled=0')
+    $gl = "$Out\qa_glass_point.loop.hdr"
+    $c1 = Invoke-Shot ($gp + @('--set', 'restirDi.enabled=0', '--frames', '16', '--hdr', $gl)) "$Out\qa_glass_point.loop.log"
+    $c2 = Invoke-Shot ($gp + @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
+                               '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0', '--frames', '16',
+                               '--sequence', "$Out\qa_glass_point.seq.json", '--seq-frames', '64', '--hdr', "$Out\qa_glass_point.est.pfm",
+                               '--compare', $gl, '--metrics', "$Out\qa_glass_point.est.json")) "$Out\qa_glass_point.est.log"
+    $e = Read-Json "$Out\qa_glass_point.est.json"
+    if ($e) { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' 'meanLumRatio' ([math]::Round($e.meanLumRatio, 4)) '1+/-0.01' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($e.meanLumRatio - 1) -le 0.01)) ("relMSE {0:N6}" -f $e.relMSE) }
+    else    { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
+}
+
 if ($Suites -contains 'fog') {
     $fDir = Join-Path $Out 'fog'
     New-Item -ItemType Directory -Force $fDir | Out-Null

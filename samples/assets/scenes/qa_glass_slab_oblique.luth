@@ -1,0 +1,138 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 0.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": -0.2630344058337938
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "9a000000-0000-4000-9000-000000000005",
+   "transform": {
+    "position": [
+     0.0,
+     2.2,
+     4.5
+    ],
+    "rotation": [
+     -30.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.05,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 60.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Floor",
+   "uuid": "9a000000-0000-4000-9000-000000000006",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -90.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     12.0,
+     12.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "9a000000-0000-4000-8000-000000000001",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Sun",
+   "uuid": "9a000000-0000-4000-9000-000000000007",
+   "transform": {
+    "position": [
+     0.0,
+     50.0,
+     0.0
+    ],
+    "rotation": [
+     -45.00000000000001,
+     7.016709298534876e-15,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "directionalLight": {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "intensity": 1.0,
+    "castShadows": true
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Glass",
+   "uuid": "9a000000-0000-4000-9000-000000000008",
+   "transform": {
+    "position": [
+     0.0,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.6,
+     0.025,
+     1.6
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "9a000000-0000-4000-8000-000000000002",
+    "meshIndex": 0,
+    "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+   }
+  }
+ ]
+}

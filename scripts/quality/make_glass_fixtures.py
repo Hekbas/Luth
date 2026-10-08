@@ -1,0 +1,201 @@
+"""Regenerates the glass-transmittance fixtures and their closed-form expected ratios (reference.ps1 'glass' suite).
+
+A sun (or a point light, or a large emissive panel) shines through glass onto a white floor; the camera sits below
+the glass so every floor pixel it sees is lit through the glass or in the open, never viewed through it. Each fixture
+is scored as floor luminance under the glass divided by the open floor (ROIs in qa_glass_rois.json):
+
+  qa_glass_slab / _oblique  a closed 5 cm slab, ior 1.5, attenuation colour C at 5 cm, sun at normal / 45 degrees:
+                            T = (1-F)^2 exp(-sigma d / cos_t), sigma d = -ln C (internal reflections < 0.2%, ignored).
+  qa_glass_pane / _oblique  a thin-walled pane (one quad), base colour c, 5 mm, attenuation C at 5 mm:
+                            T = c (1-F)^2 e / (1 - F^2 e^2), e = C^(1 / cos_t).
+  qa_glass_pane_closed      the same quad without thin-walled: the negative control (must fail the pane gate).
+  qa_glass_point            a point light under a pane above the floor (ReSTIR DI vs the exhaustive loop, both tinted).
+  qa_glass_panel            a slab and a pane under a large emissive panel, black sky: the path tracer with next-event
+                            estimation (the shadow-ray transmittance) against BSDF sampling alone (real refraction and
+                            Fresnel), the estimator the transmittance model shares nothing with.
+
+Run:  python scripts/quality/make_glass_fixtures.py
+"""
+import json
+import math
+import os
+
+REPO   = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ASSETS = os.path.join(REPO, 'samples', 'assets')
+FIXDIR = os.path.join(REPO, 'scripts', 'quality', 'fixtures')
+SHADER = 'dce001da-6901-4c29-bfd5-0ba5df122c23'   # stock Lit
+PLANE  = 'd9399440-9110-4ed9-af43-d9ea2f98fdd3'   # Plane.fbx: [-1,1]^2 in local XY, facing +Z
+CUBE   = 'fd7f6b5d-9d15-4112-9a9f-b682bf62ca40'   # Cube.fbx: [-1,1]^3
+ENV    = {"sky": {"hdri": "00000000-0000-0000-0000-000000000000", "intensity": 0.0, "rotation": 0.0,
+                  "sunThreshold": 0.0},
+          "exposure": {"ev100": -math.log2(1.2)}}
+
+IOR, D_SLAB, D_PANE = 1.5, 0.05, 0.005
+C_SLAB = [0.55, 0.8, 0.95]          # attenuation colour reached at the slab thickness
+C_PANE = [0.9, 0.95, 0.7]           # attenuation colour reached at the pane thickness
+TINT   = [0.9, 0.45, 0.25]          # thin-walled base colour (glTF thin-walled tint)
+CAM, PITCH, FOV = [0.0, 2.2, 4.5], -30.0, 60.0
+
+
+def write(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='\n') as f:
+        f.write(json.dumps(obj, indent=4 if path.endswith('.meta') else 1))
+        f.write('\n')
+
+
+def uid(kind, n):
+    # 9a = glass fixtures; kind 8 material, 9 entity, a scene.
+    return f'9a000000-0000-4000-{kind:x}000-{n:012x}'
+
+
+def project(p, aspect=4.0 / 3.0):
+    pr = math.radians(PITCH)
+    f = (0.0, math.sin(pr), -math.cos(pr)); up = (0.0, math.cos(pr), math.sin(pr)); right = (1.0, 0.0, 0.0)
+    d = [p[i] - CAM[i] for i in range(3)]
+    z = sum(d[i] * f[i] for i in range(3))
+    t = math.tan(math.radians(FOV) * 0.5)
+    x = sum(d[i] * right[i] for i in range(3)) / z
+    y = sum(d[i] * up[i] for i in range(3)) / z
+    return [round(0.5 + x / (2.0 * t * aspect), 4), round(0.5 - y / (2.0 * t), 4)]
+
+
+def material(name, n, color, emissive=0.0, glass=None):
+    mat = {"alpha_cutoff": 0.5, "alpha_from_diffuse": 0, "blend_dst": 3, "blend_src": 2,
+           "color": color + [1.0], "cull_mode": 0, "emissive": [1.0, 1.0, 1.0, emissive],
+           "metalness": 0.0, "render_mode": 0, "roughness": 1.0, "specular": 0.0,
+           "version": 2, "shader": SHADER, "textures": [], "uniforms": None}
+    if glass:
+        mat.update({"roughness": 0.05, "specular": 1.0, "transmission": 1.0, "ior": IOR,
+                    "thickness": glass['thickness'], "attenuation": glass['attenuation'],
+                    "thinWalled": glass['thin']})
+    write(os.path.join(ASSETS, 'materials', name + '.mat'), mat)
+    write(os.path.join(ASSETS, 'materials', name + '.mat.meta'), {
+        "dependencies": [], "type_settings": {"blend_mode": "Opaque", "shader": "Lit"}, "uuid": uid(8, n),
+        "version": 1})
+    return uid(8, n)
+
+
+def entity(n, tag, pos, rot, scale, comp=None, data=None):
+    e = {"active": True, "parent": "", "tag": tag, "uuid": uid(9, n),
+         "transform": {"position": pos, "rotation": rot, "scale": scale}}
+    if comp: e[comp] = data
+    return e
+
+
+def mesh(n, tag, model, mat, pos, rot, scale):
+    return entity(n, tag, pos, rot, scale, 'meshRenderer',
+                  {"isSkinned": False, "materialUUID": mat, "meshIndex": 0, "modelUUID": model})
+
+
+def camera(n):
+    return entity(n, 'Camera', CAM, [PITCH, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+                  {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                   "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV})
+
+
+def sun(n, elev_deg, az_deg, lux=1.0):
+    e, a = math.radians(elev_deg), math.radians(az_deg)
+    toward = (math.cos(e) * math.sin(a), math.sin(e), -math.cos(e) * math.cos(a))
+    yaw = math.degrees(math.atan2(toward[0], toward[2]))
+    pitch = -math.degrees(math.asin(toward[1]))
+    return entity(n, 'Sun', [0.0, 50.0, 0.0], [pitch, yaw, 0.0], [1.0, 1.0, 1.0], 'directionalLight',
+                  {"color": [1.0, 1.0, 1.0], "intensity": lux, "castShadows": True})
+
+
+def scene(name, n, ents):
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": ENV, "entities": ents})
+    write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
+        "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n), "version": 1})
+    print('scene   ', name)
+
+
+def fresnel(cos_i, eta):   # eta = n_i / n_t, the engine's F_Dielectric
+    s2 = eta * eta * (1.0 - cos_i * cos_i)
+    if s2 >= 1.0: return 1.0
+    cos_t = math.sqrt(1.0 - s2)
+    rs = (eta * cos_i - cos_t) / (eta * cos_i + cos_t)
+    rp = (cos_i - eta * cos_t) / (cos_i + eta * cos_t)
+    return 0.5 * (rs * rs + rp * rp)
+
+
+def cos_t(cos_i):
+    return math.sqrt(1.0 - (1.0 - cos_i * cos_i) / (IOR * IOR))
+
+
+def slab_T(cos_i):
+    F = fresnel(cos_i, 1.0 / IOR)
+    return [(1.0 - F) ** 2 * c ** (1.0 / cos_t(cos_i)) for c in C_SLAB]
+
+
+def pane_T(cos_i):
+    F = fresnel(cos_i, 1.0 / IOR)
+    out = []
+    for c, k in zip(C_PANE, TINT):
+        e = c ** (1.0 / cos_t(cos_i))
+        out.append(k * (1.0 - F) ** 2 * e / (1.0 - F * F * e * e))
+    return out
+
+
+mats = {
+    'floor': material('qa_glass_floor', 1, [0.8, 0.8, 0.8]),
+    'slab':  material('qa_glass_slab', 2, [1.0, 1.0, 1.0],
+                      glass={"thickness": D_SLAB, "attenuation": C_SLAB + [D_SLAB], "thin": False}),
+    'pane':  material('qa_glass_pane', 3, TINT,
+                      glass={"thickness": D_PANE, "attenuation": C_PANE + [D_PANE], "thin": True}),
+    'paneC': material('qa_glass_pane_closed', 4, TINT,
+                      glass={"thickness": D_PANE, "attenuation": C_PANE + [D_PANE], "thin": False}),
+    'panel': material('qa_glass_panel', 5, [0.0, 0.0, 0.0], emissive=1.0),
+}
+
+FLOOR = lambda n: mesh(n, 'Floor', PLANE, mats['floor'], [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [12.0, 12.0, 1.0])
+GLASS_Y = 3.0
+# Under-glass ROI floor points: the sun from straight above lights (0, 0, 0) through the glass; at 45 degrees from
+# behind the camera the glass's shadow moves away from it by its height. Each open ROI sits beside its under ROI at
+# the same depth (outside every glass footprint), so the floor's view-dependent terms cancel in the ratio. The camera
+# stays below the glass, so it never sees the floor through it.
+UNDER, UNDER_OBL = [0.0, 0.0, 0.0], [0.0, 0.0, -GLASS_Y]
+OPEN, OPEN_OBL   = [2.4, 0.0, 0.0], [2.6, 0.0, -GLASS_Y]
+R = 0.03
+
+rois, expect = {}, {}
+n_scene, n_ent = 1, 1
+for name, mat, model, scale, elev in [
+        ('qa_glass_slab', 'slab', CUBE, [1.6, D_SLAB * 0.5, 1.6], 90.0),
+        ('qa_glass_slab_oblique', 'slab', CUBE, [1.6, D_SLAB * 0.5, 1.6], 45.0),
+        ('qa_glass_pane', 'pane', PLANE, [1.6, 1.6, 1.0], 90.0),
+        ('qa_glass_pane_oblique', 'pane', PLANE, [1.6, 1.6, 1.0], 45.0),
+        ('qa_glass_pane_closed', 'paneC', PLANE, [1.6, 1.6, 1.0], 90.0)]:
+    rot = [-90.0, 0.0, 0.0] if model == PLANE else [0.0, 0.0, 0.0]
+    ents = [camera(n_ent), FLOOR(n_ent + 1), sun(n_ent + 2, elev, 180.0),
+            mesh(n_ent + 3, 'Glass', model, mats[mat], [0.0, GLASS_Y, 0.0], rot, scale)]
+    n_ent += 4
+    scene(name, n_scene, ents); n_scene += 1
+    under, opn = (UNDER, OPEN) if elev == 90.0 else (UNDER_OBL, OPEN_OBL)
+    rois[name] = {"under": project(under) + [R], "open": project(opn) + [R]}
+    ci = math.sin(math.radians(elev))
+    expect[name] = slab_T(ci) if mat == 'slab' else pane_T(ci)
+
+# Point light over a pane: the light at 4.5 m, the pane at 3 m, the floor below. ReSTIR DI vs the loop.
+ents = [camera(n_ent), FLOOR(n_ent + 1),
+        mesh(n_ent + 2, 'Glass', PLANE, mats['pane'], [0.0, GLASS_Y, 0.0], [-90.0, 0.0, 0.0], [1.6, 1.6, 1.0]),
+        entity(n_ent + 3, 'Point', [0.0, 4.5, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 'pointLight',
+               {"color": [1.0, 1.0, 1.0], "intensity": 8.0, "range": 40.0, "castShadows": True})]
+n_ent += 4
+scene('qa_glass_point', n_scene, ents); n_scene += 1
+rois['qa_glass_point'] = {"under": project(UNDER) + [R], "open": project([0.0, 0.0, 2.4]) + [R]}
+
+# Emissive panel over a slab and a pane, sky black: NEE (shadow-ray transmittance) vs BSDF sampling alone.
+ents = [camera(n_ent), FLOOR(n_ent + 1),
+        mesh(n_ent + 2, 'Panel', PLANE, mats['panel'], [0.0, 5.0, 0.0], [90.0, 0.0, 0.0], [8.0, 8.0, 1.0]),
+        mesh(n_ent + 3, 'Slab', CUBE, mats['slab'], [-1.4, GLASS_Y, 0.0], [0.0, 0.0, 0.0], [1.0, D_SLAB * 0.5, 1.2]),
+        mesh(n_ent + 4, 'Pane', PLANE, mats['pane'], [1.4, GLASS_Y, 0.0], [-90.0, 0.0, 0.0], [1.0, 1.2, 1.0])]
+n_ent += 5
+scene('qa_glass_panel', n_scene, ents); n_scene += 1
+rois['qa_glass_panel'] = {"slab": project([-1.4, 0.0, 0.0]) + [R], "pane": project([1.4, 0.0, 0.0]) + [R],
+                          "open": project([0.0, 0.0, 2.4]) + [R]}
+
+write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
+print('rois     qa_glass_rois.json')
+for k, v in expect.items():
+    print('%-24s T = %s' % (k, ', '.join('%.4f' % x for x in v)))
