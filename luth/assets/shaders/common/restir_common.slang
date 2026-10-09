@@ -17,6 +17,20 @@ public struct Reservoir
     public float histDepth;    // origin-pixel raw depth (temporal-validation self-carry)
     public uint  histOctN;     // origin-pixel oct normal, f16x2 (packed; float round-trip loses denormals)
     public uint  uvPacked;     // sampled light-surface uv, unorm16x2 (unused by punctual lights)
+    // Glass transmittance of the final sample (RGB10 unorm), written by the spatial pass with the final visibility
+    // and multiplied in only at shade: W stays binary, so a fractional colour never compounds through history.
+    public uint  transmit;
+}
+
+public uint PackTransmit(float3 T)
+{
+    uint3 q = uint3(saturate(T) * 1023.0 + 0.5);
+    return q.x | (q.y << 10u) | (q.z << 20u);
+}
+
+public float3 UnpackTransmit(uint p)
+{
+    return float3(float(p & 0x3FFu), float((p >> 10u) & 0x3FFu), float((p >> 20u) & 0x3FFu)) * (1.0 / 1023.0);
 }
 
 public static const uint RESTIR_NO_LIGHT = 0xFFFFFFFFu;
@@ -25,7 +39,7 @@ public void ReservoirReset(out Reservoir r)
 {
     r.lightIndex = RESTIR_NO_LIGHT;
     r.W = 0.0; r.wSum = 0.0; r.M = 0u; r.targetPdf = 0.0;
-    r.histDepth = 0.0; r.histOctN = 0u; r.uvPacked = 0u;
+    r.histDepth = 0.0; r.histOctN = 0u; r.uvPacked = 0u; r.transmit = 0x3FFFFFFFu;
 }
 
 // Stream one candidate into the reservoir (weighted reservoir sampling, Chao 1982). uvPacked travels with

@@ -30,7 +30,7 @@ struct PC
     float        fireflyClamp;      // per-bounce indirect clamp
     float        pad0;
     uint         envReady;          // 1 -> IBL prefiltered env bound
-    uint         pad1;
+    uint         nee;               // 1 -> next-event estimation; 0 (debug) -> lights reached by BSDF sampling only
     GtGeomEntry* geomTable;
 };
 [[vk::push_constant]] PC pc;
@@ -75,6 +75,7 @@ bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
 // is physical: per-light volumetric art scales do not apply here.
 float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
 {
+    if (pc.nee == 0u) return float3(0.0);
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
     float3 Lo = float3(0.0);
     if (LightAliasCount(g_Lights) > 0u)
@@ -83,12 +84,12 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
         DrawLightCandidate(g_Lights, seed, lightIndex, uvPacked, invSourcePdf);
         LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, x);
         const bool  isArea = LightSampleIsArea(g_Lights, lightIndex);
-        if (invSourcePdf > 0.0 && any(ls.Li > 0.0)
-            && (!LightCastsShadow(g_Lights, lightIndex)
-                || VisibleFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist))))
+        const float3 Tg = (invSourcePdf > 0.0 && any(ls.Li > 0.0) && LightCastsShadow(g_Lights, lightIndex))
+                        ? TransmittanceFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)) : float3(1.0);
+        if (invSourcePdf > 0.0 && any(ls.Li > 0.0) && any(Tg > 0.0))
         {
             const float ph = PhaseHG(dot(ls.L, v), g);
-            float3 contrib = ls.Li * SegmentTransmittance(x, x + ls.L * ls.dist) * ph * invSourcePdf;
+            float3 contrib = ls.Li * Tg * SegmentTransmittance(x, x + ls.L * ls.dist) * ph * invSourcePdf;
             if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
             {
                 TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
@@ -104,8 +105,8 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
     if (dl.intensity > 0.0)
     {
         float3 Lsun = normalize(-dl.direction);
-        if (VisibleFrom(alpha, x, Lsun, 1.0e30))
-            Lo += dl.color * dl.intensity * SunTransmittance(x) * PhaseHG(dot(Lsun, v), g);
+        Lo += dl.color * dl.intensity * TransmittanceFrom(alpha, x, Lsun, 1.0e30) * SunTransmittance(x)
+            * PhaseHG(dot(Lsun, v), g);
     }
     return Lo;
 }
@@ -114,6 +115,7 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
 // strategies, so only they take a power-heuristic weight (the hit side takes the complement).
 float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, inout uint seed)
 {
+    if (pc.nee == 0u) return float3(0.0);
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
     float3 Lo = float3(0.0);
     if (LightAliasCount(g_Lights) > 0u)
@@ -121,11 +123,13 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
         uint lightIndex; uint uvPacked; float invSourcePdf;
         DrawLightCandidate(g_Lights, seed, lightIndex, uvPacked, invSourcePdf);
         LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, x);
-        if (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0
-            && (!LightCastsShadow(g_Lights, lightIndex)
-                || VisibleFromHit(alpha, x, s.ng, ls.L, ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))))
+        const float3 Tg = (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0 && LightCastsShadow(g_Lights, lightIndex))
+                        ? TransmittanceFromHit(alpha, x, s.ng, ls.L,
+                                               ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))
+                        : float3(1.0);
+        if (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0 && any(Tg > 0.0))
         {
-            float3 Li = ls.Li;
+            float3 Li = ls.Li * Tg;
             if (MediumActive()) Li *= SegmentTransmittance(x, x + ls.L * ls.dist);   // guarded: fog-off stays bit-exact
             float3 contrib = EvalSurfBRDFTimesNdotL(ls.L, Li, V, surf) * invSourcePdf;
             if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
@@ -148,9 +152,10 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
     if (dl.intensity > 0.0)
     {
         float3 Lsun = normalize(-dl.direction);
-        if (dot(s.ns, Lsun) > 0.0 && VisibleFromHit(alpha, x, s.ng, Lsun, 1.0e30))
+        const float3 Tsun = (dot(s.ns, Lsun) > 0.0) ? TransmittanceFromHit(alpha, x, s.ng, Lsun, 1.0e30) : float3(0.0);
+        if (any(Tsun > 0.0))
         {
-            float3 Esun = dl.color * dl.intensity;
+            float3 Esun = dl.color * dl.intensity * Tsun;
             if (MediumActive()) Esun *= SunTransmittance(x);
             Lo += EvalSurfBRDFTimesNdotL(Lsun, Esun, V, surf);
         }
@@ -299,7 +304,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         // came from a BSDF sample (bounce > 0) AND the emitter is in the alias table NEE draws from.
         // EmitterNeePdfSolid returns 0 for emitters NEE cannot reach, which collapses the weight to 1.
         float3 emitted = s.emission;
-        if (bounce > 0u && any(s.emission > 0.0) && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
+        if (pc.nee != 0u && bounce > 0u && any(s.emission > 0.0) && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
         {
             float cosL     = abs(dot(s.ng, -rd));
             float pdfLight = EmitterNeePdfSolid(s.emission, t, cosL);
@@ -332,7 +337,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         // Medium transition: refracting through the outward (front) side enters the medium, through the back
         // exits to air. Assignment (not toggle) self-heals open-mesh leaks; TIR keeps transmitted=false so the
         // internally-reflected ray stays inside and keeps absorbing. No nested media (single bool).
-        if (transmitted)
+        if (transmitted && !s.thinWalled)   // a thin sheet is crossed straight: no medium on either side
         {
             inMedium = s.frontFace;
             if (max(surf.subsurfaceColor.r, max(surf.subsurfaceColor.g, surf.subsurfaceColor.b)) > 0.0)

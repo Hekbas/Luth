@@ -64,6 +64,9 @@ public struct RasterAlphaConfirm : IAlphaConfirm
 {
     public GtGeomEntry* geomTable;
     public void Confirm(inout RayQuery<RAY_FLAG_NONE> q) { RtConfirmAlphaCandidates(q, geomTable); }
+    public GtGeomEntry* GeomTable() { return geomTable; }
+    public GPUMaterialData MaterialAt(uint slot) { return gMaterials[slot]; }
+    public float4 TexelLod0(uint texIndex, float2 uv) { return gTextures[NonUniformResourceIndex(texIndex)].SampleLevel(uv, 0.0); }
 }
 
 // invariant: Tokuyoshi-Kaplanyan 2019 specular AA (alpha^2, 2x kernel, 0.18 cap) applied by every raster consumer,

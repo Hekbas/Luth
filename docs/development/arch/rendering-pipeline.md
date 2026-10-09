@@ -457,7 +457,8 @@ Four RG patterns surfaced during recent renderer work — worth knowing before a
 > `GT_VIS_ALL 0x03` in material.slang, mirrored by TlasBuilder): instances that transmit or blend carry only
 > NON-SHADOWING, so shadow-class rays (SOLID) never see them; world-class rays trace ALL. Blended instances are
 > FORCE_NO_OPAQUE and pass a ray with probability = coverage (see "Single-path contracts"). Refractive RT transparency shipped in `dielectric-transmission`
-> (v3.12.0, glass BSDF + Beer-Lambert); colored/absorptive shadows stay a follow-up (shadow rays keep SOLID).
+> (v3.12.0, glass BSDF + Beer-Lambert); coloured shadows through glass landed in `glass-shadows` (see "Single-path
+> contracts", Visibility).
 > **New RG states:** `FragmentStorageRead/Write` (GENERAL + FRAGMENT stage; write carries
 > SHADER_READ for RMW atomics) — the `Compute*` states emit COMPUTE-stage barriers and would
 > under-synchronize fragment-stage storage producers/consumers. **Cross-frame import rule:** the
@@ -488,8 +489,22 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   recipe, never below half the normal epsilon), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`). A hit's
   rays leave from `HitSurface.pos`, interpolated from the triangle's vertices: `origin + t dir` misses the surface by
   more than the offset at long t.
-  Shadow rays see SOLID only: transmissive and blended surfaces never block light. Raster passes that trace read
-  the TLAS-ready render-graph token (`RtSubsystem::GetTlasToken`); the TLAS is always built.
+  Every shadow ray returns a colour (`Transmittance*`): 0 behind anything SOLID, else the product of the glass
+  crossings on the way, from a second NON-SHADOWING query (`RAY_FLAG_FORCE_NON_OPAQUE`, crossings deduplicated in
+  the shader) that runs only while the TLAS holds a `transmission > 0` instance (`rtShadowParams.w`). Per crossing: coverage,
+  `transmission (1 - metallic)`, the dielectric Fresnel of the straight ray; a thin-walled sheet (`FLAG_THIN_WALLED`)
+  is one absorbing slab (`ThinSlab`, internal reflections summed, tinted by the base colour); closed glass adds Beer
+  over the chord, summed order-free over candidates (entering faces subtract t, leaving faces add it, each scaled by
+  cos_i / cos_t, an unclosed span closed at tMax). Blended surfaces that do not transmit (decals) never block light.
+  ReSTIR DI keeps binary visibility in reuse and history; the spatial pass stores the final sample's colour
+  (`Reservoir.transmit`, RGB10) and only the shade pass multiplies it in. The sun mask is RGBA8. Raster passes that
+  trace read the TLAS-ready render-graph token (`RtSubsystem::GetTlasToken`); the TLAS is always built. Crossings read
+  the stock material record (graph-driven transmission and thickness maps are not seen by shadows), and a thin sheet
+  reflects with the single-interface F in raster and the PT alike (its internal reflections are left out).
+- **Thin-walled glass.** `Material::thinWalled` (default on, also for files that predate it: every pane authored
+  before it is an open quad) makes a transmissive surface a two-sided sheet of `thickness`: shadow rays, the path
+  tracer (straight crossing, never enters a medium) and the transparent pass (straight-through backdrop) share
+  `ThinSlab`. Closed-volume glass opts out and refracts.
 - **Ray coverage.** Blended (Transparent/Fade) instances pass world rays with probability = coverage, decoded like the
   raster fragment's alpha (`BlendCoverage`). Cutouts pass on their cutoff with vertex alpha; ray-side graph cutouts
   decode the graph. The path tracer gives an emitter reached through a glass refraction or a skipped blended surface

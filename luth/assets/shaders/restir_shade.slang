@@ -72,7 +72,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
         LightSample sl = ReSampleLight(g_Lights, r.lightIndex, r.uvPacked, worldPos);
         float3 L  = sl.L;
-        float3 Li = sl.Li;
+        float3 Li = sl.Li * UnpackTransmit(r.transmit);   // the final sample's glass colour (spatial pass)
         E = Li * max(dot(N, L), 0.0) * r.W;
 
         // Specular with the surface's Fresnel: S = Li*D*Vis*F(HoV)*NoL*W.

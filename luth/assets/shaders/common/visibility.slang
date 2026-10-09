@@ -3,7 +3,8 @@
 // offsets whichever path asks. The alpha confirm is a policy object because raster and RT bind the material
 // tables at different sets. see arch/rendering-pipeline.md
 import globals;    // ubo.rtShadowParams: y = origin epsilon along the ray, z = normal epsilon (from the sun component)
-import material;   // GT_VIS_SOLID (TLAS instance masks; shadow rays never stop at transmissive instances)
+import material;   // GT_VIS_* (TLAS instance masks), GtGeomEntry, the material record and its flags
+import ggx;        // F_Dielectric (glass crossings)
 
 // Set 0 b6: the TLAS. RtSubsystem keeps a persistent empty TLAS bound, so a static read is never null.
 [[vk::binding(6, 0)]] public RaytracingAccelerationStructure topLevelAS;
@@ -12,6 +13,10 @@ public interface IAlphaConfirm
 {
     // Drive the query to completion, committing only alpha-passing cutout candidates.
     void Confirm(inout RayQuery<RAY_FLAG_NONE> q);
+    // The tier's geometry table, material record and LOD-0 texel: what a glass crossing reads (stock decode).
+    GtGeomEntry* GeomTable();
+    GPUMaterialData MaterialAt(uint slot);
+    float4 TexelLod0(uint texIndex, float2 uv);
 }
 
 // The RT geometry table (device address in the global uniforms), for passes without their own push constant.
@@ -58,6 +63,138 @@ public bool Visible<A : IAlphaConfirm>(A alpha, float3 x, float3 n, float3 dir, 
 public bool VisibleFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, float3 dir, float tMax)
 {
     return VisibleFrom(alpha, HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
+}
+
+// ---- Coloured transmittance through glass ----
+// A shadow ray crosses transmissive (transmission > 0) surfaces instead of ignoring them. Per crossing, with coverage
+// a (blend alpha, 1 otherwise), transmissive weight tw = transmission (1 - metallic) and the dielectric Fresnel F of
+// the straight-line ray at the geometric normal (the outside angle on both faces, so no false total reflection):
+//   thin-walled sheet: T = (1 - a) + a tw c (1-F)^2 e / (1 - F^2 e^2), e = exp(-sigma thickness / cos_t),
+//                      c = base colour (glTF thin-walled tint), internal reflections summed;
+//   closed volume:     T = (1 - a) + a tw (1 - F) per interface, plus Beer over the chord between its faces.
+// sigma = -ln(attenuationColor) / attenuationDistance. Blended surfaces that do not transmit (decals) stay invisible
+// to shadows, and a cutout's failed alpha test passes fully. see arch/rendering-pipeline.md
+
+struct GlassCrossing
+{
+    float3 T;        // surface transmittance of this crossing
+    float3 sigma;    // volume absorption (closed glass only), scaled by cos_i / cos_t at this face
+    bool   volume;
+    bool   entering; // the ray enters the volume here (outward shading normal faces against it)
+}
+
+GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint primIndex, float2 bary, float3x4 o2w,
+                                            float3x4 w2o, float3 dir)
+{
+    GlassCrossing c; c.T = float3(1.0); c.sigma = float3(0.0); c.volume = false; c.entering = false;
+    GtGeomEntry ge = alpha.GeomTable()[customIndex];
+    GPUMaterialData m = alpha.MaterialAt(ge.materialSlot);
+    float tw = saturate(m.transmission) * (1.0 - saturate(m.metalness));
+    if (m.transmission <= 0.0) return c;
+
+    uint sF = GtGeomStride(ge);
+    uint i0 = ge.ibuf[primIndex * 3u + 0u], i1 = ge.ibuf[primIndex * 3u + 1u], i2 = ge.ibuf[primIndex * 3u + 2u];
+    float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
+    float3 p0 = float3(ge.vbuf[i0*sF + 0u], ge.vbuf[i0*sF + 1u], ge.vbuf[i0*sF + 2u]);
+    float3 p1 = float3(ge.vbuf[i1*sF + 0u], ge.vbuf[i1*sF + 1u], ge.vbuf[i1*sF + 2u]);
+    float3 p2 = float3(ge.vbuf[i2*sF + 0u], ge.vbuf[i2*sF + 1u], ge.vbuf[i2*sF + 2u]);
+    float3 ng = normalize(cross(mul(o2w, float4(p1 - p0, 0.0)), mul(o2w, float4(p2 - p0, 0.0))));
+    float3 nObj = w.x * float3(ge.vbuf[i0*sF + 3u], ge.vbuf[i0*sF + 4u], ge.vbuf[i0*sF + 5u])
+                + w.y * float3(ge.vbuf[i1*sF + 3u], ge.vbuf[i1*sF + 4u], ge.vbuf[i1*sF + 5u])
+                + w.z * float3(ge.vbuf[i2*sF + 3u], ge.vbuf[i2*sF + 4u], ge.vbuf[i2*sF + 5u]);
+    // Facing from the authored (outward) vertex normals, tested in object space so non-uniform scale cannot flip it:
+    // winding is not trusted to point out.
+    c.entering = dot(nObj, mul(w2o, float4(dir, 0.0))) < 0.0;
+
+    float a = 1.0;
+    float4 texel = float4(1.0);
+    if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
+        texel = alpha.TexelLod0(m.diffuseIndex, AlphaTestUV(alpha.GeomTable(), customIndex, primIndex, bary,
+                                                             (m.flags >> UV_SHIFT_DIFFUSE) & 3u));
+    float vAlpha = w.x * ge.vbuf[i0*sF + 17u] + w.y * ge.vbuf[i1*sF + 17u] + w.z * ge.vbuf[i2*sF + 17u];
+    float covAlpha = m.color.a * texel.a * vAlpha;
+    if (m.alphaCutoff > 0.0 && covAlpha < m.alphaCutoff) return c;    // cutout hole: passes untouched
+    if ((m.flags & FLAG_ALPHA_BLEND) != 0u) a = saturate(covAlpha);
+
+    float  cosI  = abs(dot(ng, dir));
+    float3 sigma = AttenuationSigma(m.attenuation.rgb, m.attenuation.w);
+    if ((m.flags & FLAG_THIN_WALLED) != 0u)
+    {
+        float3 tint = saturate(m.color.rgb * texel.rgb
+                             * (w.x * float3(ge.vbuf[i0*sF + 14u], ge.vbuf[i0*sF + 15u], ge.vbuf[i0*sF + 16u])
+                              + w.y * float3(ge.vbuf[i1*sF + 14u], ge.vbuf[i1*sF + 15u], ge.vbuf[i1*sF + 16u])
+                              + w.z * float3(ge.vbuf[i2*sF + 14u], ge.vbuf[i2*sF + 15u], ge.vbuf[i2*sF + 16u])));
+        float3 R, Ts; ThinSlab(cosI, m.ior, sigma, m.thickness, R, Ts);
+        c.T = (1.0 - a) + a * tw * tint * Ts;
+    }
+    else
+    {
+        float ior  = max(m.ior, 1.0);
+        float F    = F_Dielectric(cosI, 1.0 / ior);
+        float cosT = sqrt(max(1.0 - (1.0 - cosI * cosI) / (ior * ior), 1.0e-4));
+        c.T      = float3((1.0 - a) + a * tw * (1.0 - F));
+        // The straight shadow ray's chord is d / cos_i, the refracted path inside d / cos_t: scale the span by
+        // cos_i / cos_t at each face (exact for a slab and a sphere, whose entry and exit angles match).
+        c.sigma  = sigma * (max(cosI, 1.0e-4) / cosT);
+        c.volume = any(sigma > 0.0);
+    }
+    return c;
+}
+
+// Fold every transmissive surface between origin and origin + tMax dir into a colour. Candidates arrive in any order,
+// so the volume chord is summed order-free: an entering face subtracts its t, a leaving face adds it; a ray that
+// ends inside glass (light in a bulb) closes the open span at tMax, one that starts inside needs no correction.
+float3 GlassTransmittance<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
+{
+    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir; ray.TMax = max(tMax, 0.0);
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_NONSHADOWING, ray);
+    float3 T = float3(1.0), tau = float3(0.0), sigmaOpen = float3(0.0);
+    int    open = 0;
+    // A ray query may report a triangle more than once; the first 8 crossings are deduplicated here (cheaper than
+    // NO_DUPLICATE_ANY_HIT on every BLAS, which taxes all rays). A ninth is folded unchecked.
+    uint2 seen[8]; uint nSeen = 0u;
+    while (q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+        const uint2 key = uint2(q.CandidateInstanceID(), q.CandidatePrimitiveIndex());
+        bool dup = false;
+        for (uint k = 0u; k < nSeen; ++k) dup = dup || all(seen[k] == key);
+        if (dup) continue;
+        if (nSeen < 8u) seen[nSeen++] = key;
+        GlassCrossing c = CrossGlass(alpha, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
+                                     q.CandidateTriangleBarycentrics(), q.CandidateObjectToWorld3x4(),
+                                     q.CandidateWorldToObject3x4(), dir);
+        T *= c.T;
+        if (c.volume)
+        {
+            float t = q.CandidateTriangleRayT();
+            tau       += c.entering ? -c.sigma * t : c.sigma * t;
+            sigmaOpen += c.entering ?  c.sigma     : -c.sigma;
+            open      += c.entering ? 1 : -1;
+        }
+        if (max(T.r, max(T.g, T.b)) <= 1.0e-4) { q.Abort(); return float3(0.0); }
+    }
+    if (open > 0) tau += max(sigmaOpen, float3(0.0)) * min(ray.TMax, 1.0e4);
+    return T * exp(-max(tau, float3(0.0)));
+}
+
+// Coloured visibility: 0 behind anything solid, else the glass transmittance (1 with no glass in the TLAS).
+public float3 TransmittanceFrom<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
+{
+    if (!VisibleFrom(alpha, origin, dir, tMax)) return float3(0.0);
+    if (ubo.rtShadowParams.w < 0.5) return float3(1.0);
+    return GlassTransmittance(alpha, origin, dir, tMax);
+}
+
+public float3 Transmittance<A : IAlphaConfirm>(A alpha, float3 x, float3 n, float3 dir, float tMax)
+{
+    return TransmittanceFrom(alpha, SurfaceRayOrigin(x, n, dir), dir, tMax);
+}
+
+public float3 TransmittanceFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, float3 dir, float tMax)
+{
+    return TransmittanceFrom(alpha, HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
 }
 
 // Shadow-ray tMax: stop short of an area sample's own surface and of a delta light's position.

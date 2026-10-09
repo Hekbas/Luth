@@ -377,7 +377,7 @@ namespace Luth
                 desc.name   = "SunShadowMask";
                 desc.width  = maskTex->GetWidth();
                 desc.height = maskTex->GetHeight();
-                desc.format = RG::TextureFormat::R8_Unorm;
+                desc.format = RG::TextureFormat::RGBA8_Unorm;
 
                 data.mask = rg.ImportResource(desc,
                     (void*)maskTex->GetImage(), (void*)maskTex->GetImageView(),

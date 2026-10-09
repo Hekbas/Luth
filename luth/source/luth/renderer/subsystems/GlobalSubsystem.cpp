@@ -297,11 +297,12 @@ namespace Luth
         ubo.specAaParams = Vec4(pps.specularAaEnabled ? 1.0f : 0.0f, pps.specularAaSigma, 0.0f, 0.0f);
         ubo.taaParams    = Vec4(pps.taaEnabled ? 1.0f : 0.0f, pps.taaTemporalAlpha,
                                 thisFrameJitter.x, thisFrameJitter.y);
-        // x = the sun casts shadows (the RT mask and transparent sun rays early-out on 0); y/z = RT ray epsilons.
+        // x = the sun casts shadows (the RT mask and transparent sun rays early-out on 0); y/z = RT ray epsilons;
+        // w = the TLAS holds transmissive glass (shadow rays then fold its coloured transmittance, visibility.slang).
         ubo.rtShadowParams = Vec4(shadowParams.castShadows ? 1.0f : 0.0f,
                                   shadowParams.rtOriginEpsilon,
                                   shadowParams.rtNormalEpsilon,
-                                  0.0f);
+                                  m_Pipeline->GetRt().HasTransmissive() ? 1.0f : 0.0f);
 
         // ReSTIR DI consumption flag: set only when the subsystem is enabled AND this view's DI
         // image exists AND a TLAS is available (the conditions under which AddPasses actually writes

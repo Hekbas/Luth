@@ -29,13 +29,13 @@ public struct TransparentPC
 public static const uint TRANSPARENT_FLAG_FOG = 1u;
 
 // Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
-float TraceSunShadow(float3 worldPos, float3 N)
+float3 TraceSunShadow(float3 worldPos, float3 N)
 {
-    if (ubo.rtShadowParams.x < 0.5) return 1.0;   // the sun casts no shadows
+    if (ubo.rtShadowParams.x < 0.5) return float3(1.0);   // the sun casts no shadows
     float3 L = normalize(-LoadDirLight().direction);
-    if (dot(N, L) <= 0.0) return 0.0;
+    if (dot(N, L) <= 0.0) return float3(0.0);
     RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-    return Visible(alpha, worldPos, N, L, 1.0e30) ? 1.0 : 0.0;
+    return Transmittance(alpha, worldPos, N, L, 1.0e30);
 }
 
 // Full transparent radiance: sun + clustered point lights + IBL + emission, fogged at the fragment's
@@ -85,7 +85,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
 
-    float sunVis = TraceSunShadow(worldPos, nrm);
+    float3 sunVis = TraceSunShadow(worldPos, nrm);
     DirectionalLightData dl = LoadDirLight();
     float3 dirRadiance = dl.color * dl.intensity;
     Lo += EvalSurfBRDFTimesNdotL(normalize(-dl.direction), dirRadiance, V, surf) * sunVis;
@@ -111,7 +111,19 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // (1-Fresnel)*transmission. The refracted background replaces the straight-through view (alpha -> 1); the
     // true refracted/absorbed reference is the PathTrace oracle. see arch/rendering-pipeline.md
     float alphaOut = mi.baseColor.a;
-    if (mi.transmission > 0.0)
+    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
+    {
+        // Thin sheet: the background is seen straight through (no bend), filtered by the sheet's transmittance
+        // and tinted by the base colour, the same ThinSlab the PT and the shadow rays use.
+        float  tw = mi.transmission * (1.0 - mi.metallic);
+        float3 R, Ts;
+        ThinSlab(abs(dot(nrm, V)), mi.ior, AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness,
+                 R, Ts);
+        float3 back = refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb;
+        color      += back * saturate(mi.baseColor.rgb) * Ts * tw;
+        alphaOut    = lerp(mi.baseColor.a, 1.0, tw);
+    }
+    else if (mi.transmission > 0.0)
     {
         float  tw     = mi.transmission * (1.0 - mi.metallic);
         float  relEta = frontFacing ? (1.0 / mi.ior) : mi.ior;

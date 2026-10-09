@@ -186,8 +186,11 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             const bool casts = LightCastsShadow(g_Lights, c.lightIndex);
             const bool area  = LightSampleIsArea(g_Lights, c.lightIndex);
             RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-            // The canonical domain's visibility, folded into W before this becomes history (M kept).
-            const float vCanon = (!casts || Visible(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist))) ? 1.0 : 0.0;
+            // The canonical domain's visibility, folded into W before this becomes history (M kept). Binary: the
+            // glass colour rides in transmit and is applied only at shade, so it never compounds through reuse.
+            const float3 tCanon = casts ? Transmittance(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist)) : float3(1.0);
+            const float vCanon = any(tCanon > 0.0) ? 1.0 : 0.0;
+            c.transmit = PackTransmit(tCanon);
             float  piSum  = 0.0;
             float  selPi  = 0.0;
             for (uint d = 0u; d < domCount; ++d)

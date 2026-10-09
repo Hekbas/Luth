@@ -28,6 +28,7 @@ namespace Luth
         u32                        instanceCount = 0;
         bool                       reused        = false; // true => prior result returned unchanged
         u64                        blasReadyGen  = 0;     // bumped when a deferred BLAS first-builds (H1)
+        bool                       hasTransmissive = false; // a transmission > 0 instance exists: shadows trace glass
 
         // Per-frame bindless geometry table, built in lockstep with the packed instances so
         // instanceCustomIndex indexes it. Host-visible SSBO, deref'd via BDA in restir_gi_initial.comp.

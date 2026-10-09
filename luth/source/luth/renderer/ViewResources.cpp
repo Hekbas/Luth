@@ -342,10 +342,10 @@ namespace Luth
         // for the copy + SAMPLED for the transparent fragment read. WritePerFrame rebinds it (Set 6 b3).
         vr.refractionBackdrop = Texture::Create(fullW, fullH, TextureFormat::RGBA16F);
 
-        // RT sun-shadow mask: viewport-sized R8 storage. Written by rt_sun_shadows.comp on
-        // AsyncCompute, sampled by the forward pass (Set 3 binding 4).
+        // RT sun-shadow mask: viewport-sized RGBA8 storage (rgb = coloured transmittance through glass). Written by
+        // rt_sun_shadows on AsyncCompute, sampled by the forward pass (Set 3 binding 4).
         vr.sunShadowMask = std::make_shared<VKTexture>(
-            fullW, fullH, TextureFormat::R8,
+            fullW, fullH, TextureFormat::RGBA8,
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
             VK_IMAGE_USAGE_STORAGE_BIT);
 
@@ -471,7 +471,7 @@ namespace Luth
         }
         vr.restirReservoirTag = m_Restir.NextReservoirTag();
         vr.restirReservoir = Memory::GPUTaggedPageAllocator::Get().AllocateLargeTaggedDeviceLocal(
-            vr.restirReservoirTag, static_cast<u64>(diW) * static_cast<u64>(diH) * 32u, 16);
+            vr.restirReservoirTag, static_cast<u64>(diW) * static_cast<u64>(diH) * 36u, 16);   // 36 B DI Reservoir
 
         // Clamped-energy stats: tiny, but view-lifetime like the reservoirs, so the same reserved-tag path.
         if (vr.clampStatsTag == 0)
@@ -492,7 +492,7 @@ namespace Luth
         }
         vr.restirSpatialTag = m_Restir.NextReservoirTag();
         vr.restirSpatial = Memory::GPUTaggedPageAllocator::Get().AllocateLargeTaggedDeviceLocal(
-            vr.restirSpatialTag, static_cast<u64>(diW) * static_cast<u64>(diH) * 32u, 16);
+            vr.restirSpatialTag, static_cast<u64>(diW) * static_cast<u64>(diH) * 36u, 16);   // 36 B DI Reservoir
 
         // ReSTIR GI scratch reservoir: same lifecycle as the DI one but 64 B/pixel (a GIReservoir is
         // a world-space path vertex). Tags from the GI subsystem's disjoint 0xFFFF8000 range.

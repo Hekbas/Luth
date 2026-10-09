@@ -39,6 +39,27 @@ public float F_Dielectric(float cosI, float eta)
     return 0.5 * (rs * rs + rp * rp);
 }
 
+// Thin dielectric sheet in air (one absorbing slab, internal reflections summed): reflectance R and untinted
+// transmittance T per channel at incidence cosI, path length thickness / cos_t. Shared by shadow rays, the PT and
+// the raster transparent pass so a pane is one sheet everywhere.
+public void ThinSlab(float cosI, float ior, float3 sigma, float thickness, out float3 R, out float3 T)
+{
+    ior  = max(ior, 1.0);
+    cosI = clamp(cosI, 1.0e-4, 1.0);
+    float  F    = F_Dielectric(cosI, 1.0 / ior);
+    float  cosT = sqrt(max(1.0 - (1.0 - cosI * cosI) / (ior * ior), 1.0e-4));
+    float3 e    = exp(-sigma * (max(thickness, 0.0) / cosT));
+    float3 den  = max(1.0 - F * F * e * e, float3(1.0e-6));
+    R = F + (1.0 - F) * (1.0 - F) * F * e * e / den;
+    T = (1.0 - F) * (1.0 - F) * e / den;
+}
+
+// Absorption coefficient from the glTF volume pair (attenuation colour reached at the attenuation distance).
+public float3 AttenuationSigma(float3 attColor, float attDistance)
+{
+    return (attDistance > 0.0) ? -log(max(attColor, float3(1.0e-5))) / attDistance : float3(0.0);
+}
+
 // Anisotropic GGX NDF (Heitz). at/ab = roughness^2 along the tangent/bitangent; reduces to D_GGX at at==ab.
 public float D_GGX_Aniso(float ToH, float BoH, float NoH, float at, float ab)
 {

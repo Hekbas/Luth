@@ -1,6 +1,6 @@
-// Sun-shadow visibility: one 1-spp rayQuery per pixel toward the sun, writing an R8 mask the PBR pass
-// samples while the sun casts shadows. Cutout candidates (material_bindings_rt) carve alpha-tested holes.
-// Occluded = the ray commits an alpha-passing hit before the sun; escapes = lit.
+// Sun-shadow visibility: one 1-spp rayQuery per pixel toward the sun, writing an RGBA8 mask the PBR pass
+// samples while the sun casts shadows. Cutout candidates (material_bindings_rt) carve alpha-tested holes; glass
+// between the pixel and the sun tints it (rgb = coloured transmittance, visibility.slang).
 import globals;
 import material;
 import material_bindings_rt;   // RtAlphaConfirm
@@ -11,7 +11,7 @@ import lights;
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] Sampler2D u_SceneDepth;
 [[vk::binding(1, 2)]] Sampler2D u_SlimNormal;     // RG16F oct (Karis 2014)
-[[vk::binding(2, 2)]] [[vk::image_format("r8")]] RWTexture2D<float> outShadowMask;
+[[vk::binding(2, 2)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> outShadowMask;
 
 struct PC { GtGeomEntry* geomTable; };            // cutout alpha-test material fetch; 0 = none
 [[vk::push_constant]] PC pc;
@@ -36,11 +36,11 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (pixel.x >= int(size.x) || pixel.y >= int(size.y)) return;
 
     // The sun casts no shadows: write fully lit and bail.
-    if (ubo.rtShadowParams.x < 0.5) { outShadowMask[uint2(pixel)] = 1.0; return; }
+    if (ubo.rtShadowParams.x < 0.5) { outShadowMask[uint2(pixel)] = float4(1.0); return; }
 
     float2 uv    = (float2(pixel) + 0.5) / float2(size);
     float  depth = u_SceneDepth.SampleLevel(uv, 0.0).r;
-    if (depth >= 1.0) { outShadowMask[uint2(pixel)] = 1.0; return; }   // skybox / cleared depth
+    if (depth >= 1.0) { outShadowMask[uint2(pixel)] = float4(1.0); return; }   // skybox / cleared depth
 
     // ubo.invViewProjection = Inverse(viewProjection) (GlobalSubsystem): depth->world; replaces the GLSL's
     // per-pixel inverse() Slang lacks. ubo.projection carries the Vulkan Y-flip, so plain uv*2-1 NDC works.
@@ -51,8 +51,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 N = OctDecode(u_SlimNormal.SampleLevel(uv, 0.0).rg);
 
     float3 L = normalize(-LoadDirLight(g_Lights).direction);
-    if (dot(N, L) <= 0.0) { outShadowMask[uint2(pixel)] = 0.0; return; }   // backface; self-shadowed
+    if (dot(N, L) <= 0.0) { outShadowMask[uint2(pixel)] = float4(0.0, 0.0, 0.0, 1.0); return; }   // backface; self-shadowed
 
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-    outShadowMask[uint2(pixel)] = Visible(alpha, worldPos, N, L, 1.0e30) ? 1.0 : 0.0;
+    outShadowMask[uint2(pixel)] = float4(Transmittance(alpha, worldPos, N, L, 1.0e30), 1.0);
 }
