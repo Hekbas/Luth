@@ -58,6 +58,7 @@ namespace Luth
 
             Material::RenderMode mode = Material::RenderMode::Opaque;
             Material::CullMode   cullMode = Material::CullMode::Back;
+            bool                 transmits = false;
             if (meshSnap.materialUUID.IsValid())
             {
                 auto material = AssetManager::GetAsset<Material>(meshSnap.materialUUID);
@@ -66,6 +67,7 @@ namespace Luth
                     dc.materialSlot = meshSnap.materialSlot;
                     mode     = material->GetRenderMode();
                     cullMode = material->GetCullMode();
+                    transmits = material->GetTransmission() > 0.0f;
                     // Variant 0 = stock decode in RT + transparent (unregistered or beyond the variant cap);
                     // leave the raster override unset too so every tier agrees on stock. invariant: raster==RT.
                     // Read from the snapshot, the same game stage that uploaded the material's params + flags.
@@ -83,6 +85,8 @@ namespace Luth
             dc.isDeformable = meshSnap.isDeformable;
             dc.isDeformed   = dc.isSkinned || dc.isDeformable;
 
+            // Transmission picks the transparent path whatever the render mode, like the TLAS mask.
+            if (transmits) { out.transparent.push_back(dc); continue; }
             switch (mode)
             {
                 case Material::RenderMode::Cutout:      out.cutout.push_back(dc);      break;

@@ -141,6 +141,21 @@ GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint prim
     return c;
 }
 
+// A glass candidate the ray leaves through (outward vertex normal along dir, object space), with its world normal.
+public bool GlassFaceLeaves(GtGeomEntry* geomTable, uint customIndex, uint primIndex, float2 bary, float3x4 w2o,
+                            float3 dir, out float3 nWorld)
+{
+    GtGeomEntry ge = geomTable[customIndex];
+    uint sF = GtGeomStride(ge);
+    uint i0 = ge.ibuf[primIndex * 3u + 0u], i1 = ge.ibuf[primIndex * 3u + 1u], i2 = ge.ibuf[primIndex * 3u + 2u];
+    float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
+    float3 nObj = w.x * float3(ge.vbuf[i0*sF + 3u], ge.vbuf[i0*sF + 4u], ge.vbuf[i0*sF + 5u])
+                + w.y * float3(ge.vbuf[i1*sF + 3u], ge.vbuf[i1*sF + 4u], ge.vbuf[i1*sF + 5u])
+                + w.z * float3(ge.vbuf[i2*sF + 3u], ge.vbuf[i2*sF + 4u], ge.vbuf[i2*sF + 5u]);
+    nWorld = normalize(mul(nObj, (float3x3)w2o));   // inverse transpose of object-to-world
+    return dot(nObj, mul(w2o, float4(dir, 0.0))) > 0.0;
+}
+
 // Fold every transmissive surface between origin and origin + tMax dir into a colour. Candidates arrive in any order,
 // so the volume chord is summed order-free: an entering face subtracts its t, a leaving face adds it; a ray that
 // ends inside glass (light in a bulb) closes the open span at tMax, one that starts inside needs no correction.
