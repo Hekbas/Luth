@@ -163,6 +163,7 @@
 | v3.21.1 | `di-temporal-drift` | SVGF a-trous luminance edge-stop on the pair's smaller variance: the center-only sigma deleted highlight energy (6% of ReSTIR DI, 13% of GI), the default DI pipeline's apparent drift was that loss under ReSTIR's image-wide swing. Gates: 512-frame DI vs loop 0.930 -> 0.998, paired DI/GI denoise energy. Closes #192 | 2026-12-10 |
 | v3.26.0 | `geometry-scale` | Fidelity Phase 7: meshoptimizer cook with discrete LODs, pooled geometry, two-pass HZB occlusion into ordered indirect-count draws, one LOD per instance shared by raster and the TLAS, VRAM ledger with an enforced texture budget, no object cap. Gates: zero false-occlusion pixels over camera paths, LOD error under 1 px, parity with v3.21.0. Closes #189 | 2026-12-10 |
 | v3.27.0 | `glass-shadows` | Fidelity Phase 8: shadow rays return a colour through glass on every path (raster, sun mask, ReSTIR at shade, hit shading, fog, PT NEE), thin-walled material mode shared by shadows, PT and transparents, order-free Beer for closed glass. Gates: slab/pane closed forms 0.5% raster, 0.1% PT; BSDF-only PT 0.3%. Closes #194 | 2026-12-10 |
+| v3.28.0 | `glass-refraction` | Fidelity Phase 8: transmission routes glass to the transparent path whatever the render mode (coverage stays the mode's), closed glass measures its chord with one ray query (Beer, exit point, exit-face Fresnel, back faces folded in). Gates: pane 0.7%, block 0.2% of the closed forms in raster. Closes #198 | 2026-12-10 |
 
 ---
 
@@ -190,6 +191,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | 12 | `assets-reload-completion` ✅ | [#195](https://github.com/Hekbas/Luth/issues/195) | S | v3.25.0: reloaded graph materials recompile, baked maps store a recipe and rebake when an input changes, atomic UUID minting, editor screenshots via Windows.Graphics.Capture (work occluded and with the display asleep) |
 | 13 | `assets-reload-renderer` ✅ | [#199](https://github.com/Hekbas/Luth/issues/199) | S | v3.26.1: a model reload that reorders, drops or adds meshes updates instances in place with no wrong-mesh frame (generation-keyed rows), emissive lights follow a reloaded model or texture, history gates seeded per capture (fog relight deterministic) |
 | 14 | `glass-shadows` ✅ | [#194](https://github.com/Hekbas/Luth/issues/194) | L | v3.27.0: Phase 8 coloured shadow transmittance through glass, thin-walled mode |
+| 15 | `glass-refraction` ✅ | [#198](https://github.com/Hekbas/Luth/issues/198) | M | v3.28.0: Phase 8 glass routed by transmission, closed-glass chord by ray query |
 
 Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5). Tooling in the 2-3 window: `reflection-registry` ✅ (v3.17.0, [#184](https://github.com/Hekbas/Luth/issues/184)), then `editor-control-channel` ✅ (v3.18.0, [#185](https://github.com/Hekbas/Luth/issues/185)).
 
