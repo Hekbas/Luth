@@ -14,6 +14,13 @@ is scored as floor luminance under the glass divided by the open floor (ROIs in 
                             estimation (the shadow-ray transmittance) against BSDF sampling alone (real refraction and
                             Fresnel), the estimator the transmittance model shares nothing with.
 
+Seen through glass (the camera looks at a 1-nit emissive backdrop, black sky; ROI behind the glass over the backdrop
+beside it, per channel):
+
+  qa_glass_view_pane        the thin pane: T = c (1-F)^2 e / (1 - F^2 e^2) at the view angle.
+  qa_glass_view_block       a closed 0.6 m block, attenuation C at 0.6 m, authored OPAQUE render mode with a 5 cm
+                            thickness: T = (1-F)^2 C; an opaque-mode route or the authored thickness both fail.
+
 Run:  python scripts/quality/make_glass_fixtures.py
 """
 import json
@@ -194,6 +201,45 @@ n_ent += 5
 scene('qa_glass_panel', n_scene, ents); n_scene += 1
 rois['qa_glass_panel'] = {"slab": project([-1.4, 0.0, 0.0]) + [R], "pane": project([1.4, 0.0, 0.0]) + [R],
                           "open": project([0.0, 0.0, 2.4]) + [R]}
+
+# Seen through glass: emissive backdrop at z = -2, camera level with it at z = 4.5, glass on the left half.
+CAM_V, PITCH_V, FOV_V = [0.0, 1.0, 4.5], 0.0, 40.0
+C_BLOCK = [0.5, 0.75, 0.95]
+mats['block'] = material('qa_glass_block', 6, [1.0, 1.0, 1.0],
+                         glass={"thickness": 0.05, "attenuation": C_BLOCK + [0.6], "thin": False})
+backdrop = material('qa_glass_backdrop', 7, [0.0, 0.0, 0.0], emissive=1.0)
+
+
+def view_project(p, aspect=4.0 / 3.0):
+    t = math.tan(math.radians(FOV_V) * 0.5)
+    d = [p[i] - CAM_V[i] for i in range(3)]
+    return [round(0.5 + d[0] / (-d[2]) / (2.0 * t * aspect), 4), round(0.5 - d[1] / (-d[2]) / (2.0 * t), 4)]
+
+
+def view_cos(p):
+    d = [p[i] - CAM_V[i] for i in range(3)]
+    return abs(d[2]) / math.sqrt(sum(x * x for x in d))
+
+
+behind, beside = [-0.75, 1.0, -2.0], [0.75, 1.0, -2.0]
+for name, glass in [('qa_glass_view_pane', mesh(0, 'Glass', PLANE, mats['pane'], [-0.75, 1.0, 0.0], [0.0, 0.0, 0.0],
+                                                [0.7, 0.9, 1.0])),
+                    ('qa_glass_view_block', mesh(0, 'Glass', CUBE, mats['block'], [-0.75, 1.0, 0.0], [0.0, 0.0, 0.0],
+                                                 [0.7, 0.9, 0.3]))]:
+    glass['uuid'] = uid(9, n_ent)
+    cam = entity(n_ent + 1, 'Camera', CAM_V, [PITCH_V, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+                 {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                  "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V})
+    ents = [cam, glass, mesh(n_ent + 2, 'Backdrop', PLANE, backdrop, [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [3.0, 2.0, 1.0])]
+    n_ent += 3
+    scene(name, n_scene, ents); n_scene += 1
+    rois[name] = {"under": view_project(behind) + [R], "open": view_project(beside) + [R]}
+    ci = view_cos([-0.75, 1.0, 0.0])
+    if name == 'qa_glass_view_pane':
+        expect[name] = pane_T(ci)
+    else:
+        F = fresnel(ci, 1.0 / IOR)
+        expect[name] = [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')

@@ -59,6 +59,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     MaterialInputs mi = EvalGraphVariant<RasterFetch>(GraphVariant(m.flags), m, uv0, uv1, rf);
     mi.baseColor *= vertexColor;   // per-vertex color modulates albedo (matches the opaque path); white = no-op
     if (mi.baseColor.a < m.alphaCutoff) discard;
+    // Closed glass shades from its entering face only: the volume and the far face are folded into that fragment.
+    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) == 0u && !frontFacing) discard;
 
     float3 nrm = FinishShadingNormal<RasterFetch>(mi, m, uv0, uv1, T, B, N, true, rf);
     if (!frontFacing) nrm = -nrm;
@@ -107,10 +109,13 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     }
 
     // Screen-space refraction (documented deviation, Option-A shape): sample the pre-transparent scene copy
-    // along the refracted view ray, tint by Beer-Lambert over the authored thickness, weight by
-    // (1-Fresnel)*transmission. The refracted background replaces the straight-through view (alpha -> 1); the
-    // true refracted/absorbed reference is the PathTrace oracle. see arch/rendering-pipeline.md
-    float alphaOut = mi.baseColor.a;
+    // along the refracted view ray, tint by Beer-Lambert over the glass chord, weight by (1-Fresnel)*transmission.
+    // The refracted background replaces the straight-through view (alpha -> 1); the true refracted/absorbed
+    // reference is the PathTrace oracle. see arch/rendering-pipeline.md
+    // Base-colour alpha is coverage only in a blended render mode (the ray side's rule); glass routed here from an
+    // opaque mode covers fully.
+    const float cov = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
+    float alphaOut = cov;
     if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
     {
         // Thin sheet: the background is seen straight through (no bend), filtered by the sheet's transmittance
@@ -121,7 +126,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                  R, Ts);
         float3 back = refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb;
         color      += back * saturate(mi.baseColor.rgb) * Ts * tw;
-        alphaOut    = lerp(mi.baseColor.a, 1.0, tw);
+        alphaOut    = lerp(cov, 1.0, tw);
     }
     else if (mi.transmission > 0.0)
     {
@@ -130,13 +135,38 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         float3 rRefr  = refract(-V, nrm, relEta);
         if (dot(rRefr, rRefr) > 1.0e-6)   // 0 under total internal reflection -> keep the straight-through view
         {
-            float3 exitP  = worldPos + rRefr * mi.thickness;
+            // Chord = distance to the nearest face the refracted ray leaves through (see arch/rendering-pipeline.md);
+            // an open mesh with none keeps the authored thickness.
+            float chord = mi.thickness;
+            float tExit = 1.0;   // the far face's transmittance (1 - F), 0 under total internal reflection
+            if (frontFacing)
+            {
+                RayDesc ray; ray.Origin = worldPos; ray.TMin = 1.0e-4; ray.Direction = rRefr; ray.TMax = 1.0e3;
+                RayQuery<RAY_FLAG_NONE> q;
+                q.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_NONSHADOWING, ray);
+                float3 nExit = float3(0.0);
+                while (q.Proceed())
+                {
+                    float3 n;
+                    if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
+                        && GlassFaceLeaves(pc.geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
+                                           q.CandidateTriangleBarycentrics(), q.CandidateWorldToObject3x4(), rRefr, n))
+                    {
+                        q.CommitNonOpaqueTriangleHit();   // later candidates are nearer, so the last commit is the exit
+                        nExit = n;
+                    }
+                }
+                if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                {
+                    chord = q.CommittedRayT();
+                    tExit = 1.0 - F_Dielectric(saturate(dot(rRefr, nExit)), mi.ior);
+                }
+            }
+            float3 exitP  = worldPos + rRefr * chord;
             float4 clip   = mul(ubo.viewProjection, float4(exitP, 1.0));
             float2 refrUV = (clip.w > 1.0e-4) ? (clip.xy / clip.w * float2(0.5, 0.5) + 0.5)
                                               : (fragCoord.xy / ubo.viewportSize);
-            float3 beer   = (mi.attenuationDistance > 0.0)
-                          ? exp(-(-log(max(mi.attenuationColor, float3(1.0e-5))) / mi.attenuationDistance) * mi.thickness)
-                          : float3(1.0);
+            float3 beer   = exp(-AttenuationSigma(mi.attenuationColor, mi.attenuationDistance) * chord);
             // Roughness-driven frost: a rough interface scatters the transmitted view, so blur the backdrop by
             // roughness (Vogel disk, per-fragment rotated to dither) -- makes the raster path respond to roughness
             // like the PT BTDF. Screen-space can't model internal scatter, so PT stays the oracle for frosted glass.
@@ -152,8 +182,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
             }
             back *= beer * (1.0 / 16.0);
             float  Fv     = F_Dielectric(saturate(dot(nrm, V)), relEta);
-            color        += back * (1.0 - Fv) * tw;
-            alphaOut      = lerp(mi.baseColor.a, 1.0, tw);   // glass provides its own (refracted) background
+            color        += back * ((1.0 - Fv) * tExit * tw);
+            alphaOut      = lerp(cov, 1.0, tw);   // glass provides its own (refracted) background
         }
     }
 

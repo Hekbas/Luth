@@ -463,13 +463,6 @@ namespace Luth
             [&]() { material.SetTransmission(1.0f); },
             [&]() { material.SetTransmission(0.0f); },
             [&]() {
-                // Raster refraction needs a transparent render mode (TLAS masks key on it); PathTrace refracts regardless.
-                if (material.GetRenderMode() == Material::RenderMode::Opaque ||
-                    material.GetRenderMode() == Material::RenderMode::Cutout) {
-                    ImGui::TextDisabled("Set Render Mode to Transparent/Fade");
-                    ImGui::SameLine();
-                    UI::HelpMarker("Raster refraction requires a transparent render mode. The path-traced reference refracts regardless.");
-                }
                 if (UI::BeginProperties("TransProps")) {
                     float tr = material.GetTransmission();
                     if (UI::Property("Transmission", tr, 0.01f, 0.0f, 1.0f)) { material.SetTransmission(tr); material.MarkDirty(); }

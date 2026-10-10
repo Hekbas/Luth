@@ -603,6 +603,25 @@ if ($Suites -contains 'glass') {
         }
     }
 
+    # Seen through glass: an emissive backdrop behind a thin pane and behind a closed block (authored opaque render mode
+    # and a wrong thickness: the transmission route and the measured chord are what pass), raster and path tracer.
+    $vpt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=6',
+             '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '128')
+    foreach ($name in 'qa_glass_view_pane', 'qa_glass_view_block') {
+        $exp = $gfx.expected.$name; $roi = $gfx.rois.$name
+        foreach ($mode in 'raster', 'pt') {
+            $f = "$Out\$name.$mode.pfm"
+            $args_ = if ($mode -eq 'raster') { $raster } else { $vpt }
+            $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
+            $r = Glass-Ratio $f $roi 'under'
+            $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
+            $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
+            Add-Row 'glass' "$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For $c ($worst -le 0.02)) $note
+        }
+        $j = (& python $hdrStats '--compare' "$Out\$name.raster.pfm" "$Out\$name.pt.pfm") | ConvertFrom-Json
+        Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' 'PASS' ("lumRatio {0:N4}" -f $j.lumRatio)
+    }
+
     # Independent estimator: a large emissive panel over a slab and a pane, black sky. Next-event estimation (the
     # shadow-ray transmittance) against BSDF sampling alone (real refraction, Fresnel and Beer), per ROI and channel.
     $panel = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_panel.luth'), '--width', '320', '--height', '240',
