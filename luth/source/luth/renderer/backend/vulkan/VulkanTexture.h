@@ -55,6 +55,7 @@ namespace Luth
         // reach it still encoded, so it gets a UNORM alias of the same image. Equals GetImageView otherwise.
         VkImageView GetDisplayView() const { return m_DisplayView ? m_DisplayView : m_ImageView; }
         VkSampler GetSampler() const { return m_Sampler; }
+        u64 GetUploadFence() const { return m_LastUploadFence; }   // 0 = nothing uploaded through UploadContext
         u32 GetArrayLayers() const { return m_ArrayLayers; }
 
         // Create a view for a single mip level (all array layers). Caller must destroy the returned view.

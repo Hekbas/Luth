@@ -248,17 +248,18 @@ namespace Luth
         const bool isStorage  = (imageInfo.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
         const bool isSampledDepth = (imageInfo.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
                                  && (imageInfo.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0;
-        // Compressed textures upload on the transfer queue then sample on graphics; CONCURRENT makes that
-        // cross-family access well-defined (free for BC -- no DCC to preserve).
-        if (isStorage || isSampledDepth || isCompressed)
+        // Pre-baked uploads (BCn, explicit-size tables) run on the transfer queue then sample on graphics;
+        // CONCURRENT makes that cross-family access well-defined (free for BC: no DCC to preserve).
+        if (isStorage || isSampledDepth || isCompressed || m_UploadBytes > 0)
             VulkanContext::Get().ApplyConcurrentSharing(imageInfo);
 
         m_Allocation = VulkanAllocator::AllocateImage(imageInfo, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, m_Image);
 
         // Upload pixel data (color textures only; depth textures are never CPU-uploaded directly)
-        if (data && !isDepth && isCompressed)
+        if (data && !isDepth && (isCompressed || m_UploadBytes > 0))
         {
-            // Pre-baked BCn: one transfer submit copying every stored mip with block-aligned regions.
+            // Pre-baked levels (BCn, or any format given with its byte size): one transfer submit copying every
+            // stored mip with block-aligned regions, no 4-byte-texel assumption.
             std::vector<VkBufferImageCopy> regions;
             regions.reserve(m_MipLevels);
             u64 offset = 0;

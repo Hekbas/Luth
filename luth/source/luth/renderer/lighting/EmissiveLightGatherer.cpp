@@ -276,8 +276,17 @@ namespace Luth
         for (u32 i = 0; i < lc; ++i)
         {
             const LocalLightData& l = lights.locals[i];
-            const bool live = (l.flags & k_LocalLightTypeMask) != static_cast<u32>(LocalLightType::None);
-            power[i] = live ? 4.0f * Math::Pi<f32> * LumOf(l.intensity) : 0.0f;
+            const u32  type = l.flags & k_LocalLightTypeMask;
+            const bool live = type != static_cast<u32>(LocalLightType::None);
+            f32 emit = 4.0f * Math::Pi<f32>;   // a point's 4 pi I; a one-sided Lambertian plane's pi L A
+            if (type == static_cast<u32>(LocalLightType::Rect) || type == static_cast<u32>(LocalLightType::Disk))
+            {
+                u32 hBits; std::memcpy(&hBits, &l.cosInner, sizeof(u32));
+                const Vec2 h = Math::UnpackHalf2x16(hBits);
+                const f32 area = type == static_cast<u32>(LocalLightType::Disk) ? Math::Pi<f32> * h.x * h.x : 4.0f * h.x * h.y;
+                emit = Math::Pi<f32> * area;
+            }
+            power[i] = live ? emit * LumOf(l.intensity) : 0.0f;
             any = any || power[i] > 0.0f;
         }
         for (u32 i = 0; i < tc; ++i)

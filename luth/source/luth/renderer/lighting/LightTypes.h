@@ -16,11 +16,13 @@ namespace Luth
         float     volumetricScale;   // 4  art scale on fog in-scatter (1 = physical)
     };  // 32 bytes
 
-    enum class LocalLightType : u32 { None = 0, Point = 1, Spot = 2 };
-    inline constexpr u32 k_LocalLightTypeMask    = 0x3u;
-    inline constexpr u32 k_LocalLightCastShadows = 0x4u;
+    enum class LocalLightType : u32 { None = 0, Point = 1, Spot = 2, Rect = 3, Disk = 4 };
+    inline constexpr u32 k_LocalLightTypeMask    = 0x7u;
+    inline constexpr u32 k_LocalLightCastShadows = 0x8u;
 
-    // Every point and spot light, one record; slots are stable per light (LightGatherer).
+    // Every local light, one record; slots are stable per light (LightGatherer). Planar lights (rect, disk) reuse the
+    // cone fields: direction = emitting normal, cosOuter = tangent oct snorm16x2 bits, cosInner = half extents f16x2
+    // bits, radius = bounding radius (lights.slang LoadPlanarLight).
     struct LocalLightData {
         Vec3 position;   f32 range;      //  0
         Vec3 intensity;  u32 flags;      // 16  colour x luminous intensity (cd); flags = type | cast-shadow bit

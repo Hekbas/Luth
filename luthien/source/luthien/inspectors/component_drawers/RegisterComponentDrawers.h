@@ -18,6 +18,7 @@ namespace Luth::ComponentDrawers
     void RegisterDirectionalLight();
     void RegisterPointLight();
     void RegisterSpotLight();
+    void RegisterAreaLight();
     void RegisterFogVolume();
     void RegisterWind();
     void RegisterCollider();

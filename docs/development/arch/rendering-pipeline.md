@@ -482,9 +482,15 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
 - **Sampling** (`common/bsdf_sampling.slang`). Lobe probabilities from the same albedos; `BsdfPdfReflect` is the exact
   mixture `SampleBSDF` divides by. With subsurface the diffuse slot only enters the random walk.
 - **Lights** (`common/lights.slang`, C++ mirror `LightTypes.h`, checked by `MaterialLayoutGuard` at boot). One 64 B
-  `LocalLightData` for points and spots (radius > 0 = sphere light sampled by area; cast-shadow flag); stable slots
-  per entity (`LightGatherer`, 3-frame quarantine). Frostbite smooth range window. One power alias table over
-  locals and emissive triangles feeds every stochastic consumer (`DrawLight`).
+  `LocalLightData` for points, spots, rects and disks (radius > 0 = sampled by area; type in 3 bits, cast-shadow
+  flag 0x8); stable slots per (entity, type) (`LightGatherer`, 3-frame quarantine). Rect and disk lights
+  (`Component::AreaLight`) are one-sided Lambertian emitters with luminance in nits; their frame rides in the cone
+  fields (tangent as oct snorm16x2 bits, half extents as f16x2 bits, `LoadPlanarLight`) and they are sampled
+  uniformly by area through the sphere lights' uv, so reuse needs no Jacobian. Frostbite smooth range window (on the
+  sampled point; clusters grow by the emitter radius). One power alias table over locals (4 pi I, or pi L A) and
+  emissive triangles feeds every stochastic consumer (`DrawLight`). The raster light loop and transparents shade
+  rects and disks by LTC (`common/ltc.slang`, Set 0 b9, fitted to the engine GGX by `fit_ltc.py`, scaled by the
+  surface's directional albedos, lookups clamped to roughness 0.2) with one shadow ray to the centre.
 - **Visibility** (`common/visibility.slang`). The only shadow-ray builder: `Visible` from G-buffer points (epsilon
   recipe, never below half the normal epsilon), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`). A hit's
   rays leave from `HitSurface.pos`, interpolated from the triangle's vertices: `origin + t dir` misses the surface by

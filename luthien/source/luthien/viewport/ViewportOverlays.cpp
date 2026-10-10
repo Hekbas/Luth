@@ -90,6 +90,11 @@ namespace Luth
             auto& sl = registry.get<SpotLight>(e);
             icon(e, Vec3(wt.Matrix[3]), ICON_LIGHT_SPOT_FILL, LightColorToImU32(sl.Color));
         }
+        for (auto e : registry.view<WorldTransform, AreaLight>()) {
+            auto& wt = registry.get<WorldTransform>(e);
+            auto& al = registry.get<AreaLight>(e);
+            icon(e, Vec3(wt.Matrix[3]), ICON_LIGHT_AREA_FILL, LightColorToImU32(al.Color));
+        }
 
         drawList->PopClipRect();
     }

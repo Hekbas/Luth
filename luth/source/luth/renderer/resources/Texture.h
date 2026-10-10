@@ -123,8 +123,8 @@ namespace Luth
             TextureFormat format, const void* data = nullptr);
         static std::shared_ptr<Texture> Create(u32 width, u32 height,
             TextureFormat format, const void* data, const TextureSettings& settings);
-        // Pre-baked compressed form: data holds the full concatenated BCn mip chain (sizeBytes across
-        // mipLevels levels). Only the asset pipeline produces this; render targets never compress.
+        // Pre-baked form: data holds the full concatenated mip chain (sizeBytes across mipLevels levels) in any
+        // format: BCn from the asset pipeline, or an engine table such as the area-light LTCs (RGBA32F).
         static std::shared_ptr<Texture> Create(u32 width, u32 height, TextureFormat format,
             const void* data, u64 sizeBytes, u32 mipLevels, const TextureSettings& settings);
     };

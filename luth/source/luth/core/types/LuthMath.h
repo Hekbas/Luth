@@ -14,6 +14,7 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/euler_angles.hpp>
 #include <glm/gtx/norm.hpp>
+#include <glm/gtc/packing.hpp>
 
 #include <assimp/matrix3x3.h>
 #include <assimp/matrix4x4.h>
@@ -99,6 +100,10 @@ namespace Luth::Math
     template<class T> inline T    Inverse(const T& v)                                   { return glm::inverse(v); }
     template<class T> inline T    Transpose(const T& v)                                 { return glm::transpose(v); }
     template<class T> inline T    Normalize(const T& v)                                 { return glm::normalize(v); }
+    // GPU bit packings (x in the low 16 bits, the shader-side f16tof32 / snorm16 unpack order).
+    inline u32  PackHalf2x16(const Vec2& v)                                             { return glm::packHalf2x16(v); }
+    inline u32  PackSnorm2x16(const Vec2& v)                                            { return glm::packSnorm2x16(v); }
+    inline Vec2 UnpackHalf2x16(u32 p)                                                   { return glm::unpackHalf2x16(p); }
     template<class T> inline auto Length(const T& v)                                    { return glm::length(v); }
     template<class T> inline auto Length2(const T& v)                                   { return glm::length2(v); }
     template<class T> inline auto Dot(const T& a, const T& b)                           { return glm::dot(a, b); }
