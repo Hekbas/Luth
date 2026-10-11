@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include "luth/core/diagnostics/Log.h"
 #include "luth/jobs/JobSystem.h"
 #include "luth/jobs/IOThread.h"
 #include "support/JobSystemFixture.h"
@@ -19,6 +20,13 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace
 {
@@ -443,4 +451,49 @@ TEST_CASE_FIXTURE(FourWorkers, "IOThread: writes wake the thread, reads past the
 
     IOThread::Shutdown();
     fs::remove_all(dir);
+}
+
+#ifdef _WIN32
+namespace
+{
+    double ProcessCpuSeconds()
+    {
+        FILETIME created, exited, kernel, user;
+        GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+        auto secs = [](const FILETIME& f) { return double((u64(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 1.0e-7; };
+        return secs(kernel) + secs(user);
+    }
+}
+
+TEST_CASE_FIXTURE(SixWorkers, "Idle workers sleep: an empty background queue wakes nobody [stress]")
+{
+    // An idle pass that reserves a background slot on an empty queue gives it back with a wake-all, and the woken
+    // worker does the same: idle workers ping-pong instead of sleeping (~all cores busy). Measured as process CPU time
+    // while idle; what remains is the sleep timeout backstop.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const double cpu0 = ProcessCpuSeconds();
+    const auto   t0   = Clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const double cpu  = ProcessCpuSeconds() - cpu0;
+    const double wall = std::chrono::duration<double>(Clock::now() - t0).count();
+    MESSAGE("idle pool CPU: " << cpu / wall << " cores");
+    CHECK(cpu < wall);   // under one core in total
+}
+#endif
+
+TEST_CASE("IOThread: shutdown right after init never hangs the join [stress]")
+{
+    // The IO thread checks its wait predicate under s_QueueLock; a Shutdown that stores the flag and notifies
+    // outside that lock can land between a predicate that saw it running and the block. Sweep the gap.
+    Deadline d("io thread init/shutdown", std::chrono::seconds(30));
+    auto* jobsLog = Log::GetLogger(LogCategory::Jobs);
+    const auto level = jobsLog->level();
+    jobsLog->set_level(spdlog::level::warn);
+    for (u32 i = 0; i < 20000; ++i)
+    {
+        IOThread::Init();
+        SpinFor(std::chrono::microseconds(i % 97));
+        IOThread::Shutdown();
+    }
+    jobsLog->set_level(level);
 }

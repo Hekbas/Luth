@@ -28,6 +28,7 @@ namespace Luth
     {
         if (!s_Running) return;
         s_Running = false;
+        { std::lock_guard<std::mutex> lock(s_QueueLock); }   // as WriteFile: no notify between check and block
         s_WakeCondition.notify_all();
         if (s_Thread.joinable()) s_Thread.join();
 
