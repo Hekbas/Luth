@@ -145,8 +145,8 @@ void main(uint3 tid : SV_DispatchThreadID)
             const uint li = g_LightIndex[lc.x + j] & LIGHT_INDEX_MASK;
             LocalLightData l = LoadLocalLight(g_Lights, li);
             if (l.volumetricScale <= 0.0) continue;
-            l.radius = 0.0;   // the selection weight uses the centre; the chosen light shades with an area sample
-            const LightSample ls = EvalLocalLight(l, 0u, x);
+            // The selection weight uses the centre; the chosen light shades with an area sample.
+            const LightSample ls = EvalLocalLightCenter(l, x);
             const float t = Luminance(ls.Li) * l.volumetricScale * PhaseHG(dot(ls.L, v), g);
             if (t <= 0.0) continue;
             wSum += t;

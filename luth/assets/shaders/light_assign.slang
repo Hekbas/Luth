@@ -39,7 +39,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint local[MAX_LIGHTS_PER_CLUSTER];
     uint localCount = 0u;
 
-    // Every live local light (point or spot) whose range sphere touches the cluster; the index is its stable slot.
+    // Every live local light whose range sphere touches the cluster; the index is its stable slot. A rect or disk
+    // windows range around each sampled point, so its sphere grows by the emitter's bounding radius.
     for (uint i = 0u; i < pc.localLightCount; ++i)
     {
         LocalLightData l = LoadLocalLight(g_Lights, i);
@@ -47,7 +48,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 posVS = mul(pc.view, float4(l.position, 1.0)).xyz;
         float3 closest = clamp(posVS, cMin, cMax);
         float3 d = posVS - closest;
-        if (dot(d, d) <= l.range * l.range && localCount < pc.maxLightsPerCluster)
+        float reach = l.range + (LocalLightIsPlanar(l) ? l.radius : 0.0);
+        if (dot(d, d) <= reach * reach && localCount < pc.maxLightsPerCluster)
         {
             local[localCount] = i;
             localCount += 1u;

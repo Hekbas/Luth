@@ -164,6 +164,7 @@
 | v3.26.0 | `geometry-scale` | Fidelity Phase 7: meshoptimizer cook with discrete LODs, pooled geometry, two-pass HZB occlusion into ordered indirect-count draws, one LOD per instance shared by raster and the TLAS, VRAM ledger with an enforced texture budget, no object cap. Gates: zero false-occlusion pixels over camera paths, LOD error under 1 px, parity with v3.21.0. Closes #189 | 2026-12-10 |
 | v3.27.0 | `glass-shadows` | Fidelity Phase 8: shadow rays return a colour through glass on every path (raster, sun mask, ReSTIR at shade, hit shading, fog, PT NEE), thin-walled material mode shared by shadows, PT and transparents, order-free Beer for closed glass. Gates: slab/pane closed forms 0.5% raster, 0.1% PT; BSDF-only PT 0.3%. Closes #194 | 2026-12-10 |
 | v3.28.0 | `glass-refraction` | Fidelity Phase 8: transmission routes glass to the transparent path whatever the render mode (coverage stays the mode's), closed glass measures its chord with one ray query (Beer, exit point, exit-face Fresnel, back faces folded in). Gates: pane 0.7%, block 0.2% of the closed forms in raster. Closes #198 | 2026-12-10 |
+| v3.29.0 | `area-lights` | Fidelity Phase 8: rect and disk lights as one-sided types in the one light record, sampled by area through the sphere-light uv by ReSTIR, hit shading, fog and the PT, LTC fitted to the engine GGX in the raster loop, AreaLight component through the registry. Gates: PT vs exact form factor 1.2%, LTC 0.6%, ReSTIR 0.4%. Closes #196 | 2026-12-10 |
 
 ---
 
@@ -192,6 +193,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | 13 | `assets-reload-renderer` ✅ | [#199](https://github.com/Hekbas/Luth/issues/199) | S | v3.26.1: a model reload that reorders, drops or adds meshes updates instances in place with no wrong-mesh frame (generation-keyed rows), emissive lights follow a reloaded model or texture, history gates seeded per capture (fog relight deterministic) |
 | 14 | `glass-shadows` ✅ | [#194](https://github.com/Hekbas/Luth/issues/194) | L | v3.27.0: Phase 8 coloured shadow transmittance through glass, thin-walled mode |
 | 15 | `glass-refraction` ✅ | [#198](https://github.com/Hekbas/Luth/issues/198) | M | v3.28.0: Phase 8 glass routed by transmission, closed-glass chord by ray query |
+| 16 | `area-lights` ✅ | [#196](https://github.com/Hekbas/Luth/issues/196) | L | v3.29.0: Phase 8 rect and disk area lights, LTC raster loop, AreaLight component |
 
 Particles, characters, scripting, prefab and animation-controller-v2 wait behind this arc (REPORT section 5). Tooling in the 2-3 window: `reflection-registry` ✅ (v3.17.0, [#184](https://github.com/Hekbas/Luth/issues/184)), then `editor-control-channel` ✅ (v3.18.0, [#185](https://github.com/Hekbas/Luth/issues/185)).
 

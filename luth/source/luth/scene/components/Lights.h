@@ -40,4 +40,19 @@ namespace Luth::Component
         bool  CastShadows = true;
         float VolumetricScattering = 1.0f;           // art scale on this light's fog in-scatter (1 = physical)
     };
+
+    // One-sided Lambertian emitter in the entity's XY plane, emitting along -Z (the spot and sun convention).
+    // Intensity is luminance (nits): a 1 m^2 panel on its axis matches a point light of the same number in candela.
+    struct AreaLight {
+        enum class Shape : u32 { Rect = 0, Disk = 1 };
+        Shape shape = Shape::Rect;
+        Vec3  Color = Vec3(1.0f);
+        float Intensity = Units::kLegacyUnitScale;   // luminance, nits
+        float Width  = 1.0f;                         // metres along the entity X axis (rect)
+        float Height = 1.0f;                         // metres along the entity Y axis (rect)
+        float Radius = 0.5f;                         // metres (disk)
+        float Range = 350.0f;
+        bool  CastShadows = true;
+        float VolumetricScattering = 1.0f;           // art scale on this light's fog in-scatter (1 = physical)
+    };
 }

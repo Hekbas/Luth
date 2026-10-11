@@ -17,6 +17,7 @@
 #include "luth/renderer/draw/DrawCommand.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
+#include "luth/renderer/backend/vulkan/UploadContext.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
 #include "luth/core/FrameData.h"
 #include "luth/core/RenderSnapshot.h"
@@ -25,11 +26,31 @@
 
 namespace Luth
 {
+    namespace
+    {
+#include "luth/renderer/lighting/LtcTable.inl"
+    }
+
     void LightingSubsystem::Init(RenderPipeline& pipeline, const fs::path& hdrPath)
     {
         LH_PROFILE_FUNCTION();
         m_Pipeline = &pipeline;
         VkDevice device = VulkanContext::Get().GetDevice();
+
+        // Area-light LTC table (common/ltc.slang): fitted offline, immutable, bound on Set 0 b9 for every view.
+        {
+            TextureSettings ts;
+            ts.GenerateMipmaps = false;
+            ts.WrapMode  = TextureWrapMode::ClampToEdge;
+            ts.MinFilter = TextureFilterMode::Linear;
+            ts.MagFilter = TextureFilterMode::Linear;
+            m_LtcTable = Texture::Create(k_LtcSize, k_LtcSize, TextureFormat::RGBA32F, k_LtcTable,
+                                         sizeof(k_LtcTable), 1, ts);
+            m_LtcTable->SetDebugName("LtcTable");
+            // Bound directly (not bindless): the boot-time upload must land before the first frame samples it.
+            if (const u64 f = std::static_pointer_cast<VKTexture>(m_LtcTable)->GetUploadFence())
+                UploadContext::Get().WaitForUpload(f);
+        }
 
         // invariant: every consumer reads the light buffer through lights.slang; check its records at boot.
         {
@@ -224,6 +245,7 @@ namespace Luth
         m_PrefilteredMap.reset();
         m_EnvironmentMap.reset();
         m_BRDFLut.reset();
+        m_LtcTable.reset();
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
 
         if (m_SunShadowMaskSampler) { vkDestroySampler(device, m_SunShadowMaskSampler, nullptr); m_SunShadowMaskSampler = VK_NULL_HANDLE; }

@@ -5,6 +5,7 @@ import globals;        // ubo
 import restir_common;  // the light model (lights.slang, re-exported) + Luminance
 import visibility;     // the one shadow-ray entry point
 import brdf;           // SurfaceBRDF + EvalSurfBRDFTimesNdotL; owns the Set 0 b3 albedo table
+import ltc;            // polygonal area lights (Set 0 b9 table)
 
 // Set 0 b1-b2: IBL (b0 = GlobalUniforms via globals, b3 = the albedo table via brdf).
 [[vk::binding(1, 0)]] SamplerCube u_IrradianceMap;
@@ -35,6 +36,63 @@ public uint ComputeClusterID(float4 fragCoord, float2 viewportPx, float nearZ, f
     return slice * k_ClusterTilesX * k_ClusterTilesY + tile.y * k_ClusterTilesX + tile.x;
 }
 
+// A planar (rect, disk) light by LTC, unshadowed: diffuse by the cosine form factor, the base and coat lobes by their
+// fitted LTCs scaled by the surface's own directional albedos, sheen as a cosine. Anisotropy shades isotropically and
+// local subsurface terms are left out; ReSTIR DI and the path tracer integrate the full BSDF. The disk is the
+// equal-area octagon.
+float3 EvalPlanarLightLtc(LocalLightData l, float3 x, float3 V, SurfaceBRDF s)
+{
+    PlanarLight pl = LoadPlanarLight(l);
+    float3 toX = x - l.position;
+    if (dot(pl.N, toX) <= 0.0) return float3(0.0);   // behind the one-sided emitter
+    float w = LightRangeWindow(max(dot(toX, toX) - l.radius * l.radius, 0.0), l.range);
+    if (w <= 0.0) return float3(0.0);
+
+    float3 poly[k_LtcMaxVerts];
+    uint   n;
+    if (pl.disk)
+    {
+        const float rr = pl.hw * 1.05390;   // octagon of the disk's area: R = r sqrt(pi / (2 sqrt 2))
+        n = 8u;
+        for (uint i = 0u; i < 8u; ++i)
+        {
+            float a = float(i) * 0.78539816339;
+            poly[i] = l.position + rr * (cos(a) * pl.T + sin(a) * pl.B);
+        }
+    }
+    else
+    {
+        n = 4u;
+        poly[0] = l.position - pl.hw * pl.T - pl.hh * pl.B;
+        poly[1] = l.position + pl.hw * pl.T - pl.hh * pl.B;
+        poly[2] = l.position + pl.hw * pl.T + pl.hh * pl.B;
+        poly[3] = l.position - pl.hw * pl.T + pl.hh * pl.B;
+    }
+    // Shading frame with V in the xz plane, the frame the table was fitted in.
+    float  NoV = saturate(dot(s.N, V));
+    float3 t1  = V - s.N * dot(V, s.N);
+    t1 = (dot(t1, t1) > 1.0e-8) ? normalize(t1) : (abs(s.N.z) < 0.999 ? normalize(cross(s.N, float3(0.0, 0.0, 1.0)))
+                                                                         : float3(1.0, 0.0, 0.0));
+    float3 t2 = cross(s.N, t1);
+    for (uint i = 0u; i < n; ++i)
+    {
+        float3 d = poly[i] - x;
+        poly[i] = float3(dot(d, t1), dot(d, t2), dot(d, s.N));
+    }
+    const float3x3 I = float3x3(float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 1.0));
+    float ff   = LtcPolygon(I, poly, n);
+    float spec = (NoV > 0.0) ? LtcPolygon(LtcMinv(s.roughness, max(NoV, 1.0e-3)), poly, n) : 0.0;
+    float3 base = s.diffuseW * s.albedo * ff + s.specAlbedo * spec;
+    float sheenW = max(s.sheenColor.r, max(s.sheenColor.g, s.sheenColor.b));
+    if (sheenW > 0.0) base = base * s.sheenScale + s.sheenColor * E_Sheen(max(NoV, 1.0e-4), s.sheenRoughness) * ff;
+    if (s.clearcoat > 0.0)
+    {
+        float coat = (NoV > 0.0) ? LtcPolygon(LtcMinv(s.clearcoatRoughness, max(NoV, 1.0e-3)), poly, n) : 0.0;
+        base = base * s.coatScale + (1.0 - s.coatScale) * coat;
+    }
+    return l.intensity * (w * base);
+}
+
 // invariant: the exhaustive shadowed local-light estimate, used where DI does not run and the reference DI is
 // scored against. Sphere lights at their centre (the far-field limit of their area sample).
 public float3 EvalClusteredLights<A : IAlphaConfirm>(A alpha, float4 fragCoord, float3 worldPos, float3 V, SurfaceBRDF s)
@@ -46,6 +104,17 @@ public float3 EvalClusteredLights<A : IAlphaConfirm>(A alpha, float4 fragCoord, 
     {
         uint           idx = g_LightIndex[oc.x + k];
         LocalLightData l   = LoadLocalLight(g_Lights, idx);
+        if (LocalLightIsPlanar(l))
+        {
+            // One shadow ray to the emitter's centre (documented approximation: no penumbra in this loop).
+            LightSample lc = EvalLocalLightCenter(l, worldPos);
+            float3 Lo1 = EvalPlanarLightLtc(l, worldPos, V, s);
+            if (all(Lo1 <= 0.0)) continue;
+            float3 T = ((l.flags & LOCAL_LIGHT_CAST_SHADOWS) != 0u)
+                     ? Transmittance(alpha, worldPos, s.N, lc.L, ShadowTMax(true, lc.dist)) : float3(1.0);
+            Lo += Lo1 * T;
+            continue;
+        }
         l.radius = 0.0;
         LightSample    ls  = EvalLocalLight(l, 0u, worldPos);
         if (all(ls.Li <= 0.0) || dot(s.N, ls.L) <= 0.0) continue;

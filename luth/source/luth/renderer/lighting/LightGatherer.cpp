@@ -47,6 +47,8 @@ namespace Luth
         m_Slots.SetQuarantine(iso.slotQuarantine >= 0 ? u64(iso.slotQuarantine) : k_SlotQuarantineFrames);
         for (const auto& pl : snapshot.pointLights) m_Slots.Acquire(pl.entity, LocalLightType::Point, frame);
         for (const auto& sl : snapshot.spotLights)  m_Slots.Acquire(sl.entity, LocalLightType::Spot, frame);
+        for (const auto& al : snapshot.areaLights)
+            m_Slots.Acquire(al.entity, al.shape == 1u ? LocalLightType::Disk : LocalLightType::Rect, frame);
         m_Slots.Retire(frame);
 
         outLights.locals.assign(m_Slots.Size(), LocalLightData{});   // None everywhere until filled below
@@ -84,6 +86,34 @@ namespace Luth
             d.radius    = Math::Max(sl.radius, 0.0f);
             d.stableId  = sl.entity;
             d.volumetricScale = sl.volumetricScattering;
+        }
+        for (const auto& al : snapshot.areaLights)
+        {
+            // Planar record (lights.slang LoadPlanarLight): tangent and half extents ride in the cone fields' bits.
+            const LocalLightType type = al.shape == 1u ? LocalLightType::Disk : LocalLightType::Rect;
+            const u32 slot = m_Slots.Find(al.entity, type);
+            LocalLightData& d = outLights.locals[slot];
+            const Vec3 n = al.normal;
+            Vec3 t = al.tangent - n * Math::Dot(al.tangent, n);
+            t = Math::Length(t) > 1.0e-6f ? Math::Normalize(t) : Vec3(1.0f, 0.0f, 0.0f);
+            const f32 l1 = std::abs(t.x) + std::abs(t.y) + std::abs(t.z);
+            Vec2 o(t.x / l1, t.y / l1);
+            if (t.z < 0.0f)
+                o = Vec2((1.0f - std::abs(o.y)) * (o.x >= 0.0f ? 1.0f : -1.0f),
+                         (1.0f - std::abs(o.x)) * (o.y >= 0.0f ? 1.0f : -1.0f));
+            const u32 tBits = Math::PackSnorm2x16(o);
+            const u32 hBits = Math::PackHalf2x16(Vec2(al.halfWidth, al.halfHeight));
+            d.position  = al.position;
+            d.range     = al.range;
+            d.intensity = al.color * (al.intensity * iso.local * iso.scale);
+            d.flags     = static_cast<u32>(type) | (al.castShadows ? k_LocalLightCastShadows : 0u);
+            d.direction = n;
+            std::memcpy(&d.cosOuter, &tBits, sizeof(u32));
+            std::memcpy(&d.cosInner, &hBits, sizeof(u32));
+            d.radius    = type == LocalLightType::Disk ? al.halfWidth
+                        : std::sqrt(al.halfWidth * al.halfWidth + al.halfHeight * al.halfHeight);
+            d.stableId  = al.entity;
+            d.volumetricScale = al.volumetricScattering;
         }
     }
 }

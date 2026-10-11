@@ -100,6 +100,30 @@ namespace Luth::Gizmos
                 DebugDraw::WireCone(apex, dir, sl.Range, outerR, Pack(sl.Color, kConeOuterAlpha * a));
                 DebugDraw::WireCone(apex, dir, sl.Range, innerR, Pack(sl.Color, kConeInnerAlpha * a));
             }
+
+            auto areaView = reg.view<WorldTransform, AreaLight>();
+            for (auto e : areaView)
+            {
+                const bool isSel = IsSelected(cam.selectedEntities, e);
+                if (!ScopeDraws(sc, isSel)) continue;
+                const float a = ScopeAlpha(sc, isSel, dim);
+                auto& wt = areaView.get<WorldTransform>(e);
+                auto& al = areaView.get<AreaLight>(e);
+                const Vec3 c  = Vec3(wt.Matrix[3]);
+                const Vec3 tx = Math::Normalize(Vec3(wt.Matrix[0]));
+                const Vec3 ty = Math::Normalize(Vec3(wt.Matrix[1]));
+                const Vec3 n  = Math::Normalize(-Vec3(wt.Matrix[2]));
+                const u32  col = Pack(al.Color, kConeOuterAlpha * a);
+                if (al.shape == AreaLight::Shape::Disk)
+                    DebugDraw::WireCircle(c, n, al.Radius, col);
+                else
+                {
+                    const Vec3 hx = tx * (0.5f * al.Width), hy = ty * (0.5f * al.Height);
+                    DebugDraw::Line(c - hx - hy, c + hx - hy, col); DebugDraw::Line(c + hx - hy, c + hx + hy, col);
+                    DebugDraw::Line(c + hx + hy, c - hx + hy, col); DebugDraw::Line(c - hx + hy, c - hx - hy, col);
+                }
+                DebugDraw::Arrow(c, c + n * 0.5f, col, 0.1f);   // emitting side
+            }
         }
 
         void DrawCameras(Scene& scene, const CameraParams& cam)

@@ -254,6 +254,22 @@ namespace Luth::Reflect
                     .Field<&SpotLight::VolumetricScattering>("volumetricScattering", "Volumetric Scattering").Range(0.01f, 0.0f, 100.0f);
             }
             {
+                auto& c = Add<AreaLight>(out, "AreaLight", "areaLight", "Area Light");
+                auto rect = [](const AreaLight& l) { return l.shape == AreaLight::Shape::Rect; };
+                auto disk = [](const AreaLight& l) { return l.shape == AreaLight::Shape::Disk; };
+                TypeBuilder<AreaLight>(c)
+                    .Field<&AreaLight::shape>("shape", "Shape", Default | EnumString)
+                        .Enum({ { "Rect", 0 }, { "Disk", 1 } })
+                    .Field<&AreaLight::Color>("color", "Color", Default | Color)
+                    .Field<&AreaLight::Intensity>("intensity", "Luminance (nits)").Range(50.0f, 0.0f, 1.0e8f).LoadDefault(1.0f)
+                    .Field<&AreaLight::Width>("width", "Width (m)").Range(0.01f, 0.001f, 1000.0f).VisibleIf(rect)
+                    .Field<&AreaLight::Height>("height", "Height (m)").Range(0.01f, 0.001f, 1000.0f).VisibleIf(rect)
+                    .Field<&AreaLight::Radius>("radius", "Radius (m)").Range(0.01f, 0.001f, 1000.0f).VisibleIf(disk)
+                    .Field<&AreaLight::Range>("range", "Range").Range(0.1f, 0.0f, 10000.0f)
+                    .Field<&AreaLight::CastShadows>("castShadows", "Cast Shadows")
+                    .Field<&AreaLight::VolumetricScattering>("volumetricScattering", "Volumetric Scattering").Range(0.01f, 0.0f, 100.0f);
+            }
+            {
                 auto& c = Add<FogVolume>(out, "FogVolume", "fogVolume", "Fog Volume");
                 auto box    = [](const FogVolume& f) { return f.type == FogVolume::Type::Box; };
                 auto sphere = [](const FogVolume& f) { return f.type == FogVolume::Type::Sphere; };

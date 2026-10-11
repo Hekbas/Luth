@@ -1055,6 +1055,11 @@ namespace Luth
         ctx.haveIBL          = m_Lighting.IsIBLReady();
         ctx.iblSampler       = m_Lighting.GetIBLSampler();
         ctx.gtaoSampler      = m_GTAO.GetSampler();
+        if (m_Lighting.GetLtcTable())
+        {
+            auto ltc = std::static_pointer_cast<VKTexture>(m_Lighting.GetLtcTable());
+            ctx.ltcView = ltc->GetImageView(); ctx.ltcSampler = ltc->GetSampler();
+        }
         if (ctx.haveIBL)
         {
             ctx.irradianceView  = std::static_pointer_cast<VKTexture>(m_Lighting.GetIrradianceMap())->GetImageView();

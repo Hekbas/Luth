@@ -216,6 +216,39 @@ namespace Luth
             out.spotLights = std::span<const SpotLightSnapshot>(lightRows, count);
         }
 
+        // ---- Area lights (rect, disk; clustered alongside points) ----
+        {
+            auto view = registry.view<Component::WorldTransform, Component::AreaLight>();
+            const size_t maxCount = view.size_hint();
+            auto* lightRows = maxCount > 0
+                ? static_cast<AreaLightSnapshot*>(
+                      mem.Allocate(maxCount * sizeof(AreaLightSnapshot), alignof(AreaLightSnapshot)))
+                : nullptr;
+            size_t count = 0;
+
+            for (auto [entity, wt, al] : view.each())
+            {
+                if (!wt.ActiveInHierarchy) continue;
+                const bool disk = al.shape == Component::AreaLight::Shape::Disk;
+                AreaLightSnapshot* dst = new (lightRows + count) AreaLightSnapshot();
+                dst->position   = Vec3(wt.Matrix[3]);
+                dst->normal     = Math::Normalize(-Vec3(wt.Matrix[2]));
+                dst->tangent    = Math::Normalize(Vec3(wt.Matrix[0]));
+                dst->color      = al.Color;
+                dst->intensity  = al.Intensity;
+                dst->halfWidth  = std::max(disk ? al.Radius : 0.5f * al.Width, 1.0e-4f);
+                dst->halfHeight = std::max(disk ? al.Radius : 0.5f * al.Height, 1.0e-4f);
+                dst->shape      = static_cast<u32>(al.shape);
+                dst->range      = al.Range;
+                dst->castShadows = al.CastShadows;
+                dst->volumetricScattering = std::max(al.VolumetricScattering, 0.0f);
+                dst->entity     = static_cast<u32>(entity);
+                ++count;
+            }
+
+            out.areaLights = std::span<const AreaLightSnapshot>(lightRows, count);
+        }
+
         // ---- Fog volumes ----
         // Bake the entity world matrix with the fog's local-offset/rotation so the injection
         // shader inverts a single transform per volume. extentsOrRadius is the active union

@@ -27,6 +27,10 @@ namespace Luth
         // GTAO binding 4 (final-AO sampler). Required.
         VkImageView gtaoFinalView = VK_NULL_HANDLE;
         VkSampler   gtaoSampler   = VK_NULL_HANDLE;
+
+        // Area-light LTC table binding 9 (immutable, always present).
+        VkImageView ltcView    = VK_NULL_HANDLE;
+        VkSampler   ltcSampler = VK_NULL_HANDLE;
     };
 
     // Owns Set 0 (Global UBO + IBL samplers + GTAO final + GTAO UBO) layout. Per-frame UBO is rebound to a

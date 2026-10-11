@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | temporal | scenes | geometry
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | temporal | scenes | geometry
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -651,6 +651,64 @@ if ($Suites -contains 'glass') {
     $e = Read-Json "$Out\qa_glass_point.est.json"
     if ($e) { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' 'meanLumRatio' ([math]::Round($e.meanLumRatio, 4)) '1+/-0.01' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($e.meanLumRatio - 1) -le 0.01)) ("relMSE {0:N6}" -f $e.relMSE) }
     else    { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
+}
+
+if ($Suites -contains 'area') {
+    # Rect and disk lights (make_area_fixtures.py): floor radiance under a 1-nit one-sided emitter, camera straight
+    # down. The path tracer against the exact polygon form factor; ReSTIR DI (raw, time-averaged) and the LTC light
+    # loop against the path tracer, which carries the floor's own BSDF terms the form factor leaves out. ReSTIR is
+    # gated without spatial reuse (the area sampling itself); the default chain is recorded with a 5% guard: chained
+    # temporal + spatial reuse reads 1-3% off under large close emitters, sphere lights included.
+    $afx = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_area_rois.json') -Raw | ConvertFrom-Json
+    $araster = @('--width', '320', '--height', '240', '--set', 'renderMode=0', '--set', 'harness.sky=0',
+                 '--set', 'restirGi.enabled=0', '--set', 'reflections.enabled=0', '--set', 'postProcess.taaEnabled=0')
+    $aest = $araster + @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
+                         '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0', '--frames', '16',
+                         '--seq-frames', '64')
+    $aloop = $araster + @('--set', 'restirDi.enabled=0', '--frames', '8')
+    $apt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
+             '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '256')
+    foreach ($name in 'qa_area_rect', 'qa_area_disk', 'qa_area_rect_tilted', 'qa_area_horizon') {
+        $base = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"))
+        $fp = "$Out\$name.pt.pfm"; $fe = "$Out\$name.est.pfm"; $fl = "$Out\$name.loop.pfm"
+        $cp = Invoke-Shot ($base + $apt + @('--hdr', $fp)) "$Out\$name.pt.log"
+        $ce = Invoke-Shot ($base + $aest + @('--sequence', "$Out\$name.seq.json", '--hdr', $fe)) "$Out\$name.est.log"
+        $cl = Invoke-Shot ($base + $aloop + @('--hdr', $fl)) "$Out\$name.loop.log"
+        $fn = "$Out\$name.nosp.pfm"
+        $cn = Invoke-Shot ($base + $aest + @('--set', 'restirDi.spatialNeighbours=0', '--sequence', "$Out\$name.nosp.seq.json",
+                                             '--hdr', $fn)) "$Out\$name.nosp.log"
+        foreach ($k in $afx.rois.$name.PSObject.Properties.Name) {
+            $roi = ($afx.rois.$name.$k) -join ','
+            $p = ((& python $hdrStats $fp $roi) | ConvertFrom-Json).rois[0].meanLum
+            $e = ((& python $hdrStats $fe $roi) | ConvertFrom-Json).rois[0].meanLum
+            $l = ((& python $hdrStats $fl $roi) | ConvertFrom-Json).rois[0].meanLum
+            $n = ((& python $hdrStats $fn $roi) | ConvertFrom-Json).rois[0].meanLum
+            $x = $afx.expected.$name.$k
+            if ($x -le 0) {
+                # Behind the one-sided emitter: every mode must read black.
+                $mx = [math]::Max([math]::Max([math]::Max($p, $e), $l), $n)
+                Add-Row 'area' "$name.$k" 'max radiance, behind the emitter' ([math]::Round($mx, 6)) '<=1e-4' (Status-For ([math]::Max([math]::Max($cp, $ce), $cl)) ($mx -le 1e-4))
+                continue
+            }
+            Add-Row 'area' "$name.$k" 'PT / closed form' ([math]::Round($p / $x, 4)) '1+/-0.025' (Status-For $cp ([math]::Abs($p / $x - 1) -le 0.025))
+            Add-Row 'area' "$name.$k" 'LTC loop / PT' ([math]::Round($l / $p, 4)) '1+/-0.02' (Status-For ([math]::Max($cp, $cl)) ([math]::Abs($l / $p - 1) -le 0.02))
+            Add-Row 'area' "$name.$k" 'ReSTIR DI, no spatial reuse / PT' ([math]::Round($n / $p, 4)) '1+/-0.02' (Status-For ([math]::Max($cp, $cn)) ([math]::Abs($n / $p - 1) -le 0.02))
+            Add-Row 'area' "$name.$k" 'ReSTIR DI, default reuse / PT' ([math]::Round($e / $p, 4)) '1+/-0.05' (Status-For ([math]::Max($cp, $ce)) ([math]::Abs($e / $p - 1) -le 0.05))
+        }
+    }
+    # Glossy metal under the rect: the LTC specular and ReSTIR against the path tracer, whole image.
+    $gb = @($Project, '--scene', (Join-Path $sceneDir 'qa_area_glossy.luth'))
+    $gpt = "$Out\qa_area_glossy.pt.hdr"
+    $c1 = Invoke-Shot ($gb + @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
+                               '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '256', '--hdr', $gpt)) "$Out\qa_area_glossy.pt.log"
+    $c2 = Invoke-Shot ($gb + $aloop + @('--hdr', "$Out\qa_area_glossy.loop.pfm", '--compare', $gpt, '--metrics', "$Out\qa_area_glossy.loop.json")) "$Out\qa_area_glossy.loop.log"
+    $c3 = Invoke-Shot ($gb + $aest + @('--sequence', "$Out\qa_area_glossy.seq.json", '--hdr', "$Out\qa_area_glossy.est.pfm",
+                                       '--compare', $gpt, '--metrics', "$Out\qa_area_glossy.est.json")) "$Out\qa_area_glossy.est.log"
+    foreach ($m in @(@('loop', 'LTC loop / PT', 0.05, $c2), @('est', 'ReSTIR DI (time-avg) / PT', 0.03, $c3))) {
+        $j = Read-Json "$Out\qa_area_glossy.$($m[0]).json"
+        if ($j) { Add-Row 'area' 'qa_area_glossy' $m[1] ([math]::Round($j.meanLumRatio, 4)) ("1+/-{0}" -f $m[2]) (Status-For ([math]::Max($c1, $m[3])) ([math]::Abs($j.meanLumRatio - 1) -le $m[2])) ("relMSE {0:N5}" -f $j.relMSE) }
+        else    { Add-Row 'area' 'qa_area_glossy' $m[1] $null ("1+/-{0}" -f $m[2]) 'VOID(no metrics)' }
+    }
 }
 
 if ($Suites -contains 'fog') {

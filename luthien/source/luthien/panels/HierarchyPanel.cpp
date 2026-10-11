@@ -167,6 +167,7 @@ namespace Luth
         else if (entity.HasComponent<DirectionalLight>())   { icon = ICON_LIGHT_DIRECTIONAL_FILL; iconTint = EditorColors::EntityLight;   iconFilled = true; }
         else if (entity.HasComponent<PointLight>())         { icon = ICON_LIGHT_POINT_FILL;       iconTint = EditorColors::EntityLight;   iconFilled = true; }
         else if (entity.HasComponent<SpotLight>())          { icon = ICON_LIGHT_SPOT_FILL;        iconTint = EditorColors::EntityLight;   iconFilled = true; }
+        else if (entity.HasComponent<AreaLight>())          { icon = ICON_LIGHT_AREA_FILL;        iconTint = EditorColors::EntityLight;   iconFilled = true; }
         else if (entity.HasComponent<Animation>() ||
                  entity.HasComponent<AnimationController>()) { icon = ICON_ANIMATION;              iconTint = EditorColors::EntityAnim; }
         else if (entity.HasComponent<MeshRenderer>())       { icon = ICON_MESH;                   iconTint = EditorColors::EntityMesh; }
@@ -646,6 +647,22 @@ namespace Luth
                     if (light.IsValid())
                         CommandHistory::Execute(std::make_unique<ComponentAddCommand<SpotLight>>(
                             "Add SpotLight", m_Context.get(), (entt::entity)light));
+                    CommandHistory::EndCompound();
+                    SetSelectedEntity(light);
+                });
+            }
+            if (ImGui::MenuItem("Area Light"))
+            {
+                UUID parentUUID = (parent && parent.IsValid())
+                    ? parent.GetComponent<Component::ID>().Value : UUID::Invalid();
+                m_DeferredActions.push_back([this, parentUUID]() {
+                    CommandHistory::BeginCompound("Create Area Light");
+                    auto cmd = std::make_unique<EntityCreateCommand>(m_Context.get(), "Area Light", parentUUID);
+                    auto* rawCmd = static_cast<decltype(cmd.get())>(CommandHistory::Execute(std::move(cmd)));
+                    Entity light = (rawCmd ? rawCmd->GetCreatedEntity() : Entity{});
+                    if (light.IsValid())
+                        CommandHistory::Execute(std::make_unique<ComponentAddCommand<AreaLight>>(
+                            "Add AreaLight", m_Context.get(), (entt::entity)light));
                     CommandHistory::EndCompound();
                     SetSelectedEntity(light);
                 });

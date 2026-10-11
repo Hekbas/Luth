@@ -109,6 +109,21 @@ namespace Luth
         f32  volumetricScattering = 1.0f;
     };
 
+    struct AreaLightSnapshot
+    {
+        Vec3 position{ 0.0f };
+        Vec3 normal{ 0.0f, -1.0f, 0.0f };      // emitting side: entity -Z axis
+        Vec3 tangent{ 1.0f, 0.0f, 0.0f };      // entity X axis
+        Vec3 color{ 1.0f };
+        f32  intensity = 1.0f;                 // luminance, nits
+        f32  halfWidth = 0.5f, halfHeight = 0.5f;   // disk: both = radius
+        u32  shape = 0;                        // AreaLight::Shape
+        f32  range = 10.0f;
+        u32  entity = 0;
+        bool castShadows = true;
+        f32  volumetricScattering = 1.0f;
+    };
+
     // ---- Volumetric fog snapshots ----
     // worldMatrix bakes the entity's WorldTransform * fog local-offset/rotation so the injection
     // shader gets a single volume-to-world transform per row. extentsOrRadius carries Box
@@ -135,6 +150,7 @@ namespace Luth
         std::span<const MeshDrawSnapshot>   meshes;
         std::span<const PointLightSnapshot> pointLights;
         std::span<const SpotLightSnapshot>  spotLights;
+        std::span<const AreaLightSnapshot>  areaLights;
         std::span<const FogVolumeSnapshot>  fogVolumes;
         DirectionalLightSnapshot            directionalLight;
         SceneEnvironment                    environment;
@@ -148,6 +164,7 @@ namespace Luth
             meshes = {};
             pointLights = {};
             spotLights = {};
+            areaLights = {};
             fogVolumes = {};
             directionalLight = {};
             environment = {};

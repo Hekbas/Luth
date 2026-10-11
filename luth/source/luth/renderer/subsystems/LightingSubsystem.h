@@ -108,6 +108,7 @@ namespace Luth
         const std::shared_ptr<Texture>& GetPrefilteredMap() const { return m_PrefilteredMap; }
         const std::shared_ptr<Texture>& GetEnvironmentMap() const { return m_EnvironmentMap; }
         const std::shared_ptr<Texture>& GetBRDFLut()        const { return m_BRDFLut; }
+        const std::shared_ptr<Texture>& GetLtcTable()       const { return m_LtcTable; }   // Set 0 b9, area-light LTCs
         VkSampler                       GetIBLSampler()     const { return m_IBLSampler; }
         bool IsIBLReady() const { return m_IrradianceMap && m_PrefilteredMap && m_EnvironmentMap && m_BRDFLut && m_IBLSampler; }
 
@@ -133,6 +134,7 @@ namespace Luth
         std::shared_ptr<Texture> m_PrefilteredMap;
         std::shared_ptr<Texture> m_EnvironmentMap;
         std::shared_ptr<Texture> m_BRDFLut;
+        std::shared_ptr<Texture> m_LtcTable;
         VkSampler                m_IBLSampler = VK_NULL_HANDLE;
 
         // Skybox.
