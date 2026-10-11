@@ -125,9 +125,12 @@ namespace Luth
                 ImGui::SetCursorPosX(ImGui::GetContentRegionAvail().x - buttonWidth);
                 if (ImGui::Button("Apply")) {
                     fs::path metaPath = texture.GetPath().string() + ".meta";
-                    MetaFile meta(texture.Handle);
-                    if (meta.Load(metaPath))
-                    {
+                    // A source write (see MaterialEditor's StampDataRoleForSlot): an in-flight cook must not save its
+                    // inferred role over these settings.
+                    bool applied = false;
+                    AssetManager::RunSourceWrite([&] {
+                        MetaFile meta(texture.Handle);
+                        if (!meta.Load(metaPath)) return;
                         auto& ts = meta.GetTypeSettings();
                         ts["generate_mipmaps"] = m_GenerateMipmaps;
                         ts["wrap_mode"] = m_WrapMode;
@@ -143,7 +146,10 @@ namespace Luth
                         fs::path artifactPath = AssetDatabase::GetArtifactPath(texture.Handle);
                         if (fs::exists(artifactPath))
                             fs::remove(artifactPath);
-
+                        applied = true;
+                    });
+                    if (applied)
+                    {
                         AssetManager::Import(texture.Handle);
                         AssetManager::RequestReload(texture.Handle);   // swaps in once ready; no vacancy
                         m_LastTextureUUID = UUID::Invalid();

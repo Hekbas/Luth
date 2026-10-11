@@ -4,6 +4,7 @@
 #include "luth/scene/Components.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/renderer/resources/Model.h"
+#include "luth/renderer/resources/Skeleton.h"
 
 #include <cctype>
 
@@ -101,27 +102,45 @@ namespace Luth::Reflect
             return layers;
         }
 
+        // From .luth files and property.set: a malformed value is rejected whole, the layers stay as they were.
         bool LoadLayers(AnimationController& ctrl, const json& j)
         {
             if (!j.is_array()) return false;
-            ctrl.Layers.clear();
+            auto typed = [](const json& lj, const char* key, bool (json::*is)() const) {
+                return !lj.contains(key) || (lj[key].*is)();
+            };
+            std::vector<BlendLayer> layers;
+            layers.reserve(j.size());
             for (const auto& lj : j)
             {
+                if (!lj.is_object() || !typed(lj, "clipUUID", &json::is_string) || !typed(lj, "speed", &json::is_number)
+                    || !typed(lj, "weight", &json::is_number) || !typed(lj, "loop", &json::is_boolean)
+                    || !typed(lj, "boneMask", &json::is_array))
+                    return false;
                 BlendLayer layer;
                 layer.ClipUUID = UUID::FromString(lj.value("clipUUID", std::string{}));
                 layer.Speed    = lj.value("speed", 1.0f);
                 layer.Weight   = lj.value("weight", 1.0f);
                 layer.Loop     = lj.value("loop", true);
-                if (lj.contains("boneMask") && !lj["boneMask"].empty())
+                if (lj.contains("boneMask"))
                 {
-                    // The full mask is rebuilt once the skeleton is known; size it from the largest index for now.
-                    u32 maxIdx = 0;
-                    for (const auto& idx : lj["boneMask"]) maxIdx = std::max(maxIdx, idx.get<u32>());
-                    layer.BoneMask.resize(maxIdx + 1, false);
-                    for (const auto& idx : lj["boneMask"]) layer.BoneMask[idx.get<u32>()] = true;
+                    // Sized from the largest index for now; the full mask is rebuilt once the skeleton is known.
+                    for (const auto& idx : lj["boneMask"])
+                    {
+                        if (!idx.is_number_unsigned()) return false;
+                        const u64 b = idx.get<u64>();
+                        if (b >= MAX_BONES)
+                        {
+                            LH_LOG(Scene, warn, "AnimationController: boneMask index {} out of range, dropped", b);
+                            continue;
+                        }
+                        if (b >= layer.BoneMask.size()) layer.BoneMask.resize(size_t(b) + 1, false);
+                        layer.BoneMask[size_t(b)] = true;
+                    }
                 }
-                ctrl.Layers.push_back(std::move(layer));
+                layers.push_back(std::move(layer));
             }
+            ctrl.Layers = std::move(layers);
             return true;
         }
 

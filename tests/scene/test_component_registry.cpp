@@ -231,3 +231,23 @@ TEST_CASE("PropertyAccess: <entity>:<Component>.<field> addresses resolve, read 
     CHECK_FALSE(Reflect::ApplyAssignment(scene, "Lamp:PointLight.intensity=1", err));
     CHECK(err.find("2 entities") != std::string::npos);
 }
+
+TEST_CASE("AnimationController layers: bone-mask indices are bounded, malformed input changes nothing [scene]")
+{
+    const FieldInfo* layers = ComponentRegistry::Of<AnimationController>()->Find("layers");
+    REQUIRE(layers);
+    AnimationController ctrl;
+
+    // 0xFFFFFFFF used to wrap the mask size to 0 and write far out of bounds.
+    CHECK(layers->Set(&ctrl, json::parse(R"([{ "boneMask": [4294967295, 3] }])")));
+    REQUIRE(ctrl.Layers.size() == 1);
+    CHECK(ctrl.Layers[0].BoneMask.size() == 4);
+    CHECK(ctrl.Layers[0].BoneMask[3]);
+
+    // A bad element (negative index, wrong type, non-object layer) rejects the value and keeps the old layers.
+    CHECK_FALSE(layers->Set(&ctrl, json::parse(R"([{ "speed": 2.0 }, { "boneMask": [-1] }])")));
+    CHECK_FALSE(layers->Set(&ctrl, json::parse(R"([{ "speed": "fast" }])")));
+    CHECK_FALSE(layers->Set(&ctrl, json::parse(R"([7])")));
+    REQUIRE(ctrl.Layers.size() == 1);
+    CHECK(ctrl.Layers[0].BoneMask.size() == 4);
+}
