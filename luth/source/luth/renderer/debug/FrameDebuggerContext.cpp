@@ -125,6 +125,10 @@ namespace Luth
         blitConfig.depthWrite = false;
         blitConfig.cullMode         = VK_CULL_MODE_NONE;
         blitConfig.colorFormats     = { VK_FORMAT_R8G8B8A8_UNORM };
+        VkPushConstantRange blitPC{};
+        blitPC.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        blitPC.size       = sizeof(i32);   // display transfer
+        blitConfig.pushConstantRanges = { blitPC };
         fd.blitPipeline = std::make_unique<VKPipeline>(
             blitConfig, m_Pipeline.GetPostProcess().GetFullscreenVertSpv(), fd.blitFragSpv, layouts);
 
@@ -228,6 +232,10 @@ namespace Luth
                     sys.GetFrameDebugger().blitPipeline->Bind(cmd);
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         sys.GetFrameDebugger().blitPipeline->GetLayout(), 0, 1, &sys.GetFrameDebugger().descSet, 0, nullptr);
+                    // Encoded like the viewport, so the preview reads as the composite would show it.
+                    const i32 transfer = static_cast<i32>(sys.GetPostProcessSettings().displayTransfer);
+                    vkCmdPushConstants(cmd, sys.GetFrameDebugger().blitPipeline->GetLayout(),
+                        VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(transfer), &transfer);
                 }
 
                 vkCmdDraw(cmd, 3, 1, 0, 0);

@@ -603,7 +603,11 @@ that outlive views and frames and are shared by every view. Allocation is `Alloc
 view, resolved by `RenderPipeline::BeginViewHistory` before the view's UBO write. Reasons: `Created` (new
 `ViewResources`, which includes every resize), `Realloc` (history images recreated in place by a quality or
 half-res toggle), `Scene` (content epoch), `Cut` (`CameraParams::historyReset`: the editor's programmatic camera
-placement and frame-selected, harness jumps), `Settings` (signature of history-shaping settings: render and shade
+placement and frame-selected, harness jumps; and a change of `CameraParams::sourceId`, the camera entity that
+resolved the view, within one scene content epoch, so the Game view and a standalone runtime cut when the active
+camera switches; a new scene's camera reaches `CameraParams` a render before the snapshot's epoch and is left to
+the `Scene` reset), `Settings`
+(signature of history-shaping settings: render and shade
 mode, feature and half-res toggles, denoiser toggles, fog quality; continuous tuning is excluded so a slider drag
 never resets), `Request` (`Scene::RequestHistoryReset`, carried by the snapshot, for gameplay). There is no
 automatic teleport detection: editor navigation moves the camera far and fast without being a cut, so cuts are

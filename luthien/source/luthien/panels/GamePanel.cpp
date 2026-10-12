@@ -54,10 +54,10 @@ namespace Luth
     // Projection stays Y-up; RenderPipeline::UpdateGlobalUniforms applies
     // the Vulkan Y-flip uniformly for every view. IBL/skybox intensities
     // read from EditorSettings so both views share the Render panel sliders.
-    static bool BuildCameraFromScene(entt::registry& reg, CameraParams& out, float& outAspect)
+    static bool BuildCameraFromScene(const Scene& scene, CameraParams& out, float& outAspect)
     {
         // The engine's resolver: the runtime and a headless capture see the same camera.
-        if (!CameraSystem::ResolveView(reg, out, 0.0f, &outAspect)) return false;
+        if (!CameraSystem::ResolveView(scene, out, 0.0f, &outAspect)) return false;
         // Engine-owned, so the Game view, the Scene view and a headless capture agree.
         if (auto* rs = SystemRegistry::GetSystem<RenderingSystem>()) {
             const auto& vrs = rs->GetViewRenderSettings();
@@ -92,7 +92,7 @@ namespace Luth
             CameraParams camera;
             float camAspect = 0.0f;
             const bool haveCamera = scene && haveBackend
-                                        && BuildCameraFromScene(scene->Registry(), camera, camAspect);
+                                        && BuildCameraFromScene(*scene, camera, camAspect);
 
             m_Viewport->BeginViewport(camAspect);
 

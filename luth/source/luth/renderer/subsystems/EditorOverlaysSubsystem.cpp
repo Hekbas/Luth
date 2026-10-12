@@ -240,7 +240,7 @@ namespace Luth
         VkPushConstantRange pcRange{};
         pcRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         pcRange.offset = 0;
-        pcRange.size = sizeof(float) * 18;   // +vec2 un-jitter
+        pcRange.size = sizeof(float) * 20;   // GridPushConstants: +vec2 un-jitter, display transfer, pad
 
         PipelineConfig cfg;
         cfg.colorFormats = { VK_FORMAT_R8G8B8A8_UNORM };   // LDR display output, after the composite
@@ -682,7 +682,10 @@ namespace Luth
                     float fadeEnd;
                     float lineThickness;
                     float jitter[2];   // per-view TAA jitter; frag subtracts it to un-jitter the grid VP
+                    i32   transfer;    // the composite's display transfer: the grid is encoded like the image under it
+                    i32   pad;
                 } gpc{};
+                static_assert(sizeof(GridPushConstants) == sizeof(float) * 20, "grid push range");
                 gpc.axisXColor[0] = cp.gridAxisXColor.r; gpc.axisXColor[1] = cp.gridAxisXColor.g; gpc.axisXColor[2] = cp.gridAxisXColor.b; gpc.axisXColor[3] = cp.gridAxisXColor.a;
                 gpc.axisZColor[0] = cp.gridAxisZColor.r; gpc.axisZColor[1] = cp.gridAxisZColor.g; gpc.axisZColor[2] = cp.gridAxisZColor.b; gpc.axisZColor[3] = cp.gridAxisZColor.a;
                 gpc.gridColor[0]  = cp.gridColor.r;      gpc.gridColor[1]  = cp.gridColor.g;      gpc.gridColor[2]  = cp.gridColor.b;      gpc.gridColor[3]  = cp.gridColor.a;
@@ -692,6 +695,7 @@ namespace Luth
                 gpc.lineThickness = cp.gridLineThickness;
                 gpc.jitter[0]     = vr->currentJitter.x;
                 gpc.jitter[1]     = vr->currentJitter.y;
+                gpc.transfer      = static_cast<i32>(sys.GetPostProcessSettings().displayTransfer);
                 vkCmdPushConstants(cmd, m_GridPipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(gpc), &gpc);
 

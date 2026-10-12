@@ -93,3 +93,24 @@ TEST_CASE("ViewHistory: writing without asking is reported [history]")
     h.Valid(HistoryChannel::Taa); h.Written(HistoryChannel::Taa);
     CHECK(h.End() == (1u << static_cast<u32>(HistoryChannel::Fog)));
 }
+
+TEST_CASE("ViewHistory: a different resolving camera is a cut [history]")
+{
+    // The Game view and a standalone runtime follow the scene's active camera; switching it reprojects nothing.
+    ViewHistory h;
+    auto render = [&h](u64 scene, u64 camera, u64 cameraScene) {
+        h.Begin(scene, 0, 0, false, {}, camera, cameraScene);
+        const bool valid = h.Valid(HistoryChannel::Taa);
+        h.Written(HistoryChannel::Taa);
+        return valid;
+    };
+    CHECK_FALSE(render(1, 5, 1));
+    CHECK(render(1, 5, 1));
+    CHECK_FALSE(render(1, 9, 1));   CHECK(h.Reasons() == HistoryReset::Cut);
+    CHECK(render(1, 9, 1));
+
+    // A scene switch: the new scene's camera arrives a render ahead of its content epoch. One reset, the Scene one.
+    CHECK(render(1, 4, 2));
+    CHECK_FALSE(render(2, 4, 2));   CHECK(h.Reasons() == HistoryReset::Scene);
+    CHECK(render(2, 4, 2));
+}
