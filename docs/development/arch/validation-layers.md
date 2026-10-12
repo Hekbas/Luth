@@ -10,11 +10,12 @@ Validation layers are **enabled by default in Debug**, **disabled by default in 
 
 ### Build-config defaults
 
-| Config | `_DEBUG` defined | `m_EnableValidationLayers` |
-|--------|------------------|----------------------------|
-| Debug   | yes | `true`  |
-| Release | no  | `false` |
-| Dist    | no  | `false` |
+| Config | `LUTH_BUILD_*` define | `m_EnableValidationLayers` |
+|--------|-----------------------|----------------------------|
+| Debug     | `LUTH_BUILD_DEBUG`   | `true`  |
+| DebugASan | `LUTH_BUILD_DEBUG`   | `true`  |
+| Release   | `LUTH_BUILD_RELEASE` | `false` |
+| Dist      | `LUTH_BUILD_DIST`    | `false` |
 
 ### Build-define override
 
@@ -24,7 +25,7 @@ Define `LUTH_ENABLE_VALIDATION` to force the value, regardless of build config:
 |--------------|--------|
 | `-DLUTH_ENABLE_VALIDATION=1` | Validation forced **on** (use to validate a Release build) |
 | `-DLUTH_ENABLE_VALIDATION=0` | Validation forced **off** (use to disable in Debug for a perf-sensitive capture) |
-| (undefined) | Falls back to `_DEBUG` autoselect |
+| (undefined) | `BuildConfig.h` selects 1 under `LUTH_BUILD_DEBUG`, else 0 |
 
 `LUTH_ENABLE_VALIDATION` is always defined by [`BuildConfig.h`](../../../luth/source/luth/core/BuildConfig.h)
 (1 in Debug, 0 in Release/Dist, overridable per-config in premake), so the member is a single branchless line in
@@ -55,13 +56,15 @@ Full toolkit — tiers, GPU checkpoints, Nsight Aftermath, and the device-lost p
 
 Single layer: `VK_LAYER_KHRONOS_validation` (the Khronos meta-layer that bundles all validation features).
 
-`CheckValidationLayerSupport()` ([VulkanContext.cpp:264–282](../../../luth/source/luth/renderer/backend/vulkan/VulkanContext.cpp)) enumerates `vkEnumerateInstanceLayerProperties` and verifies the layer is present **before** instance creation. If requested but missing (e.g. Vulkan SDK not installed on the dev machine), `m_EnableValidationLayers` is forced to `false` and a `LH_CORE_ERROR` is logged. Instance creation continues without validation rather than crashing.
+`CreateInstance` calls `CheckValidationLayerSupport()` ([VulkanContext.cpp](../../../luth/source/luth/renderer/backend/vulkan/VulkanContext.cpp)) right after `ResolveValidationConfig()`; it enumerates `vkEnumerateInstanceLayerProperties` and verifies the layer is present **before** instance creation. If requested but missing (e.g. Vulkan SDK not installed on the dev machine), `m_EnableValidationLayers` is forced to `false` and a Renderer-channel error is logged. Instance creation continues without validation rather than crashing.
 
 ---
 
 ## Debug messenger
 
 When validation is enabled, `SetupDebugMessenger()` registers a `VkDebugUtilsMessengerEXT` via `vkCreateDebugUtilsMessengerEXT` (loaded with `vkGetInstanceProcAddr`).
+
+`CreateInstance` also chains the same create-info (`PopulateDebugMessengerCreateInfo`) into the instance `pNext`. That temporary messenger covers `vkCreateInstance` / `vkDestroyInstance`, which the persistent one cannot.
 
 ### Severity filter
 
@@ -73,15 +76,22 @@ Listens for: `VERBOSE | WARNING | ERROR` (skips `INFO`, which is too chatty).
 
 ### Callback routing
 
-`DebugCallback()` in [`VulkanContext.cpp:12–24`](../../../luth/source/luth/renderer/backend/vulkan/VulkanContext.cpp) maps Vulkan severity to engine log levels:
+`DebugCallback()` in [`VulkanContext.cpp`](../../../luth/source/luth/renderer/backend/vulkan/VulkanContext.cpp) maps Vulkan severity to engine log levels (Renderer channel, prefixed `Validation Layer:`) and counts errors:
 
 | Vulkan severity | Engine log |
 |-----------------|------------|
-| `ERROR_BIT_EXT` | `LH_CORE_ERROR` |
-| `WARNING_BIT_EXT` | `LH_CORE_WARN` |
+| `ERROR_BIT_EXT` | `LH_LOG(Renderer, error)` + error counter |
+| `WARNING_BIT_EXT` | `LH_LOG(Renderer, warn)` |
 | `VERBOSE_BIT_EXT` (and below) | dropped |
 
 Returns `VK_FALSE` so Vulkan continues normal execution after the callback (the standard pattern — returning `VK_TRUE` aborts the call that triggered the message, which is reserved for layer-development scenarios).
+
+### Error counter
+
+`VulkanContext::ValidationErrorCount()` returns the number of ERROR messages since process start (a relaxed atomic,
+readable from any thread). A LuthShot run with any is void: it exits with code 3, counted after `Close` so
+teardown errors count too (see [capture-harness.md](capture-harness.md)). The count is also reported in the
+`--bench` JSON (`validationErrors`) and over the editor control channel (`validation.count`).
 
 ### Cleanup
 
@@ -93,9 +103,9 @@ Returns `VK_FALSE` so Vulkan continues normal execution after the callback (the 
 
 | Scenario | Action |
 |----------|--------|
-| Profiling a Release build and want to confirm no validation errors | `-DLUTH_ENABLE_VALIDATION=1` for a one-off run |
+| Profiling a Release build and want to confirm no validation errors | `LUTH_VALIDATION=1` for a one-off run (no rebuild); `-DLUTH_ENABLE_VALIDATION=1` only to change the config's default |
 | Investigating a crash where validation noise is hiding the real issue | `-DLUTH_ENABLE_VALIDATION=0` in Debug |
-| Capturing a Tracy frame with no validation overhead | `-DLUTH_ENABLE_VALIDATION=0` in Debug, or use a Release build |
+| Capturing a Tracy frame with no validation overhead | `LUTH_VALIDATION=off`, or use a Release build |
 | Distributing the engine | Dist build — validation is auto-off |
 
 ---
@@ -104,5 +114,5 @@ Returns `VK_FALSE` so Vulkan continues normal execution after the callback (the 
 
 - No `VK_LAYER_LUNARG_*` or `VK_LAYER_GOOGLE_*` layers are requested. The Khronos meta-layer covers everything LunarG/GOOGLE used to provide separately.
 - Loader path: ensure the Vulkan SDK is installed on the dev machine — `VK_LAYER_KHRONOS_validation` ships with the SDK, not with the runtime drivers.
-- The callback writes to the engine log stream (`LH_CORE_*`), so validation messages flow through the same sinks as normal engine logging (Console panel, file sink).
+- The callback writes to the engine log stream (Renderer channel), so validation messages flow through the same sinks as normal engine logging (Console panel, file sink).
 - Per-message-id suppression is **not** implemented. If a known false-positive becomes noisy, add a filter in `DebugCallback` keyed on `pCallbackData->pMessageIdName`.
