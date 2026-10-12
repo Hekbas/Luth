@@ -118,6 +118,10 @@ Runtime project's post-build step copies the DLL next to `Luthien.exe` (mirrorin
 `PFN_GFSDK_Aftermath_*` typedefs) — never link-time-linked. A missing DLL, missing entry points, or
 version mismatch is a logged soft-fail: disabled, **never a crash**.
 
+Only the Runtime project stages the DLL. LuthShot builds to its own target directory and copies just the Slang
+DLLs, so Aftermath soft-fails (off) in capture and benchmark runs; reproduce a device-lost in Luthien, or copy the
+DLL next to `LuthShot.exe` by hand.
+
 > The link-time predecessor hard-crashed any config that linked the import lib (Debug included) when the
 > DLL was absent. Dynamic load is the root fix.
 
@@ -142,7 +146,8 @@ NVIDIA's overhead rating:
 `AUTOMATIC_CHECKPOINTS` is deliberately **dropped**: it walks the recording thread's call stack per
 draw/dispatch/copy, and the per-pass `vkCmdSetCheckpointNV` markers in §2 already localize the failing
 pass far cheaper. On a TDR, `OnDeviceLost()` polls (bounded ~5 s) until the dump finishes and writes
-`luth_gpucrash_N.nv-gpudmp` (+ `luth_shaderdbg_N.nvdbg`). Open the `.nv-gpudmp` in **Nsight Graphics**.
+`luth_gpucrash_N.nv-gpudmp` (+ `luth_shaderdbg_N.nvdbg`) to the process working directory (relative paths).
+Open the `.nv-gpudmp` in **Nsight Graphics**.
 
 Callbacks are free-threaded but fire only at crash time — not a hot path, so the file-write there is fine.
 
@@ -173,7 +178,7 @@ modes — a tagged-heap region freed one frame too early, read by the skinned ve
 
 | Item | Why | Notes |
 |---|---|---|
-| **CI validation job** | biggest long-term win — catch sync hazards continuously | Tier-1: lavapipe headless (`VK_EXT_headless_surface`), `sync` + `bp`, per-PR, GPU-free (Windows via `jakoch/install-vulkan-sdk-action`). Tier-2: self-hosted NVIDIA GPU, adds `gpuav`, nightly. Harness: `VkDebugUtilsMessenger` callback that **returns `VK_FALSE` always** (never `VK_TRUE` — it injects `VK_ERROR_VALIDATION_FAILED_EXT`), sets an atomic flag on ERROR, renders N deterministic frames, `vkDeviceWaitIdle`, exits non-zero. VUID allowlist in-callback. |
+| **CI validation job** | biggest long-term win: catch sync hazards continuously | The harness exists: LuthShot renders N deterministic frames and exits 3 on any validation ERROR (`VulkanContext::ValidationErrorCount`, counted by a callback that always returns `VK_FALSE`; see [capture-harness.md](capture-harness.md)). Remaining: a CI job that runs it (CI builds Debug/Release/Dist only today). Tier-1: lavapipe headless (`VK_EXT_headless_surface`), `sync` + `bp`, per-PR, GPU-free (Windows via `jakoch/install-vulkan-sdk-action`). Tier-2: self-hosted NVIDIA GPU, adds `gpuav`, nightly. Plus a VUID allowlist in-callback. |
 | **Fix pre-existing sync-val hazards** | real, surfaced during the hunt (static-RT tolerates them) | cross-queue `WRITE_AFTER_WRITE` (graphics↔compute layout transitions on RT/GTAO/volumetric images); swapchain `WRITE_AFTER_READ` (acquire vs first transition); `loadOp LOAD` attachment read-after-write in the RG barrier solver; a GPU-AV "uninitialized descriptor" (set 0 b0 image sample) in an editor-startup compute pass. |
 | **In-editor toggles** | dev convenience | validation tiers + an Aftermath "dump now" / device-lost affordance. Needs a device recreate (validation is decided at instance/device creation, before the editor/settings exist), which is why env-var is the runtime mechanism today. |
 | **`VK_EXT_device_fault`** | portable AMD/Intel/NVIDIA device-lost info | cheap fast-follow — queried only *after* `DEVICE_LOST` (zero standing cost). `vkGetDeviceFaultInfoEXT` gives fault descriptions + page-fault VAs cross-vendor; complements NVIDIA-only Aftermath. |

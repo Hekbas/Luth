@@ -6,12 +6,12 @@ Jolt Physics 5.5.0 wrapped behind a single ECS-driven `PhysicsSystem`. Bodies ar
 
 Four design constraints shape the whole subsystem:
 
-1. **EnTT signal-driven lifecycle.** Body/character creation defers to the start of `PhysicsSystem::Update` via `m_PendingBuild`. `on_construct` fires synchronously inside `AddComponent` before the caller can populate fields; queueing closes that race and dedups multi-edit churn (slider scrubs rebuild once per frame, not per pixel).
+1. **EnTT signal-driven lifecycle.** Body/character creation defers to the start of `PhysicsSystem::Advance` via `m_PendingBuild`. `on_construct` fires synchronously inside `AddComponent` before the caller can populate fields; queueing closes that race and dedups multi-edit churn (slider scrubs rebuild once per frame, not per pixel).
 2. **Fixed-dt accumulator.** `kFixedDt = 1/60`, up to `kMaxSubSteps = 4` per render frame. Deterministic stepping that survives frame stalls without spiral-of-death.
 3. **Query re-entry guard.** `m_StepInFlight` atomic asserts on any `Raycast` / `Overlap` called from inside `JPH::PhysicsSystem::Update` (including listener callbacks). Jolt's `NarrowPhaseQuery` holds body locks during broadphase mutation — re-entry would deadlock.
 4. **Fingerprint fast path.** `DrainPendingBuilds` checks a content hash of structural fields before tear-down; matching fingerprints route through `Apply*Tuning` (in-place setters) instead of rebuild.
 
-`arch/physics.md` is the reference doc. Per-effort archaeology lives in `history/v2.x/rigid-bodies.md` (v2.10.0), `jolt-physics-queries.md` (v2.10.1), `jolt-physics-assets.md` (v2.10.2), `jolt-character-controller.md` (v2.10.3).
+`arch/physics.md` is the reference doc. Per-effort history is kept in the local devlog.
 
 ---
 
@@ -31,13 +31,22 @@ All in `Luth::Component` namespace, declared in `luth/source/luth/scene/componen
 
 | Component | Fields | Owner |
 |---|---|---|
-| **PhysicsBodyRuntime** | `bodyId: u32` (opaque `JPH::BodyID`), `shapeFingerprint: u64` | Body lives in `JPH::PhysicsSystem`; runtime is an opaque handle. |
-| **CharacterControllerRuntime** | `character: JPH::CharacterVirtual*` (non-owning), `fingerprint: u64` | Heap allocation owned by `PhysicsSystem::m_CharacterMap`. |
+| **PhysicsBodyRuntime** | `bodyId: u32` (opaque `JPH::BodyID`), `shapeFingerprint: u64`, `prevPosition/currPosition` + `prevRotation/currRotation` (presentation poses around the last step), `posesValid`, `inWorld` (false while the entity is inactive) | Body lives in `JPH::PhysicsSystem`; runtime is an opaque handle. |
+| **CharacterControllerRuntime** | `character: JPH::CharacterVirtual*` (non-owning), `fingerprint: u64`, `prevPosition/currPosition`, `posesValid` | Heap allocation owned by `PhysicsSystem::m_CharacterMap`. |
 | **GroundState** (enum) | `OnGround / OnSteepGround / NotSupported / InAir` | Mirrors `JPH::CharacterBase::EGroundState`. |
 
 ### Mutual exclusion
 
 An entity may have RigidBody OR CharacterController, never both. `DrainPendingBuilds` warns once and drops the entity if both are present.
+
+### Serialization
+
+Collider, RigidBody and CharacterController are component-registry entries (`scene/reflection/ComponentRegistry.cpp`); the scene file, the inspector and the editor control channel's property access all go through them.
+
+- Collider `type` is saved as an enum string. Union members are dotted keys (`box.halfExtents`, `sphere.radius`, `capsule.radius` / `capsule.halfHeight`, `meshRef.modelUUID` / `meshRef.meshIndex`), visible and saved only for the active type. Changing the type reseats the union with that shape's defaults.
+- CharacterController `groundState` and `currentVelocity` are runtime fields: shown read-only, never saved.
+- `PhysicsBodyRuntime` and `CharacterControllerRuntime` are not registered.
+- Registration order is load order: Collider precedes RigidBody / CharacterController, so physics `on_construct` sees the shape.
 
 ---
 
@@ -65,30 +74,39 @@ PhysicsSystem
 ├── m_PendingDestroy        : vector<{entity, BodyID}>
 ├── m_PendingCharacterDestroy : vector<{entity, CharacterVirtual*}>
 │
+├── m_WarnedNonCapsule / m_WarnedBothComponents : unordered_set<entt::entity> (warn-once latches)
+├── m_AttachedRegistry / m_AttachedScene  (scene the signals are connected to; a change tears down)
+│
 ├── m_StepInFlight          : atomic<bool>              — query re-entry guard
 ├── m_Accumulator           : f32                       — fixed-dt accumulator
-└── m_DirtyAssetsScratch    : vector<UUID> (SpinLock-guarded) — hot-reload staging
+├── m_Mode                  : SimulationMode  (set by App before the game stage)
+├── m_DirtyAssetsLock       : SpinLock
+├── m_DirtyAssetsScratch    : vector<UUID>  (hot-reload staging, under m_DirtyAssetsLock)
+└── m_DebugRenderer         : PhysicsDebugRenderer  (only with JPH_DEBUG_RENDERER)
 ```
 
-Constants: `kMaxBodies = 16384`, `kMaxBodyPairs = 65536`, `kMaxContactConstraints = 16384`, `kNumBodyMutexes = 0` (single-writer outside Step), `kFixedDt = 1/60`, `kMaxSubSteps = 4`.
+Constants: `kMaxBodies = 16384`, `kMaxBodyPairs = 65536`, `kMaxContactConstraints = 16384`, `kNumBodyMutexes = 0` (Jolt auto-sizes the body mutex table), `kFixedDt = 1/60`, `kMaxSubSteps = 4`.
 
 ### Per-frame update order
 
+`SimulationOrder::Run` calls `Advance(scene, frameDt)`; `Update(scene)` forwards `Time::DeltaTime()` for `ISystem` callers.
+
 ```
-PhysicsSystem::Update(scene)
+PhysicsSystem::Advance(scene, frameDt)
 ├── EnsureSignalsConnected      — attach EnTT signals on first scene; scene-change teardown
 ├── EnsureChangeCallbackRegistered — AssetDatabase reimport hook (once)
 ├── DrainDirtyAssets             — apply reimport invalidation to fingerprints + queue
 ├── DrainPendingDestroys         — remove bodies; clear m_EntityByBodyIndex slots
 ├── DrainPendingCharacterDestroys — delete CharacterVirtual ptrs
 ├── DrainPendingBuilds           — RB-vs-CC dispatch; fingerprint fast-path or rebuild
-├── SyncActivation              : inactive entities' bodies leave the world (static/kinematic re-placed on return)
+├── SyncActivation              : inactive entities' bodies leave the world (re-placed at the authored pose on return)
 │
-├── if (m_Mode == Stopped) return;  (Editing, Paused, Frozen: accumulator kept)
+├── if (m_Mode == Stopped): present the held blend (Sync*ToTransforms, alpha = acc / kFixedDt, not stepped); return
+│                           (Editing, Paused, Frozen: accumulator kept)
 │
 ├── Running: m_Accumulator += frameDt; clamp to kMaxSubSteps * kFixedDt; substeps = acc / kFixedDt
 │   Step:    substeps = 1
-├── SyncTransformsToBodies      : Kinematic: MoveKinematic(authored target, substeps * kFixedDt)
+├── if substeps > 0: SyncTransformsToBodies : Kinematic: MoveKinematic(authored target, substeps * kFixedDt)
 │
 ├── for substep in 0..substeps:
 │     (last substep) CapturePoses(prev)
@@ -100,16 +118,16 @@ PhysicsSystem::Update(scene)
 │
 ├── SyncBodiesToTransforms      : Dynamic: simulated pose -> parent-relative Transform when a step ran; blend -> PresentationPose
 └── SyncCharactersToTransforms  : same, position only
-DrawDebug (App, after the post-simulation TransformSystem pass)
+DrawDebug (SimulationOrder::Run, after the post-simulation TransformSystem pass and camera update)
 ```
 
-The guard wraps **both** `UpdateCharacters` and `m_System.Update` — character sweeps hold body locks too. Extracted from `Step()` to the loop body in v2.10.3 for this reason.
+The guard wraps **both** `UpdateCharacters` and `m_System.Update`: character sweeps hold body locks too, which is why it is set in the loop body rather than inside `Step()`.
 
 ---
 
 ## Body lifecycle
 
-Signal-driven. EnTT `on_construct/update/destroy` for both `Collider` and `RigidBody` route through `OnComponentConstructed/Updated/Destroyed`. Construct + Update push onto `m_PendingBuild`; Destroy queues both `DestroyBodyForEntity` and `DestroyCharacterForEntity` (each `m_*Map.find()` early-returns on miss — no discriminator needed).
+Signal-driven. EnTT `on_construct/update/destroy` for `Collider`, `RigidBody` and `CharacterController` route through `OnComponentConstructed/Updated/Destroyed`. Construct + Update push onto `m_PendingBuild`; Destroy queues both `DestroyBodyForEntity` and `DestroyCharacterForEntity` (each `m_*Map.find()` early-returns on miss, so no discriminator is needed).
 
 ### `BuildResult` dispatch
 
@@ -132,14 +150,20 @@ Per entity in `DrainPendingBuilds`:
 
 | Path | `ComputeFingerprint` hashes | Tunables (NOT hashed → fast path) |
 |---|---|---|
-| Body (`ShapeCache::ComputeFingerprint`) | Collider type, offset, rotation, active union member; RigidBody motion, layer, sensor, motionQuality, mass, **materialUUID** (v2.10.2 H1) | linearVelocity, angularVelocity, gravityFactor, linearDamping, angularDamping |
+| Body (`ShapeCache::ComputeFingerprint`) | Collider type, offset, rotation, active union member; RigidBody motion, layer, sensor, motionQuality, mass, **materialUUID** | linearVelocity, angularVelocity, gravityFactor, linearDamping, angularDamping |
 | Character (`ComputeCharacterFingerprint`) | Capsule radius+halfHeight, Collider offset+rotation, characterPadding, predictiveContactDistance | mass, maxStrength, maxSlope, penetrationRecoverySpeed (have JPH setters) |
 
 Mass is structural for bodies (Jolt computes inertia from mass + shape at body-create) but tunable for characters (no inertia tensor).
 
 ### Hot-reload
 
-`AssetDatabase::AddChangeCallback` (runs on App-loop thread) → push UUIDs into `m_DirtyAssetsScratch` under `SpinLock`. `DrainDirtyAssets` (game-stage fiber, start of Update) snapshots, invalidates `m_ShapeCache` entries, walks `Collider` + `RigidBody` views to push affected entities. Also zeroes `runtime.shapeFingerprint` so the fast path can't short-circuit on a content-only change with the same UUID.
+`AssetDatabase::AddChangeCallback` (main thread from `ProcessPendingChanges`, or a worker fiber when an async ingest runs `IngestFile`) → push UUIDs into `m_DirtyAssetsScratch` under `SpinLock`. `DrainDirtyAssets` (game-stage fiber, start of `Advance`) snapshots, invalidates `m_ShapeCache` entries, walks `Collider` + `RigidBody` views to push affected entities. Also zeroes `runtime.shapeFingerprint` so the fast path can't short-circuit on a content-only change with the same UUID. A scene change destroys all bodies and characters and clears the cache.
+
+**Known gap (code reading, not runtime-tested).** On a source modify the database calls `AssetManager::RequestReload` before the callbacks fire. That reload has no vacancy: the old instance keeps serving until the new one publishes in a later `AssetManager::Update`. The rebuild reads `AssetManager::GetAsset<Model>` (and `<PhysicsMaterial>`), so it can build and cache a shape from the superseded asset; physics registers no `AssetManager::AddReloadListener` to invalidate again on publish.
+
+### Activation
+
+`SyncActivation` runs in every mode: the body of an entity inactive in the hierarchy is removed from the Jolt world (`inWorld = false`) and its `PresentationPose` dropped. On return the body is re-placed at its authored pose and re-added (non-static bodies woken). Inactive entities are skipped by `UpdateCharacters`, body and character write-back, body debug draw and player input.
 
 ---
 
@@ -225,7 +249,7 @@ BuildOutcome { shape: JPH::RefConst<JPH::Shape>, retryLater: bool }
 
 ### Opt-in gate
 
-`ModelImportSettings::PhysicsBakeMode { None, Auto }` field on the source `Model`. `None` → `GetOrBuild` warns once per UUID and returns null. Authoring choice, not a runtime decision.
+`ModelImportSettings::PhysicsBake` (`PhysicsBakeMode { None, Auto }`, default `None`, JSON `physics_bake`) on the source `Model`. `None` → `GetOrBuild` warns once per UUID and returns null. Authoring choice, not a runtime decision.
 
 ### Lifetime
 
@@ -249,7 +273,7 @@ Currently per-body via `RigidBody.materialUUID`. Future migration is per-shape o
 
 ```cpp
 enum class PhysicsEventType : u8 { ContactAdded, ContactRemoved, TriggerEnter, TriggerExit };
-struct PhysicsEvent { type, entityA, entityB, normal, point };  // 40 bytes
+struct PhysicsEvent { type, _pad, entityA, entityB, worldPoint, worldNormal, penetrationDepth };  // 40 bytes; only ContactAdded carries manifold data
 ```
 
 Listener writes to `MPMCQueue<PhysicsEvent, 4096>`. Gameplay drains via `PhysicsSystem::DrainEvents(std::span<PhysicsEvent>)` once per frame. Overflow drops the event and bumps an atomic counter (warning logged once per frame in `DrainEvents`).
@@ -280,7 +304,7 @@ Jolt forbids body access in `OnContactRemoved` (the body may already be destroye
 
 ## Debug rendering
 
-`DrawDebugBodies` (`PhysicsSystem::Update`, runs regardless of PlayState). Walks the EnTT `(Collider, WorldTransform, RigidBody, PhysicsBodyRuntime)` view + separate `(CharacterController, …, CharacterControllerRuntime)` view. Emits wire primitives via `Luth::DebugDraw`:
+`DrawDebugBodies`, reached through `PhysicsSystem::DrawDebug`, which `SimulationOrder::Run` calls last (after the post-simulation TransformSystem pass and the camera update) in every mode; `Advance` never draws. Bodies out of the world (inactive entities) are skipped. Walks the EnTT `(Collider, WorldTransform, RigidBody, PhysicsBodyRuntime)` view + separate `(CharacterController, …, CharacterControllerRuntime)` view. Emits wire primitives via `Luth::DebugDraw`:
 
 - Sphere: 3 orthogonal great circles (Unity-style, ~30× cheaper than Jolt's tessellated `DebugRendererSimple` path).
 - Box: 12 edges from local ±halfExtents.
@@ -297,10 +321,10 @@ Three independent passes (Shapes / AABBs / CoM), each with Selected/All scopes. 
 
 | Jolt concept | Luth mapping |
 |---|---|
-| `Job::Execute()` | Trampoline runs via `Luth::JobSystem::Execute(TrampolineFn, job, /*counter*/nullptr, "JoltJob", High)`. Trampoline calls `Job::Execute()` then walks barrier slots and calls `OnJobFinished`. |
-| `Barrier::WaitForJobs` | `Luth::JobSystem::WaitForCounter(&barrier->m_Counter, 0)` — tries depth-limited inline steals first, then yields via `SwitchTo(SchedulerFiber)`. The OS thread is freed; other ready fibers run. |
-| `Barrier::AddJob` | Increments `LuthBarrier::m_Counter` (an `AtomicCounter`) before `SetBarrier(this)` — increment-after-set was a v2.10.0 race fix. |
-| Job system shutdown | `WaitForJobs` watchdog logs a warning after N polls without progress (catches stuck barriers). |
+| `Job::Execute()` | Trampoline runs via `Luth::JobSystem::Execute(TrampolineFn, job, /*counter*/nullptr, "JoltJob", High)`. Trampoline calls `Job::Execute()`, which marks the job done and calls the barrier's `OnJobFinished`, then releases the ref taken at queue time. |
+| `Barrier::WaitForJobs` | `Luth::JobSystem::WaitForCounter(&barrier->Counter, 0)`: Jolt jobs sit on the global High queue, which inline help never touches, so the fiber parks and the OS thread runs other work. |
+| `Barrier::AddJob` | Increments `LuthBarrier::Counter` (an `AtomicCounter`) before `SetBarrier(this)` (increment-after-set was a race); rolls the increment back if the job already finished. |
+| Stuck-wait watchdog | A dedicated `std::thread` polls every 250 ms and logs barriers waiting over 1 s, naming their pending jobs (once per stuck period). |
 
 `m_JobAdapter` constructed with `kAdapterMaxJobs = 2048`, `kAdapterMaxBarriers = 8`.
 
@@ -310,7 +334,7 @@ Three independent passes (Shapes / AABBs / CoM), each with Selected/All scopes. 
 
 ### Authoring
 
-`Inspector` drawers in `luthien/source/luthien/inspectors/component_drawers/`: `ColliderDrawer.cpp`, `RigidBodyDrawer.cpp`, `CharacterControllerDrawer.cpp`. All edits route through `CommandHistory` + `ComponentPropertyCommand<T, F>`; `Poke(entity)` calls `registry.patch<T>` to fire `on_update` and queue a rebuild.
+`Inspector` drawers in `luthien/source/luthien/inspectors/component_drawers/` (`ColliderDrawer.cpp`, `RigidBodyDrawer.cpp`, `CharacterControllerDrawer.cpp`) are generated from the component registry (`RegisterReflectedDrawer<T>`). Each committed edit is a `ComponentEditCommand` on `CommandHistory`; live drags and committed edits call the registry's `patch`, which fires `on_update` and queues a rebuild. The editor control channel's `property_set` patches the same way.
 
 CharacterController drawer's `OnAdd` issues a `CompoundCommand`: if the entity lacks a Collider, add a default `Collider{ Capsule, r=0.4, hh=0.9 }` **first**, then the CharacterController (order matters — EnTT fires `on_construct` synchronously; CC-first would log a non-capsule warning before the Collider arrives).
 
@@ -328,7 +352,7 @@ PhysicsSystem reads no editor state: App sets a `SimulationMode` before the game
 
 `luth/source/luth/scene/systems/PlayerControllerSystem.{h,cpp}` — placeholder until scripting lands. Walks all `(CharacterController, WorldTransform)`, polls raw GLFW keycodes (W=87/A=65/S=83/D=68/Space=32) via `Input::IsKeyPressed`, extracts forward/right from `world.Matrix` columns (`-Vec3(world.Matrix[2])` / `Vec3(world.Matrix[0])`), projects to ground plane + normalizes, multiplies by `cc.moveSpeed`, calls `cc.SetDesiredVelocity()`. Space + `IsGrounded()` → `cc.Jump()`.
 
-Registered in `SystemRegistry` between `TransformSystem` and `PhysicsSystem`. Gated by `m_RunGameSystems` in `App::GameStageFn` so Editing mode stays inert. Deletes when scripts can call `SetDesiredVelocity` directly.
+Runs in `SimulationOrder::Run` between the full `TransformSystem` pass and physics, only when `runGameSystems` is set, so Editing mode stays inert. Inactive characters (`ActiveInHierarchy` false) get no input. Deletes when scripts can call `SetDesiredVelocity` directly.
 
 ---
 
@@ -336,7 +360,7 @@ Registered in `SystemRegistry` between `TransformSystem` and `PhysicsSystem`. Ga
 
 | Cornerstone | Compliance |
 |---|---|
-| **No `std::mutex` on hot paths** | `LuthContactListener` trigger cache + `m_DirtyAssetsScratch` use `Luth::SpinLock` (V1, sub-µs hold time). |
+| **No `std::mutex` on hot paths** | `LuthContactListener` trigger cache + `m_DirtyAssetsScratch` use `Luth::SpinLock` (V1, sub-µs hold time). Documented deviation: `LuthJobSystemForJolt` takes `std::mutex` `m_PendingMutex` on every `AddJob` / `AddJobs` / `OnJobFinished` during each step, `m_NameMapMutex` on `CreateJob` / `FreeJob` and `m_BarriersMutex` on barrier create/destroy (watchdog bookkeeping; short holds, no yield inside). See memory.md "Sanctioned `std::mutex`". |
 | **No `thread_local`** | None introduced. JobContext provides FLS where needed. |
 | **No `new`/`delete` in gameplay/render** | `new JPH::CharacterVirtual(...)` routes through Jolt's `JPH_OVERRIDE_NEW_DELETE` allocator hook (documented exception). All other JPH objects are Jolt-internal allocations. |
 | **No legacy Vulkan** | Debug-draw composes with the rendering subsystem's `DebugDrawSubsystem` (Dynamic Rendering pass). |
@@ -352,9 +376,3 @@ Registered in `SystemRegistry` between `TransformSystem` and `PhysicsSystem`. Ga
 - `arch/memory.md` — `TaggedPageAllocator` (V6 wiring), debug-draw GPU lifetime
 - `arch/frame-pipeline.md` — Game/Render stage isolation, GameStageFn dispatch
 - `arch/editor.md` — `IEditorHooks::GetViewportState`, `PlayState`
-
-**History files** (per-effort archaeology):
-- `history/v2.x/rigid-bodies.md` (v2.10.0) — Tier 0 foundation, `WaitForCounter` UAF
-- `history/v2.x/jolt-physics-queries.md` (v2.10.1) — Godot-pattern listener
-- `history/v2.x/jolt-physics-assets.md` (v2.10.2) — ShapeCache + PhysicsMaterial
-- `history/v2.x/jolt-character-controller.md` (v2.10.3) — Tier 1 CharacterVirtual

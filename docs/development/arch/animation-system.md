@@ -2,20 +2,22 @@
 
 ## Overview
 
-Skeletal animation pipeline for the Luth engine. CPU-side keyframe evaluation with GPU skinning via SSBO. Designed around the fiber-based job system and triple-buffered frame pipeline.
+Skeletal animation pipeline for the Luth engine. CPU-side keyframe evaluation on job-system fibers; bone matrices are staged into a per-frame GPU region; a compute deform pass writes post-skin vertices that the raster passes and the RT BLAS refit both read. Designed around the fiber-based job system and the pipelined frame (game stage N, render stage N-1).
 
-## Data Model (Phase 7A)
+## Data Model
 
 ### Skeleton (`renderer/resources/Skeleton.h`)
 
 ```
 Skeleton
-├── Bones[]           — BoneInfo array in topological order (parent before child)
-│   ├── Name          — Bone name (matches Assimp node name)
-│   ├── ParentIndex   — Index into Bones[], -1 for root
-│   ├── InverseBindPose — mat4, from aiBone::mOffsetMatrix
-│   └── LocalBindPose — mat4, from aiNode::mTransformation
-└── BoneNameToIndex   — Fast name→index lookup
+├── Bones[]           : BoneInfo array in topological order (parent before child)
+│   ├── Name          : Bone name (matches Assimp node name)
+│   ├── ParentIndex   : Index into Bones[], -1 for root
+│   ├── InverseBindPose : mat4, inverse of the bind-pose global, recomputed from the LocalBindPose chain
+│   │                     (RecomputeInverseBindPoses) so skin[i] = I at bind pose
+│   └── LocalBindPose : mat4, true T-pose local, reconstructed from mOffsetMatrix
+│                       (aiNode::mTransformation only for structural nodes without one)
+└── BoneNameToIndex   : Fast name→index lookup
 ```
 
 Constants: `MAX_BONES = 256`, `MAX_BONES_PER_VERTEX = 4`
@@ -23,29 +25,31 @@ Constants: `MAX_BONES = 256`, `MAX_BONES_PER_VERTEX = 4`
 ### AnimationClip (`renderer/resources/AnimationClip.h`)
 
 ```
-AnimationClip
+AnimationClip : Asset (AssetType::Animation)
 ├── Name, Duration (ticks), TicksPerSecond
-├── HasRootMotion     — Root bone has translation keyframes
-├── Tracks[]          — One BoneTrack per animated bone
-│   ├── BoneIndex     — Index into Skeleton::Bones
-│   ├── Positions[]   — VectorKey { Time, Vec3 }
-│   ├── Rotations[]   — QuatKey { Time, Quat }
-│   └── Scales[]      — VectorKey { Time, Vec3 }
-└── Events[]          — AnimationEvent { Time, Name }
+├── HasRootMotion     : Root bone has translation keyframes
+├── Tracks[]          : One BoneTrack per animated bone
+│   ├── BoneIndex     : Index into Skeleton::Bones
+│   ├── Positions[]   : VectorKey { Time, Vec3 }
+│   ├── Rotations[]   : QuatKey { Time, Quat }
+│   └── Scales[]      : VectorKey { Time, Vec3 }
+└── Events[]          : AnimationEvent { Time, Name }
 ```
 
 Separate vectors per channel allow independent keyframe counts and efficient binary search.
 
-### Vertex Formats (`renderer/Model.h`)
+Clips are first-class assets (`.anim`, `AssetType::Animation`); see Clip assets and LoopMode. The Model holds only their UUIDs (`Model::GetAnimationClipUUIDs`), and entities reference clips by UUID. Tracks are keyed by bone index, so a clip drives another rig only when its bone order matches.
+
+### Vertex Formats (`renderer/resources/Model.h`)
 
 | Format | Size | Usage |
 |--------|------|-------|
-| `Vertex` | 52 bytes | Static meshes (pos + normal + uv0 + uv1 + tangent) |
-| `SkinnedVertex` | 84 bytes | Skinned meshes (same + ivec4 BoneIDs + vec4 BoneWeights) |
+| `Vertex` | 72 bytes | Static meshes (pos + normal + uv0 + uv1 + tangent xyzw + color rgba) |
+| `SkinnedVertex` | 104 bytes | Skinned meshes (same prefix, byte-identical, + IVec4 BoneIDs + Vec4 BoneWeights) |
 
-Two separate structs to avoid wasting 32 bytes per vertex on static geometry.
+Both sizes and the shared prefix are locked by `static_assert` (`renderer/backend/vulkan/VulkanAccelerationStructure.cpp`). Skinned vertices stay in dedicated buffers; static vertices go to the pooled `GeometryPool`.
 
-`MeshData::IsSkinned` flag selects which vertex vector is populated and which GPU layout is used.
+`MeshData::IsSkinned` flag selects which vertex vector is populated.
 
 ### Data Flow
 
@@ -53,19 +57,20 @@ Two separate structs to avoid wasting 32 bytes per vertex on static geometry.
 FBX/glTF source file
   ↓ ModelImporter (Assimp + aiProcess_LimitBoneWeights)
   ├── Load ModelImportSettings from .meta (scale, axis, mesh transform mode)
-  ├── ExtractSkeleton() — BFS from root, topological order, mesh-space correction
-  ├── ProcessSkinnedMesh() — Bakes mesh node transform into vertices, bone weights normalized
-  └── ExtractAnimationClips() — Keyframes copied per channel
+  ├── ExtractSkeleton(): BFS from root, topological order, mesh-space correction
+  ├── RecomputeInverseBindPoses()
+  ├── ExtractAnimationClips(): keyframes copied per channel, written as .anim assets
+  ├── ProcessNode() / ProcessSkinnedMesh(): bakes mesh node transform into vertices, bone weights normalized
+  └── GeometryCook::Cook() on every mesh
   ↓
-ModelAssetData { Meshes, Materials, Skeleton, AnimationClips, IsSkinned }
-  ↓ AssetSerializer::SerializeModel() — V2 binary format
+ModelAssetData { Meshes, Materials, Skeleton, AnimationClipUUIDs, IsSkinned }
+  ↓ AssetSerializer::SerializeModel(): current model artifact version only
   ↓
-Binary artifact (.luth)
-  ↓ AssetSerializer::DeserializeModel() — V1/V2 backward compatible
+Binary artifact (.luth); an older version fails to load and is reimported from source
+  ↓ AssetSerializer::DeserializeModel()
   ↓
-Model::Create() — ProcessMeshData() uploads to GPU with appropriate vertex layout
-  ├── Static: Float3+Float3+Float2+Float2+Float3
-  └── Skinned: same + Int4 + Float4
+Model::Create(): ProcessMeshData() uploads skinned vertices to a dedicated buffer and builds a
+                 deformable BLAS that owns the deformed vertex buffer
 ```
 
 ### Key Design Decisions
@@ -75,101 +80,101 @@ Model::Create() — ProcessMeshData() uploads to GPU with appropriate vertex lay
 - **FBX export-pose fix**: `ExtractSkeleton()` reconstructs true T-pose from `mOffsetMatrix` (inverse bind pose), bypassing `mTransformation` which stores the timeline frame at export time, not the bind pose.
 - **Mesh-space correction**: `ComputeMeshSpaceCorrection()` detects DCC-baked rotations on mesh nodes that `mOffsetMatrix` (mesh-local space) doesn't account for. Applied during skeleton reconstruction to lift bone poses into engine space. Gated by `ModelImportSettings::MeshTransformMode` (Auto/Bake/Identity).
 - **Per-asset import settings**: `ModelImportSettings` struct stored in `.meta` files. Controls geometry flags (normals, tangents, optimize), scale factor, axis override, and skinning mesh-transform mode. Editor exposes all settings with Apply+reimport flow.
-- **Binary format versioning**: `AssetHeader::Version >= 2` indicates skeleton data present. V1 files load as static meshes.
+- **Binary format versioning**: one model artifact version is accepted; a stale artifact fails to load and is reimported from source (arch/version-glossary.md). Skeleton presence is `ModelHeader::IsSkinned` + `BoneCount`.
 
-## GPU Skinning Pipeline (Phase 7B)
+## Clip assets and LoopMode
+
+- ModelImporter extracts each source clip to `<stem>_Animations/<name>.anim` beside the model when `ExtractClipsAsSeparateAssets` is on (default); turning it off skips clip extraction entirely.
+- A clip's UUID is derived from the model's UUID and the clip name on first import (`GetOrCreateUUID` keeps an existing one), so reimports and fresh imports of the same model agree on every clip's identity.
+- The `.anim` file is already the binary artifact; `AnimationClipImporter` validates and re-serializes it.
+- Finalizing a Model queues `LoadAsync` for its clips.
+- `Animation::LoopMode` (`AnimationLoopMode { Off, One, All }`): One wraps, All advances to the next clip UUID in the model's list, Off clamps and clears `Playing`.
+
+## GPU Skinning Pipeline
 
 ### BoneMatrixBuffer (`renderer/resources/BoneMatrixBuffer.h/.cpp`)
 
-Static singleton following the MaterialSystem pattern. Persistently-mapped SSBO for bone matrices.
+Static singleton: a slot allocator (128 entity blocks × `MAX_BONES`) plus CPU staging.
+
+- Game-stage fibers write disjoint ranges via `UploadBones(base, matrices, count)` into `m_CpuScratch`; `AllocateBlock` / `FreeBlock` are the only operations under the SpinLock.
+- `Update()` (game stage, called from `CaptureSnapshot`) allocates a fresh region from `GPUTaggedPageAllocator` holding the current and the previous frame's bones (2 × 2 MB), copies the staging in, flushes, and rewrites the game frame's descriptor slot (one set per `MAX_FRAMES_IN_FLIGHT`, `UPDATE_AFTER_BIND`). See arch/memory.md.
+- Bind sites pass the render frame's slot to `GetDescriptorSet(slot)`: game writes K, render reads K-1.
+- `bones[boneOffset + i]` is this frame; `bones[boneOffset + PREV_BLOCK_OFFSET + i]` the previous frame.
+- Stage flags: VERTEX | COMPUTE. Both staging buffers start as identity, so skinned meshes render in bind pose before the first upload.
+
+### Descriptor Sets
+
+Raster geometry pipelines share six sets:
 
 ```
-Layout:     128 entity blocks × 256 bones × mat4 (64 bytes) = 2 MB
-Descriptor: Set 4, Binding 0, STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT
-Memory:     VMA_MEMORY_USAGE_CPU_TO_GPU (host-visible, host-coherent)
+Set 0: Global
+Set 1: Bindless textures
+Set 2: MaterialSystem
+Set 3: Lighting
+Set 4: BoneMatrixBuffer
+Set 5: Geometry object SSBO (GPUObjectData)
 ```
 
-API: `AllocateBlock() → u32 baseIndex`, `FreeBlock(u32)`, `UploadBones(u32 base, Mat4*, count)`.
+Transparency appends Set 6. The skinning compute pipeline binds the same bone layout at set 0.
 
-Init fills entire buffer with identity matrices — skinned meshes render in bind pose without explicit uploads.
+### Per-object skinning data
 
-### Descriptor Set Layout (5 sets)
+Per-object skinning data lives in `GPUObjectData` (Set 5, 192 B): `boneOffset`, `prevBoneOffset`, and the deformed-buffer addresses for the current and previous frame (`deformedBdaCurr` / `deformedBdaPrev`). The skinned geometry passes read the deformed buffer, and motion vectors read its previous-frame region; `prevBoneOffset` is filled but no shader reads it today. `ObjectPushConstants` keeps `boneOffset` for the single-draw paths (editor overlays, frame-debugger replay); static meshes pass 0.
 
-```
-Set 0: GlobalUniforms UBO + IBL samplers
-Set 1: Bindless textures (16384)
-Set 2: MaterialSystem SSBO
-Set 3: Light UBO + shadow sampler
-Set 4: BoneMatrixBuffer SSBO          ← NEW
-```
+### Deformation seam (`SkinningSubsystem`)
 
-All geometry/shadow/skybox pipelines use the 5-set layout. Skybox ignores Set 4.
-
-### Push Constants (80 bytes, unchanged size)
-
-```cpp
-struct ObjectPushConstants {
-    mat4 modelMatrix;   // 64 bytes
-    u32  materialIndex; // 4 bytes
-    u32  shadeMode;     // 4 bytes
-    u32  entityID;      // 4 bytes
-    u32  boneOffset;    // 4 bytes — base index into BoneMatrices SSBO (was _pad)
-};
-```
-
-Static meshes pass `boneOffset = 0` (ignored by static shader).
+- `AddDeformPass` is the first graphics-queue render-graph pass each frame. It dispatches `skinning.slang` per skinned mesh (64 vertices per group) and `deform.slang` for wind-deformable static meshes.
+- Output: the interleaved 72 B `Vertex` layout, in the deformed buffer owned by the mesh's deformable BLAS. The buffer has two regions (current and previous frame, alternating by frame parity). Meshes whose BLAS is not yet deformable are skipped.
+- One source for raster (by vertex index) and RT (BLAS refit + geometry table): raster == RT.
+- A hand-rolled global barrier covers vertex / fragment / acceleration-structure / compute reads on the graphics queue; cross-queue consumers ride the timeline semaphores (see arch/multi-queue.md).
 
 ### Shader Variants
 
-| Shader | Purpose | Inputs |
-|--------|---------|--------|
-| `pbr.vert` | Static geometry | locations 0-4 (52-byte stride) |
-| `pbr_skinned.vert` | Skinned geometry | locations 0-6 (84-byte stride), Set 4 SSBO |
-| `shadowDepth.vert` | Static shadow | location 0 (stride override to 52) |
-| `shadowDepth_skinned.vert` | Skinned shadow | locations 0-6 (84-byte stride), Set 4 SSBO |
+| Shader | Stage | Purpose |
+|--------|-------|---------|
+| `skinning.slang` | compute | LBS from the `SkinnedVertex` buffer and Set 0 bones; writes the deformed `Vertex` layout |
+| `deform.slang` | compute | Global wind on static wind-deformable meshes; same output |
+| `pbr_skinned.slang` | vertex | Forward PBR; reads the deformed buffer |
+| `depthPrepass_skinned.slang` | vertex | Depth prepass; reads the deformed buffer |
+| `slim_gbuffer_skinned.slang` | vertex | Slim G-buffer; reads the deformed buffer (current + previous region for motion vectors) |
+| `selectionMask_skinned.slang` | vertex | Editor selection mask; skins from Set 4 bones itself |
 
-All share `pbr.frag` / `shadowDepth.frag` respectively (fragment shaders unchanged).
+No raster shadow-map pipelines exist (sun and local-light shadows are ray traced).
 
 ### Linear Blend Skinning (LBS)
 
-```glsl
-mat4 skinMatrix = mat4(0.0);
-for (int i = 0; i < 4; i++) {
-    if (a_BoneIDs[i] >= 0)
-        skinMatrix += a_BoneWeights[i] * bones[pc.boneOffset + a_BoneIDs[i]];
-}
-// Fallback for unweighted vertices
-if (skinMatrix == mat4(0.0)) skinMatrix = mat4(1.0);
-
-// Apply skinning before model transform
-vec4 skinnedPos = skinMatrix * vec4(a_Position, 1.0);
-vec3 skinnedNormal = normalize(mat3(skinMatrix) * a_Normal);
-```
+`assets/shaders/skinning.slang`: LBS over 4 influences; a negative bone id means no bone; a zero skin diagonal means an unweighted vertex, which passes through rigidly. Normal and tangent use mat3(skin), tangent `w` passes through.
 
 ### Pipeline Selection
 
-Two `PipelineManager` instances (static + skinned) with different vertex layouts captured in their ConfigFactory closures. Per-mesh `MeshData::IsSkinned` flag determines which pipeline to bind during draw.
-
-Shadow pass uses two separate `VKPipeline` objects (`m_ShadowPipeline`, `m_ShadowSkinnedPipeline`).
+Per draw, `isDeformed` (skinned or wind-deformable) picks the deformed-buffer variant in each pass: depth prepass, slim G-buffer (opaque and cutout), forward (`GeometrySubsystem::m_GeoPipelineManager` / `m_GeoSkinnedPipelineManager`), wireframe overlay, and transparency (sorted and OIT pipeline managers, each with a skinned twin).
 
 ### Bone Block Allocation
 
-Bone blocks are owned per-entity by the `Animation` component (`BoneBufferOffset`). AnimationSystem allocates blocks on first update via `BoneMatrixBuffer::AllocateBlock()` and frees them when entities are removed. `DrawListBuilder` reads `BoneBufferOffset` from the Animation component during draw command collection (was `RenderingSystem` before arch-renderer-split v1.7.0) — two entities sharing the same model get independent bone blocks and animate independently.
+Bone blocks are owned per-entity by the `Animation` component (`BoneBufferOffset`). AnimationSystem allocates blocks on first update via `BoneMatrixBuffer::AllocateBlock()` and frees them when entities are removed. `CaptureSnapshot` resolves each skinned MeshRenderer's bone offset from the Animation on the entity or its direct parent into the snapshot row (and the cull sphere from `AnimatedLocalAABB`); render-side code never touches the ECS. Two entities sharing the same model get independent bone blocks and animate independently.
 
-## Runtime Evaluation (Phase 7C)
+## Runtime Evaluation
+
+### Place in the game stage
+
+- `SimulationOrder::Run`: TransformSystem full pass, player input, physics, animation, `PropagateDirty`, `ResolveAttachments` (up to 4 chained passes), camera, physics debug draw (see arch/scene-ecs.md).
+- Animation writes only `Transform` / `PresentationPose`; TransformSystem alone writes `WorldTransform`.
+- Gate: `runGameSystems`: Playing, Paused + Step, Editing with the viewport's animation preview on; never while the frame debugger is Frozen.
+- AnimationSystem reads `Time::DeltaTime()`, not the `frameDt` passed to `Run` (physics uses `frameDt`); App passes `Time::DeltaTime()`, so they differ only for callers that pass their own dt.
 
 ### AnimationSystem (`scene/systems/AnimationSystem.h/.cpp`)
 
-Runs in the game stage after PhysicsSystem (gated by `m_RunGameSystems`, which App clears while the frame debugger is Frozen). Inactive entities keep their bone block but are skipped from step 3 on. Full update loop:
+Inactive entities keep their bone block but skip advance and evaluation. Update loop:
 
 1. **Collect** entities with `<Animation, WorldTransform>`
-2. **Detect removals** — free bone blocks for entities no longer in the view
-3. **Allocate** bone blocks for new entities (`BoneMatrixBuffer::AllocateBlock()`)
-4. **Advance time** — single-clip entities: `CurrentTime += dt * Speed`, `fmod` if looping, clamp if not. Controller entities: advance each layer independently, advance transition, sync `Animation.CurrentTime` from base layer (see Phase 7D)
-5. **Dispatch evaluation jobs** — `JobSystem::Dispatch(entityCount, 1, EvaluateAnimJob)`, one entity per fiber. Branches to `EvaluateBlended()` if `AnimationController` present, else single-clip path
-6. **Fire animation events** — main-thread pass after jobs complete
-7. **Apply root motion** — main-thread pass for entities with `AnimationController::ApplyRootMotion` (Phase 7D)
-8. **Process bone attachments** — main-thread pass writing bone transforms to attached entities
+2. **Detect removals**: free bone blocks for entities no longer in the view
+3. **Allocate** bone blocks for new entities (`BoneMatrixBuffer::AllocateBlock()`), then drop inactive entities
+4. **Advance time**: single-clip entities: `CurrentTime += dt * Speed`; LoopMode One wraps, All moves to the model's next clip, Off clamps and stops. Controller entities: advance each layer independently, advance transition, sync `Animation.CurrentTime` from base layer (see Blending & Root Motion)
+5. **Dispatch evaluation jobs**: `JobSystem::Dispatch(entityCount, 1, EvaluateAnimJob)`, one entity per fiber. Branches to `EvaluateBlended()` if `AnimationController` present, else single-clip path
+6. **Fire animation events**: pass after jobs complete, on the game-stage fiber
+7. **Apply root motion**: for entities with `AnimationController::ApplyRootMotion`
+
+Bone attachments resolve outside `Update`: see Bone Attachments.
 
 ### Keyframe Sampling
 
@@ -177,13 +182,13 @@ Per-entity job (`EvaluateAnimJob`):
 
 1. Convert time to ticks: `tickTime = CurrentTime * TicksPerSecond`
 2. For each bone: use `LocalBindPose` as default, override with animated tracks
-3. Binary search for surrounding keyframes (`FindKeyIndex` — linear for <32 keys, binary otherwise)
-4. Interpolate: `glm::mix` for position/scale, `glm::slerp` for rotation
+3. Binary search for surrounding keyframes (`FindKeyIndex`: linear for <32 keys, binary otherwise)
+4. Interpolate: `Math::Mix` for position/scale, `Math::Slerp` for rotation
 5. Compose: `localTransform = T * R * S`
 
 ### Hierarchy Propagation
 
-Single forward pass (bones stored in topological order by 7A's BFS extraction):
+Single forward pass (bones stored in topological order by the importer's BFS extraction):
 
 ```
 for i in 0..boneCount:
@@ -197,31 +202,29 @@ skin[i] = global[i] * inverseBindPose[i]
 BoneMatrixBuffer::UploadBones(offset, skinMatrices, boneCount)
 ```
 
-Global bone transforms are also persisted on the Animation component for use by bone attachments and animated AABB computation.
+Global bone transforms are also persisted on the Animation component for use by bone attachments and the bone gizmos.
 
 ### Animated AABB
 
 Computed per-entity during evaluation:
 
-1. Extract 8 corners of the mesh's bind-pose AABB (`MeshData::BindPoseAABB`)
-2. Transform each corner by each bone's global transform → bone-space AABB
-3. Transform to world space via entity's WorldTransform
-4. Stored in `Animation::AnimatedAABB` (ready for future frustum culling)
+1. `AnimatedLocalAABB`: union over every mesh of the model of its bind box (`MeshData::BindPoseAABB`) under each bone's skin matrix. Conservative, since a skinned vertex is a convex mix of those images.
+2. `AnimatedAABB`: the world-space box of `AnimatedLocalAABB` through the entity's WorldTransform.
 
-The `AABB` struct (`core/Math.h`) provides `Expand`, `Center`, `Extents`, `IsValid` helpers. Bind-pose AABBs are computed from vertex positions during mesh import (both static and skinned paths) and reconstructed from vertex data on binary deserialization.
+`AnimatedLocalAABB` feeds the instance cull sphere (`CaptureSnapshot`). The `AABB` struct (`core/types/LuthMath.h`) provides `Expand`, `Center`, `Extents`, `IsValid` helpers. Bind-pose AABBs are computed from vertex positions during mesh import (both static and skinned paths) and reconstructed from vertex data on binary deserialization.
 
 ### Animation Events
 
 Events are `AnimationEvent { f32 Time; std::string Name; }` stored on `AnimationClip::Events`.
 
-During time advancement, `PreviousTime` is captured before advancing `CurrentTime`. After all evaluation jobs complete, a main-thread pass checks each event:
+During time advancement, `PreviousTime` is captured before advancing `CurrentTime`. After all evaluation jobs complete, a single-threaded pass checks each event:
 
 - **Normal forward** (`prev <= curr`): fire if `evtSec > prev && evtSec <= curr`
 - **Loop wrap-around** (`prev > curr`): fire if `evtSec > prev || evtSec <= curr`
 
-Callbacks are invoked via `Animation::OnAnimEvent` (`std::function<void(entt::entity, const std::string&)>`). Running on the main thread ensures safe ECS modification.
+Callbacks are invoked via `Animation::OnAnimEvent` (`std::function<void(entt::entity, const std::string&)>`). The pass runs after the evaluation jobs join, so a callback may modify the ECS.
 
-Events are currently not populated during import (Assimp doesn't expose event data natively). They will be authored in the editor (7E) or set at runtime.
+Events are not imported (Assimp doesn't expose event data natively) and have no authoring UI; set them at runtime.
 
 ### Bone Attachments
 
@@ -234,49 +237,57 @@ struct BoneAttachment {
     std::string BoneName;      // Serialized; resolved via Skeleton::FindBone
     Vec3 LocalOffset;          // Translation offset in bone space
     Vec3 LocalRotation;        // Euler degrees offset in bone space
+    std::weak_ptr<const Model> ResolvedSkeleton;   // runtime: the model BoneIndex was resolved against
 };
 ```
 
-Attachment pass (`AnimationSystem::ResolveAttachments`, game stage, after the post-simulation TransformSystem pass so the owner's world pose includes this frame's physics and root motion):
+Attachment pass (`AnimationSystem::ResolveAttachments`, static, game stage, after the post-simulation TransformSystem pass so the owner's world pose includes this frame's physics and root motion):
 
-1. Lazy resolve `BoneName → BoneIndex` via `Skeleton::FindBone()` (cached after first resolution)
+1. Lazy resolve `BoneName → BoneIndex` via `Skeleton::FindBone()`; it re-resolves whenever the target's Model instance changes (reload), since bone order may differ
 2. Compute `boneWorld = targetWorldTransform * globalBoneTransforms[boneIndex]`
 3. Apply local offset: `finalMatrix = boneWorld * ComposeTransform(offset, rotation, 1)`
 4. Present `finalMatrix` exactly as a `PresentationPose` (a TRS cannot hold the shear of a scaled, rotated parent) and write the parent-relative TRS to `Transform` (dirty); a second `PropagateDirty` carries the attachment and its children in the same frame. An attachment riding another attachment settles one link per resolve-and-propagate pass (up to 4)
 
-Serialization uses deferred UUID resolution (same pattern as parent hierarchy links in SceneSerializer).
+Serialized through the component registry (`TargetEntity` as `targetUUID`), linked after every record of the load exists, like parent links.
+
+### Asset handles and live reload
+
+- `Animation::ModelRef` / `ClipRef` (`AssetHandle`) re-resolve after a reload and pin the assets against Trim.
+- Controller layers and transitions resolve clips each frame through `Require<T>()`, which requests `LoadAsync` for a missing clip.
+- BoneAttachment re-resolves `BoneName` on a model swap (above).
+- `ModelReload::Apply` (App's reload listener) updates instantiated hierarchies in place, including the flat skinned layout (mesh children under the Animation root). See arch/asset-pipeline.md.
 
 ### Memory Layout
 
-Intermediate arrays per evaluation job: `localTransforms`, `globalTransforms`, `skinMatrices` — 3 × `vector<Mat4>` allocated on heap per entity. At MAX_BONES=256: 3 × 256 × 64 = 48KB per entity. Acceptable for small entity counts; future optimization could use LinearAllocator.
+Intermediate arrays per evaluation job: `localTransforms`, `globalTransforms`, `skinMatrices`: 3 × `vector<Mat4>` allocated on heap per entity. At MAX_BONES=256: 3 × 256 × 64 = 48KB per entity. Acceptable for small entity counts; future optimization could use LinearAllocator.
 
 `GlobalBoneTransforms` persisted on Animation component: 256 × 64 = 16KB per animated entity (up to 2MB at 128 max entities).
 
-## Editor Integration (Phase 7E)
+## Editor Integration
 
-### Animation Inspector (`luthien/panels/InspectorPanel.cpp`)
+### Animation Inspector (`luthien/inspectors/component_drawers/AnimationDrawer.cpp`)
 
-Component-level UI in `DrawComponent<Animation>`:
+Registered through the ComponentDrawerRegistry:
 
 - **Model auto-sync**: Copies `ModelUUID` from sibling MeshRenderer if unset
-- **Clip selector**: Combo populated from `Model::GetAnimationClips()`
-- **Transport**: Play/Pause/Stop buttons, Speed slider (0–5), Loop checkbox
-- **Timeline scrubber**: SliderFloat 0→duration, sets `CurrentTime` for manual scrubbing when paused
+- **Clip**: asset field on `ClipUUID` (any `.anim`)
+- **Transport**: Play/Pause/Stop buttons, Speed slider (0–5), a LoopMode cycle button (Off/One/All)
+- **Timeline scrubber**: 0→duration, sets `CurrentTime` for manual scrubbing when paused
 - **Frame counter**: `time * ticksPerSecond` display
 - **Show Bones**: Toggles `EditorSettings::bonesSelected`
 
-### Model Instantiation (`luthien/panels/HierarchyPanel.cpp`)
+### Model Instantiation (`Scene::InstantiateModel`)
 
-`InstantiateModel()` creates the full entity hierarchy for skinned models:
+The engine-side `Scene::InstantiateModel` (called from `luthien/commands/AssetCommands.cpp`) builds the full entity hierarchy for skinned models:
 
 ```
 Model (Animation comp)
 ├── Mesh1 (MeshRenderer comp)
 ├── Mesh2 (MeshRenderer comp)
-└── RootBone
-    ├── ChildBone1
-    │   └── GrandchildBone
-    └── ChildBone2
+└── RootBone (Bone tag)
+    ├── ChildBone1 (Bone tag)
+    │   └── GrandchildBone (Bone tag)
+    └── ChildBone2 (Bone tag)
 ```
 
 Animation component lives on the root entity only. MeshRenderer children reference the parent's bone block during rendering.
@@ -284,44 +295,41 @@ Animation component lives on the root entity only. MeshRenderer children referen
 ### Parent-Child Architecture
 
 - **AnimationSystem** queries `<Animation, WorldTransform>` (no MeshRenderer required on root)
-- **RenderingSystem** traverses parent entity for Animation component lookup — both shadow pass and geometry pass check `Parent` component to find `BoneBufferOffset`
+- **CaptureSnapshot** resolves each skinned MeshRenderer's bone offset from the Animation on the entity or its direct parent (see Bone Block Allocation)
 
-### Bone Debug Overlay (`luthien/panels/ScenePanel.cpp`)
+### Bone Gizmos (`scene/systems/DebugGizmos.cpp`)
 
-`DrawBoneDebugOverlay()` renders skeleton wireframe:
-
-1. Finds Animation on selected entity or its parent
-2. Reads `GlobalBoneTransforms` from Animation component
-3. Projects bone positions to 2D via View-Projection matrix
-4. Draws parent-child lines with `ImDrawList`
+`Gizmos::DrawBones` (game stage, DebugDraw lines and joint crosses) draws `GlobalBoneTransforms` for the selected entity or its Animation parent (`CameraParams::bonesSelected`) or for every skeleton (`bonesAll`).
 
 ### Assimp FBX Intermediate Nodes
 
 `ModelImporter::ExtractSkeleton()` marks nodes targeted by animation channels as relevant, in addition to nodes referenced by bone inverse-bind-pose data. This handles Assimp's FBX decomposition nodes (`$AssimpFbx$_Translation`, `$AssimpFbx$_PreRotation`, etc.) which are targeted by animation channels but are not actual bone nodes.
 
-## Blending & Root Motion (Phase 7D)
+## Blending & Root Motion
 
 ### AnimationController Component (`scene/components/AnimationController.h`)
 
-Additive overlay on the `Animation` component. Entities with only `Animation` continue using the single-clip evaluation path from 7C unchanged.
+Additive overlay on the `Animation` component. Entities with only `Animation` continue using the single-clip evaluation path unchanged.
 
 ```
 AnimationController
-├── Layers[]              — BlendLayer array, [0] = base layer
-│   ├── ClipIndex         — Which animation clip to play
-│   ├── CurrentTime       — Playback position (seconds)
-│   ├── Speed, Loop       — Per-layer playback settings
-│   ├── Weight            — Blend weight (0-1), base layer always 1.0
-│   └── BoneMask[]        — Per-bone enable flags (empty = all bones)
-├── ActiveTransition      — Optional crossfade state
-│   ├── FromClip, ToClip  — Clips being blended
-│   ├── Duration, Elapsed — Transition timing
-│   └── FromTime/Speed/Loop — From-clip playback state
-├── CurrentClipIndex      — Currently active clip
-├── ApplyRootMotion       — Extract root bone delta and apply to Transform
-├── DefaultTransitionDuration — Default crossfade length
-└── RootMotionDelta       — Runtime: per-frame root motion (written by job, read by main thread)
+├── Layers[]              : BlendLayer array, [0] = base layer
+│   ├── ClipUUID          : Which animation clip to play
+│   ├── CurrentTime       : Playback position (seconds)
+│   ├── Speed, Loop       : Per-layer playback settings
+│   ├── Weight            : Blend weight (0-1), base layer always 1.0
+│   └── BoneMask[]        : Per-bone enable flags (empty = all bones)
+├── ActiveTransition      : Optional crossfade state
+│   ├── FromClipUUID, ToClipUUID : Clips being blended
+│   ├── Duration, Elapsed : Transition timing
+│   └── FromTime/Speed/Loop : From-clip playback state
+├── CurrentClipUUID       : Currently active clip
+├── ApplyRootMotion       : Extract root bone delta and apply to Transform
+├── DefaultTransitionDuration : Default crossfade length
+└── RootMotionDelta       : Runtime: per-frame root motion (written by job, read after the join)
 ```
+
+API: `Play(clipUUID, transitionDuration = -1)` (crossfade to a clip; -1 uses the default duration), `SetLayerClip(layer, clip, weight)`, `SetBoneMask(layer, mask)`.
 
 ### SQT Intermediate Format
 
@@ -335,7 +343,7 @@ struct BonePose {
 };
 ```
 
-`glm::mix` for position/scale, `glm::slerp` for rotation. Avoids matrix interpolation artifacts. Final Mat4 composed once after all blending via `ComposeTransform`.
+`Math::Mix` for position/scale, `Math::Slerp` for rotation. Avoids matrix interpolation artifacts. Final Mat4 composed once after all blending via `ComposeTransform`.
 
 ### Blended Evaluation Flow
 
@@ -366,15 +374,16 @@ When `AnimationController` is present, `EvaluateBlended()` replaces the single-c
 
 ### Root Motion Application
 
-Main thread, after all evaluation jobs complete, before bone attachments:
+After all evaluation jobs complete, at the end of `Update`:
 
 ```
 For each entity with AnimationController where ApplyRootMotion:
-    worldDelta = entityRotation * RootMotionDelta
-    transform.Position += worldDelta
+    delta = Quat(transform.Rotation) * RootMotionDelta
+    transform.Position += delta
+    transform.IsDirty = true
 ```
 
-Delta is computed in model space by the job, rotated by entity orientation on the main thread.
+The delta is computed in model space by the job, rotated by the entity's `Transform` rotation and added to `Transform.Position` (both parent-relative); the post-simulation `PropagateDirty` moves the hierarchy this frame.
 
 ### Time Advancement
 
@@ -383,17 +392,22 @@ When `AnimationController` is present, the single-clip `Animation` time advancem
 - Each `BlendLayer.CurrentTime` advances independently (`dt * layer.Speed`, loop/clamp)
 - `ActiveTransition.Elapsed` advances, `FromTime` advances with `FromSpeed`
 - When `Elapsed >= Duration`, transition completes (reset to `nullopt`)
-- `Animation.CurrentTime` and `AnimationIndex` are synced from base layer for event detection compatibility
+- `Animation.CurrentTime` and `ClipUUID` mirror the base layer for event detection and the inspector
 
 ### Serialization
 
-Persisted fields: `CurrentClipIndex`, `ApplyRootMotion`, `DefaultTransitionDuration`, per-layer `ClipIndex/Speed/Weight/Loop/BoneMask`. Bone masks stored as sparse index arrays (only enabled bone indices). Runtime state (`ActiveTransition`, `RootMotionDelta`, layer `CurrentTime`) resets on load.
+Serialized via the component registry (`scene/reflection/ComponentRegistry.cpp`):
+
+- **Animation**: `modelUUID`, `clipUUID`, `speed`, `loopMode`, `playing`.
+- **AnimationController**: `currentClipUUID`, `applyRootMotion`, `defaultTransitionDuration`, `layers[]` {`clipUUID`, `speed`, `weight`, `loop`, `boneMask` as the enabled bone indices}.
+- Pre-UUID index fields (`animationIndex`, `currentClipIndex`, per-layer `clipIndex`) and the old `loop` flag are migrated on load (PostLoad).
+- Runtime state (`ActiveTransition`, `RootMotionDelta`, layer `CurrentTime`) resets on load.
 
 ### Editor Integration
 
-`DrawComponent<AnimationController>` in `InspectorPanel.cpp`:
-- Current clip combo, root motion checkbox, transition duration slider
-- Per-layer: clip combo, weight slider, speed slider, loop checkbox
+`luthien/inspectors/component_drawers/AnimationControllerDrawer.cpp`:
+- Current clip, root motion checkbox, transition duration slider
+- Per-layer: clip, weight slider, speed slider, loop checkbox
 - Override layers (1+): bone mask tree with per-bone checkboxes, All/None/Clear buttons
 - Add/Remove layer controls
-- "Animation Controller" in Add Component menu (only when `Animation` present)
+- Can be added only when `Animation` is present (`CanAdd`); copy/paste omits `BoneMask` (bone indices are skeleton-specific)

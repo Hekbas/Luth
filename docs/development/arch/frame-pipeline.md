@@ -10,24 +10,63 @@
  Frame N-2:                              [── GPU Execute ──]
                                                    ▲
                                               GPU completion
-                                              releases overflow
-                                              pages + deletion
+                                              frees tags +
+                                              flushes deletion
                                               queue for slot
 ```
 
 - `MAX_FRAMES_IN_FLIGHT = 3`
-- `FrameData` owns per-frame `FrameContext` with `SpinLock` (no `std::mutex`)
-- GPU completion polled by Timeline Semaphore (`vkWaitForFences` is unused)
-- When GPU N-2 completes, overflow allocator pages (V6) are reclaimed
+- `FrameData` owns one `FrameContext` per slot: the two stage counters (`GameReady`, `RenderReady`), `LogicMemory`
+  (10 MB `LinearAllocator`) and the `RenderSnapshot` that spans into it. `Reset()` clears the snapshot before
+  rewinding the allocator. The remaining members (`Params`, `RenderMemory`, `CmdPool`, `UsingOverflow`,
+  `CommandBuffers` + its `SpinLock`) are written or reset but never read.
+- Frame pacing uses timeline semaphores only: `AcquireImage` (main thread) block-waits the retiring slot's last
+  graphics and compute values (CPU backpressure), then polls `IsFrameComplete` for the reclaim sweep.
+  `VulkanContext::ImmediateSubmit` (fence wait, `vkWaitForFences`) is a documented deviation reserved for off-frame
+  work: IBL/sky bakes, frame-debugger captures, one-time layout transitions of data-less textures (see
+  multi-queue.md "Blocking submit paths").
+- At acquire, every consumer frame the GPU has finished frees its tag on both tagged heaps, and the slot's deletion
+  queue is flushed. see memory.md
+- Random sequences (sampling seeds, TAA jitter, dither) use `FrameData::GetSeedFrameIndex()`, the render frame
+  counted from the last `ResetSeedSequence()`; the harness restarts it at warmup so two captures draw the same
+  samples. Never use it for ping-pong parity.
 
-## Stage Dispatch — concurrent CPU pipelining (v2.8.4)
+## Main-thread phase
+
+Each `App::Run` iteration, in order:
+
+1. `Time::Update`, OS pump, `EventBus::ProcessEvents`, `MainThreadPump::Drain`; quit request; pending project
+   switch. A minimized window yields and skips the rest.
+2. `Renderer::BeginFrame` → `VulkanBackend::AcquireImage`: timeline backpressure wait on the retiring slot, tag
+   sweep, deletion-queue flush, command pool reset, swapchain image acquire. On a swapchain rebuild it returns false
+   and the iteration retries with the same frame index.
+3. `currentFrame.Reset()`.
+4. Editor `BeginFrame`, `OnUpdate`; with a project loaded, `AssetManager::Update` (upload finalize, pending binds,
+   reload publish), `AssetDatabase::ProcessPendingChanges`, `AssetManager::ImportDirty`.
+5. Editor `Render` + `EndFrame`: panel gather is dispatched as `High` jobs (frame work, so it never queues behind
+   imports) and the main thread spins on them, then draws ImGui.
+6. `SyncSkyEnvironment`: a sky/IBL re-bake stalls the main thread, so a changed value must hold for 15 frames before
+   it bakes (the first bake of a project is immediate).
+7. `CameraParams` into `RenderingSystem`, `m_RunGameSystems`, `SimulationMode` into physics.
+8. `DebugDraw::BeginGameFrame(frameIndex)`.
+9. Stage dispatch and waits (below).
+10. `PickingSystem` (reads back the EntityID target the render stage wrote), editor `OnFrameRendered`, harness
+    capture, `Renderer::EndFrame` (no-op), `Advance`, profiling plots, benchmark sample, `ResetFrameStats`.
+
+Acquire is the only CPU backpressure point, and it waits on the main thread, never on a worker. Anything that
+mutates state the render stage reads (sky IBL, camera, settings) runs here, after the previous render stage was
+waited on and before the next dispatch.
+
+## Stage Dispatch: concurrent CPU pipelining
 
 `App::Run` dispatches the two CPU stages onto worker fibers each iteration
 and busy-spins on their counters from the main thread (V2 isolated).
 
 **Frames 0/1 (sync warm-up).** Pipeline is cold; render targets `Current()`
 synchronously after the GameReady wait. Seeds the timeline + descriptor
-state so frame 2 can transition to steady.
+state so frame 2 can transition to steady. The first steady iteration
+renders frame index 1 a second time (its snapshot is still intact);
+consumers that count render frames must tolerate one repeat.
 
 **Frame ≥2 (steady).** Render-stage of `Previous()` is dispatched
 *before* the GameReady wait. The two stages overlap on separate worker
@@ -41,18 +80,20 @@ main: WaitForCounter(&Previous.RenderReady)
 main: Advance
 ```
 
+**Game stage** (`GameStageFn`): `SimulationOrder::Run` (see scene-ecs.md "Update order"), editor gizmos into the
+DebugDraw game slot (`frameIndex % 2`), then `CaptureSnapshot`. **Render stage** (`RenderStageFn`):
+`RenderingSystem::Update`, which records every view and calls `SubmitView` per view; the last view presents.
+
 The frame boundary between stages is `RenderSnapshot` (a POD on
 `FrameContext`, spans into `LogicMemory`), captured at end of game stage
 once the ECS is coherent. The render stage walks the snapshot, never the
-registry — no shared mutable state to lock.
+registry, so there is no shared mutable state to lock.
 
 ## Stage isolation
 
-`MaterialSystem` and `BoneMatrixBuffer` retain their `std::mutex`
-(D6 — converting to lock-free was out of scope). Discipline is enforced
-by `JobSystem::Stage` propagated from the dispatching parent fiber to
-sub-jobs via `Job::StageTag`. Mutator entry points
-`assert(GetCurrentStage() == Stage::Game)`.
+`MaterialSystem` and `BoneMatrixBuffer` guard their short critical sections with `SpinLock`. Their mutators
+`assert(GetCurrentStage() == Stage::Game)`; the stage tag propagates from the dispatching fiber to sub-jobs via
+`Job::StageTag`.
 
 ## Reset carriers
 
@@ -69,16 +110,20 @@ causes must share one, or the reset lands a render early or late:
 
 ## RenderGraph Execution Model
 
-Two-phase dispatch, single yield per frame.
+Two-phase dispatch, single yield per frame. Graphics passes record in
+parallel on worker fibers; only primary emission and submission are
+ordered.
 
 **Phase 1.** Each non-culled graphics pass dispatches a `RenderPassJob`
 onto worker fibers against a single counter, recording into its own
-secondary cmd buffer. One `WaitForCounter` collects them all.
+secondary cmd buffer. One `WaitForCounter` collects them all. Compute
+passes skip this phase and record inline in phase 2.
 
-**Phase 2.** Walk the passes in order on the primary cmd buffer:
-batched pre-barriers, then either compute exec inline or
-`BeginRendering` + `vkCmdExecuteCommands(secondary)` + `EndRendering`.
-Pass-order semantics and barrier correctness are preserved exactly.
+**Phase 2.** Walk the passes in order, each onto the primary chosen by
+queue routing (gA / compute / gB, see multi-queue.md): batched
+pre-barriers, then either compute exec inline or `BeginRendering` +
+`vkCmdExecuteCommands(secondary)` + `EndRendering`. Pass-order semantics
+and barrier correctness are preserved exactly.
 
 ```
 Phase 1 (parallel):
@@ -86,7 +131,7 @@ Phase 1 (parallel):
     Execute(RenderPassJob, &recordCounter, "RGPassRecord")
   WaitForCounter(&recordCounter)            // single yield
 
-Phase 2 (serial, primary cmd):
+Phase 2 (serial, primary chosen by queue routing):
   for each non-culled pass:
     vkCmdPipelineBarrier2
     if compute: pass.execute(primary)
@@ -103,8 +148,8 @@ to per-pass dispatch+wait so the FrameDebugger's shared
 - **Within-pass parallel recording** (Tier 2). The per-pass job still
   records its own secondary cmd buffer serially. Full intra-pass
   parallelism (multiple workers recording draws into one secondary)
-  is a future epic.
-- **Frame-0 render-stage skip** (spec D5). Shipped impl runs frames 0/1
-  sync against `Current()`; the literal "skip frame 0 render" path
-  needs a backend `TimelineSemaphore::Init(1)` + `AcquireImage` skip
-  outside this epic's scope.
+  is future work.
+- **Frame-0 render-stage skip.** Frames 0/1 run sync against
+  `Current()`; skipping the frame-0 render stage needs the backend to
+  seed the timeline at 1 (`TimelineSemaphore::Init(1)`) and skip the
+  acquire.

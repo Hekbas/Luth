@@ -19,15 +19,19 @@
 
 ## Build configuration
 
-Tracy is enabled in **Debug** and **Release**, disabled in **Dist**.
+Tracy is enabled in **Debug** and **Release**, disabled in **Dist** and **DebugASan**.
 
-Defines per build config (declared in `luth/premake5.lua`, `luthien/premake5.lua`, `runtime/premake5.lua`, `luth/extern/premake5-tracy.lua`):
+Defines per build config, declared per project (`luth`, `luthien`, `runtime`, `tools/luthshot`, `tests`, `samples/physics_smoke`) and in `luth/extern/premake5-tracy.lua`; keep them in sync:
 
 | Config | Defines | Tracy state |
 |--------|---------|-------------|
-| Debug   | `DEBUG`, `TRACY_ENABLE`, `TRACY_FIBERS` | Active — full instrumentation, fiber name tracking |
-| Release | `RELEASE`, `TRACY_ENABLE`, `TRACY_FIBERS` | Active — same as Debug |
-| Dist    | (no Tracy defines) | Compiled out — `TracyClient.cpp` builds an empty lib; all `LH_PROFILE_*` macros expand to no-ops |
+| Debug     | `LUTH_BUILD_DEBUG`, `TRACY_ENABLE`, `TRACY_FIBERS`, `TRACY_ON_DEMAND`, `TRACY_ONLY_LOCALHOST` | Active: full instrumentation, fiber name tracking |
+| Release   | `LUTH_BUILD_RELEASE`, same Tracy set, `NDEBUG` | Active: same as Debug |
+| Dist      | `LUTH_BUILD_DIST`, `NDEBUG` (no Tracy defines) | Compiled out: `TracyClient.cpp` builds an empty lib; all `LH_PROFILE_*` macros expand to no-ops |
+| DebugASan | `LUTH_BUILD_DEBUG` (no Tracy defines) | Compiled out: Tracy's static-init dbghelp thread trips an ASan false positive |
+
+The `Tracy` library project itself (`premake5-tracy.lua`, which compiles `TracyClient.cpp`) defines `TRACY_ENABLE`,
+`TRACY_FIBERS` and `TRACY_ON_DEMAND` but not `TRACY_ONLY_LOCALHOST`, and `samples/physics_smoke` omits it too.
 
 When `TRACY_ENABLE` is undefined, every `LH_PROFILE_*` macro is `#define`d to nothing — zero runtime cost, zero binary footprint.
 
@@ -43,6 +47,7 @@ Defined in [`luth/source/luth/core/diagnostics/Profiler.h`](../../../luth/source
 | `LH_PROFILE_FUNCTION()` | `ZoneScoped` | Auto-named scope from `__FUNCTION__` |
 | `LH_PROFILE_SCOPE(name)` | `ZoneScopedN(name)` | Static-string named scope |
 | `LH_PROFILE_SCOPE_DYNAMIC(name)` | `ZoneScoped` + `ZoneName` | Runtime-string scope (e.g. pass name) |
+| `LH_PROFILE_SCOPE_DYNAMIC_CSTR(cstr)` | `ZoneScoped` + `ZoneName` | Runtime C-string scope (e.g. panel window ID) |
 | `LH_PROFILE_TAG(key, val)` | `ZoneText` | Annotate current zone with a string |
 | `LH_PROFILE_ALLOC(ptr, size)` | `TracyAlloc` | Memory allocation event (paired with `LH_NEW`/`LH_ALLOC`) |
 | `LH_PROFILE_FREE(ptr)` | `TracyFree` | Memory free event |
@@ -52,7 +57,9 @@ Defined in [`luth/source/luth/core/diagnostics/Profiler.h`](../../../luth/source
 | `LH_PROFILE_PLOT(name, val)` | `TracyPlot` | Numeric per-frame plot (scheduler / memory counters) |
 | `LH_PROFILE_PLOT_CONFIG(name, fmt, …)` | `TracyPlotConfig` | Plot format (bytes / percentage) |
 | `LH_PROFILE_MESSAGE(txt)` / `_COLOR` | `TracyMessage(C)` | Discrete event (hot-reload, swapchain recreate, device-lost) |
-| `LH_PROFILE_GPU_*` (`GpuTracy.h`) | `TracyVk*` | GPU context / per-pass zone / per-frame collect |
+| `LH_PROFILE_GPU_*` (`GpuTracy.h`) | `TracyVk*` | GPU context (+ `_CONTEXT_NAME`, `_DESTROY`) / per-pass zone (+ `_ZONE_TRANSIENT`) / per-frame collect |
+
+The fiber macros compile to no-ops unless `TRACY_FIBERS` is defined, so call sites need no guard.
 
 ---
 
@@ -81,12 +88,19 @@ GPUTimerPool::Init(u32 maxPasses);
 GPUTimerPool::ResetForFrame(VkCommandBuffer cmd);
 GPUTimerPool::WriteTimestamp(VkCommandBuffer cmd, u32 passIndex, bool isBegin);
 GPUTimerPool::ReadResults(u32 passCount, std::vector<float>& outTimesMs);
+GPUTimerPool::LastSpanMs();
 ```
 
 - Two timestamps per pass (begin / end).
 - Results read with **2-frame latency** so the queries are guaranteed complete (matches `MAX_FRAMES_IN_FLIGHT = 3`).
-- Manual insertion per pass — no automatic render-graph wiring (a future epic, deferred from v2.8.2).
-- Consumed by Frame Debugger panel for the per-pass timing column.
+- Written automatically by the render graph: `RenderGraph::Execute` takes the pool, resets it per frame and
+  writes begin/end timestamps around every non-culled pass. `RenderPipeline` owns the pools (`Init(256)`, one per
+  view) and reads results into `RenderGraphSnapshot`.
+- `LastSpanMs()` is earliest begin to latest end across every pass on every queue, published as
+  `RenderGraphSnapshot::gpuSpanMs`. The sum of pass times overstates elapsed GPU time (async compute overlaps
+  graphics) and understates barrier bubbles; only the span compares against a CPU frame time.
+- Consumers: Frame Debugger panel (per-pass timing column), Profiler panel GPU tab, control channel `gpu.timers`,
+  LuthShot `--bench` / `--timing`.
 
 ### GPU Tracy zones
 
@@ -106,8 +120,40 @@ A fiber-scheduler advisor (per-worker timeline, fiber grid, contention/affinity/
 
 ---
 
+## Headless benchmark (`--bench`, `--timing`)
+
+`FrameBenchmark` ([`luth/source/luth/tools/FrameBenchmark.h`](../../../luth/source/luth/tools/FrameBenchmark.h)) is
+the measurement of record. It runs inside LuthShot (see [capture-harness.md](capture-harness.md)), samples the same
+accessors the Profiler panel reads with no editor attached, and writes one JSON report at shutdown.
+
+- **Per frame:** wall ms, game and render stage ms, acquire and present ms, GPU sum and GPU span, pass count, draw
+  calls, jobs executed. `--bench-stats` adds summed graphics pipeline statistics and the scene view's GPU cull
+  counters (queries cost GPU time, so timing runs leave it off). Per-pass GPU totals and maxima are accumulated
+  alongside.
+- **Window:** sampling opens only after warmup, once the camera resolved and asset streaming is idle, so it
+  measures steady state rather than the load ramp. A PSO compile inside the window restarts warmup; the count is
+  reported as `psoRestarts`.
+- **invariant:** `Sample` runs on the main thread at the tail of `App::Run`, after `Renderer::EndFrame` and before
+  `JobSystem::ResetFrameStats` clears the per-frame counters.
+- **Report:** config (engine version, build, present mode, `--half` flags, `validationErrors`), per-column
+  mean/min/max, a CPU-/GPU-bound verdict (wall vs GPU span, the Profiler panel's 1.15x rule), geometry counters,
+  and a VRAM ledger captured before teardown.
+- **A/B controls:** `--present` (a benchmark defaults to Immediate so pacing does not show up as acquire stall) and
+  `--half di|gi|refl|all` (half-resolution RT channels; naming any channel switches the others off).
+- `--timing <out.json>` records per-pass GPU ms and CPU stage times over the second half of a capture's warmup,
+  so a quality run reports its own cost without turning into a `--bench` run.
+
+### Live GPU timers over the control channel
+
+The editor control channel's `gpu.timers` method returns the non-culled passes (`name`, `gpuMs`, `drawCalls`),
+`gpuSumMs`, `gpuSpanMs` and the ImGui frame ms. It reads `RenderGraphSnapshot`, so values carry the pool's 2-frame
+latency. Editor numbers are contended (editor UI, other views); use them for iteration, and LuthShot `--bench` for
+results.
+
+---
+
 ## Connecting to Tracy
 
-Run `Luthien.exe` (Debug or Release build) and attach `Tracy.exe` from `luth/extern/source/tracy/profiler/build/`. The capture starts immediately. Frame markers, zones, and memory allocations populate live.
+Run `Luthien.exe` (Debug or Release build) and connect the Tracy profiler, built from its CMake sources in `luth/extern/source/tracy/profiler/` (no prebuilt binary is in the tree). Builds define `TRACY_ON_DEMAND`, so nothing is collected until a profiler connects; collection starts at connect time, not at launch. Frame markers, zones, and memory allocations then populate live.
 
 For deep memory analysis (STL allocations, third-party libs), Tracy's Memory tab catches everything via the global `operator new`/`delete` hooks (see [memory.md](memory.md)).
