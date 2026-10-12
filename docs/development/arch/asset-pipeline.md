@@ -1,98 +1,273 @@
-# Asset Pipeline — Architecture Details
+# Asset Pipeline: Architecture Details
 
 ## Overview
 
-UUID-based asset system with two-stage loading (import → deserialize), async-first design, and automatic garbage collection.
+UUID-based asset system: sources are cooked into binary artifacts (import), artifacts are read into CPU data on worker
+fibers (deserialize), and the main thread creates GPU resources (finalize). Async-first, with in-place reload and
+automatic garbage collection.
 
 ## Data Flow
 
 ```
-Engine Boot (Phase 1):
-  FileSystem::InitEngine(engineRoot)  — sets luth/ as engine root
-  AssetDatabase::InitEngine(luth/assets/) — registers engine shaders, fonts
-  AssetManager::Init()
+Engine boot:
+  FileSystem::InitEngine(engineRoot)       sets luth/ as engine root
+  AssetManager::Init()                     registers importers (the scan asks HasImporter / ImporterVersion)
+  AssetDatabase::InitEngine(luth/assets/)  registers engine assets, marks stale ones dirty
+  AssetManager::ImportDirty()              one async ImportJob per dirty UUID
+  AssetDatabase::ClearDirtyAssets()
 
-Project Load (Phase 2, after user selects a project):
-  FileSystem::SetProjectRoot(projectRoot) — sets project root + assets path
-  AssetDatabase::LoadProject(assets/) — crawls project assets/, assigns UUIDs via .meta
+Project load (after the user selects a project):
+  FileSystem::SetProjectRoot(projectRoot)  sets project root + assets path, creates the base folders
+  AssetDatabase::LoadProject(assets/)      scan: UUIDs via .meta, stale artifacts marked dirty
+  AssetManager::ImportDirty()              one fire-and-forget Low-priority ImportJob per dirty UUID
+  AssetDatabase::StartWatching()
+
+Load on demand:
+  AssetManager::LoadAsync(uuid)
       ↓
-  Importer::Import() — source → binary artifact (Library/Artifacts/{uuid}.luth)
+  LoadJob (worker fiber)                   EnsureImported cooks if the artifact is absent;
+                                           a schema mismatch forces one re-cook
       ↓
-  AssetSerializer::Deserialize() — artifact → CPU data (AssetData*)
+  DeserializeArtifact                      artifact → CPU data (AssetData)
       ↓
-  GPU Resource Creation — Texture::Create(), Model::Create(), etc. (main thread only)
+  upload queue → AssetManager::Update      main thread: FinalizeAsset creates GPU resources
       ↓
-  AssetManager cache — shared_ptr<Asset> in s_Assets map
+  AssetManager cache                       shared_ptr<Asset> in s_Assets
+
+Per frame (project loaded, main thread, before stage dispatch):
+  AssetManager::Update → AssetDatabase::ProcessPendingChanges → AssetManager::ImportDirty
+    → AssetDatabase::ClearDirtyAssets
 ```
 
 ## Core Components
 
 ### AssetDatabase (Static Singleton)
-- **`s_Assets`** — `unordered_map<UUID, AssetMetadata>` — main registry
-- **`s_PathToUuid`** — reverse lookup (path → UUID)
-- **`s_DirtyAssets`** — assets needing reimport (stale artifact hash)
-- **`InitEngine(engineAssetsRoot)`** — Phase 1: registers engine-internal assets (shaders, fonts)
-- **`LoadProject(projectAssetsRoot)`** — Phase 2: 3-phase scan of project assets (collect → register → cleanup orphaned .meta)
-- **`UnloadProject()`** — removes project assets from registry, keeps engine assets intact
-- Hash: XOR of file modification time + size, persisted in `Library/State.json`
+- **`s_Assets`**: `unordered_map<UUID, AssetMetadata>`, the main registry
+- **`s_PathToUuid`**: reverse lookup (path → UUID)
+- **`s_DirtyAssets`**: assets needing import (artifact missing or its key changed)
+- **`s_Bakes`**: baked texture → its input UUIDs (see Identity and bakes)
+- **`InitEngine(engineAssetsRoot)`**: registers engine assets; skips `.slang` files under `common/` and `registry/`
+  (import-only modules)
+- **`LoadProject(projectAssetsRoot)`**: scan of project assets: collect → register (mint missing `.meta`, mark stale
+  artifacts dirty) → delete orphaned `.meta` → queue stale bakes; then saves `Library/State.json`
+- **`UnloadProject()`**: stops watching, drops project entries, artifact keys and bakes; engine entries stay. App runs
+  it after `JobSystem::Quiesce()` (in-flight project imports and loads are dropped, see Import concurrency),
+  `Renderer::WaitForGPU()` and `AssetManager::ClearReloads()`
+- **`GetOrCreateUUID`** (see Identity and bakes), **`RecordBake` / `BakesUsing`** (bake graph), **`GetPathsOfType`**
+  (locked snapshot backing the importer's project texture index)
+- **`IngestFile` / `IngestFileAsync`**: drag-drop copy + import (see Asset types and ingest)
+- **`StartWatching` / `ProcessPendingChanges` / `AddChangeCallback`**: see Change detection
+- **`SuppressNextReimport(uuid)`**: editor self-write; the next Modified event for that asset is skipped
+- **Artifact key**: FNV-1a over the source mtime and size, the `.meta` mtime, and the importer `Version()` when
+  above 1. Project keys persist in `<project>/Library/State.json`. Engine-asset keys are not persisted: `InitEngine`
+  reads no state file, so each boot finds every engine key changed and re-cooks each engine asset that has an
+  importer.
 
-### MetaFile (.asset.meta JSON sidecar)
+### MetaFile (`<source>.meta` JSON sidecar)
 ```json
 {
   "version": 1,
   "uuid": "...",
   "dependencies": ["uuid1", "uuid2"],
-  "type_settings": { "generate_mipmaps": true, "wrap_mode": 0, ... }
+  "type_settings": { "generate_mipmaps": true, "compression": "auto", "compression_quality": 1,
+                     "wrap_mode": 0, "filter_min": 0, "filter_mag": 0, "role": 0 }
 }
 ```
-- Created alongside each source asset
-- Persists UUID across renames/moves
-- `type_settings` drives importer behavior (texture filters, mipmap generation, etc.)
+- Named `<source>.meta` (e.g. `rock.png.meta`); persists the UUID across renames/moves
+- An existing sidecar always owns the UUID. A corrupt one is rewritten with its recovered UUID, or kept as
+  `.meta.bad` (and a new UUID minted) when none is recoverable. Writes are tmp + rename.
+- `type_settings` drives importer behavior. Per-type default keys live in `MetaFile::SetDefaultTypeSettings`
+  (texture: `generate_mipmaps`, `compression`, `compression_quality`, `wrap_mode`, `filter_min`, `filter_mag`;
+  model: `import_normals`, `import_tangents`, `optimize_mesh`, `scale_factor`, `up_axis`, `bake_axis_conversion`,
+  `skin_mesh_transform`, `physics_bake`; shader: `hot_reload`, `optimization_level`). TextureImporter adds `role` /
+  `role_inferred`; a baked map carries `bake` (its recipe).
 
 ### AssetManager (Static Singleton)
-- **`s_Assets`** — `unordered_map<UUID, shared_ptr<Asset>>` — in-memory cache
-- **`s_LoadingAssets`** — `unordered_set<UUID>` — in-flight async loads
-- **`s_UploadQueue`** — `vector<PendingUpload>` — data awaiting main-thread GPU creation
+- **`s_Assets`**: `unordered_map<UUID, shared_ptr<Asset>>`, the in-memory cache
+- **`s_LoadingAssets`**: `unordered_set<UUID>`, in-flight async loads
+- **`s_UploadQueue`**: `vector<PendingUpload>`, data awaiting main-thread GPU creation
 
 **Loading paths:**
 | Method | Thread | Use Case |
 |--------|--------|----------|
 | `LoadAsync(uuid)` | Worker → main | Preferred. Non-blocking, via JobSystem |
-| `LoadImmediate(uuid)` | Main | Editor-only. Blocking, for instant interaction |
+| `LoadImmediate(uuid)` | Main | Blocking. Cooks if needed (one forced re-cook on a schema mismatch); used where the caller needs the instance now (editor instantiation, `App::LoadScene` materials) |
+| `Import(uuid)` | Caller, blocking | Forced re-cook (editor Apply, `IngestFile`) |
 
-**Async flow:** LoadAsync → LoadJob on worker → deserialize artifact → push to UploadQueue → Update() on main thread creates GPU resource → cache in s_Assets. For textures, `Update()` also drains `UploadContext::DrainPendingBinds()` every frame (post-`texture-async-uploads` v2.8.14) — completes the bindless registration for textures whose `VKTexture` ctor submitted an upload but whose fence has now retired. Decouples descriptor-write from upload-completion, eliminating the per-texture `vkWaitForFences` stall that previously dominated `AssetManager::Update`.
+Also `AnyLoading()` (an offline consumer waits for a fully resident scene), `Evict`, `Publish` and `RequestReload`
+(see Live reload). Every async load and import job runs at `JobSystem::Priority::Low`, so it never queues ahead of a
+frame stage.
 
-**GC:** `Trim()` runs every 2 seconds. Evicts assets where `use_count == 1` and stale > 5 seconds. Scene holds shared_ptrs via `HoldAsset()` to prevent eviction of in-use assets, and an `AssetHandle` pins what it holds.
+**Async flow:** LoadAsync → LoadJob on worker → deserialize artifact → push to UploadQueue → Update() on main thread
+creates the GPU resource → cache in s_Assets. `Update()` also drains `UploadContext::DrainPendingBinds()` every frame,
+completing bindless registration for textures whose upload fence has retired (no per-texture fence wait). Finalizing a
+Material queues its textures; finalizing a Model queues its clips. A BCn texture is sized against the texture budget
+at finalize (`TextureBudget::Reserve` may drop its top mips).
 
-**Handles.** `AssetHandle<T>` (`resources/AssetHandle.h`) is a persistent typed reference: the UUID is the identity, the resolved instance is cached and returned with no lock while it is current, re-resolved after a reload (the old instance is marked superseded), and a load is requested when nothing is resident. AnimationSystem holds its model and clip through handles; per-frame consumers that resolve by UUID (renderer) keep working across reloads because the cache entry is never vacant.
+**GC:** `Trim()` runs every 2 seconds. Evicts assets where `use_count == 1` and stale > 5 seconds. Scene holds
+shared_ptrs via `HoldAsset()` to prevent eviction of in-use assets, and an `AssetHandle` pins what it holds.
 
-**Reload without a vacancy.** A source change to a resident (or loading) asset calls `RequestReload(uuid)` (file watcher, editor Apply, a model import stamping a texture role) instead of evicting it. The live instance keeps serving; a reload load carrying a ticket re-cooks if needed and loads; `Update` drops any load whose ticket is stale before it creates anything (a plain load that read the pre-change artifact, a reload superseded by a newer change). A **Material** is then assigned in place (the renderer's material slots hold that instance by UUID). Other types wait in a publish list until their GPU uploads retire (a texture's bindless slot is assigned, a model's buffers are resident), then `Publish` swaps them under the same UUID, marks the old one superseded and keeps it alive 4 frames (Render(N-1) and frames in flight). A reloaded graph material is lowered again (`MaterialGraphCodegen::GenerateAndCompile`): shaders are keyed by graph structure, so a changed graph compiles a new one and constant-only edits reuse it. Each reload bumps the UUID's `Asset::Generation` (a published replacement carries its predecessor's count + 1). Render rows capture the model's generation, and every render-side model lookup goes through `ResolveRowModel`, so the one render after a model swap (its rows were captured a frame earlier) skips that model's rows rather than drawing a mesh index against the new topology; the TLAS and path-tracer reset hashes and the emissive triangle hash fold the generation in, and emissive texture averages are re-read when their texture's generation moves. Reload listeners (`AddReloadListener`) run on the main thread before the game stage. When a reload changes a model's mesh list, App applies `ModelReload::Apply` to the active scene: every renderer moves to its mesh's index in the new model (matched by name, then rank among equal names), a renderer whose mesh is gone draws nothing (`ModelReload::k_NoMesh`) and takes the mesh back if it returns, and placements new in the import (a mesh at a node) join each instance with the model's default material (instances are recognised by walking the hierarchy against the previous node tree; one renamed or regrouped by hand is reported and skipped). A renderer keeps its material. The editor marks the scene dirty and drops the undo history (its entries name the old indices); a reload during Play is replayed on the scene Stop restores. Known gaps: scenes not open keep their old mesh indices until re-instantiated; mesh colliders keep theirs.
+**Handles.** `AssetHandle<T>` (`resources/AssetHandle.h`) is a persistent typed reference: the UUID is the identity,
+the resolved instance is cached and returned with no lock while it is current, re-resolved after a reload (the old
+instance is marked superseded), and a load is requested when nothing is resident. AnimationSystem holds its model and
+clip through handles; per-frame consumers that resolve by UUID (renderer) keep working across reloads because the
+cache entry is never vacant.
 
-**Identity and bakes.** `AssetDatabase::GetOrCreateUUID` checks, mints (`MetaFile::Create`) and registers under one lock; every importer site that may meet a new path uses it, so concurrent imports never mint two UUIDs for one path. A baked map (TextureBaker) stores its recipe in its `.meta` (`bake`: kind, name, input UUIDs, factors) and lists its inputs as dependencies. An edit to an input, or an input found newer than its bake at project scan, re-runs the recipe on a background job under the import gate (`TextureBaker::Rebake`), without re-importing the model that first made it (whose create-once material path would not re-bake). Bakes written before recipes are not tracked until their model next re-bakes them.
-
-**Cook ordering.** Importers declare a `Version()` (part of the artifact key when above 1, so a bump re-cooks everything it made) and whether they `WritesSourceAssets()` (ModelImporter: extracted materials, textures and clips, role stamps in other textures' metas). `EnsureImported`, the one gate every import path goes through, runs source-writing imports one at a time, waits for running cooks to drain before one starts and holds new cooks off while it runs, so no cook reads a `.meta` a model import is about to stamp. A source change that lands while its import runs bumps a per-UUID generation and the import cooks again, so a stale artifact never survives.
+**Identity and bakes.** `AssetDatabase::GetOrCreateUUID` checks, mints (`MetaFile::Create`) and registers under one
+lock; every importer site that may meet a new path uses it, so concurrent imports never mint two UUIDs for one path. A
+baked map (TextureBaker) stores its recipe in its `.meta` (`bake`: kind, name, input UUIDs, factors) and lists its
+inputs as dependencies. An edit to an input, or an input found newer than its bake at project scan, re-runs the recipe
+on a background job under the import gate (`TextureBaker::Rebake`), without re-importing the model that first made it
+(whose create-once material path would not re-bake). Bakes written before recipes are not tracked until their model
+next re-bakes them.
 
 ### FileSystem (Static)
 - **Dual-root architecture:**
-  - `s_EngineRoot` / `s_EngineAssetsRoot` — engine shaders, fonts (luth/assets/)
-  - `s_ProjectRoot` / `s_AssetsRoot` — user project assets (set when project is loaded)
-- **`InitEngine(engineRoot)`** — Phase 1: sets engine root only
-- **`SetProjectRoot(projectRoot)`** — Phase 2: sets project root, creates base directory structure
-- **`HasProject()`** — returns whether a project is currently loaded
-- **`ResolveAsset(relative)`** — searches project assets first, falls back to engine assets
-- `ClassifyFileType(path)` — extension → AssetType mapping
+  - `s_EngineRoot` / `s_EngineAssetsRoot`: engine assets (luth/assets/)
+  - `s_ProjectRoot` / `s_AssetsRoot`: user project assets (set when a project is loaded)
+- **`InitEngine(engineRoot)`**: sets engine root only
+- **`SetProjectRoot(projectRoot)`**: sets project root, creates the base directory structure (`EnsureBaseStructure`:
+  one folder per asset type, plus `Logs/`)
+- **`HasProject()`**: whether a project is currently loaded
+- **`ResolveAsset(relative)`**: searches project assets first, falls back to engine assets
+- `ClassifyFileType(path)`: extension → AssetType mapping (see Asset types and ingest); `common/*.slang` modules
+  classify as None (not assets)
 - Type info: directory name, extension, UI color per asset type
+
+## Live reload (reload without a vacancy)
+
+A source change replaces a resident asset with no vacancy: the live instance keeps serving until its replacement is
+ready.
+
+- **Request.** `RequestReload(uuid)` bumps the UUID's source generation and, for a resident or loading asset, issues a
+  ticket (`s_ReloadTickets`). Callers: file watcher Modified, editor Apply, a model import stamping a texture role (from
+  a worker). A reload of an asset nothing has loaded only re-cooks.
+- **Cook + load.** `DispatchReloads` (in `Update`) starts one ticketed `LoadJob` per request. `EnsureImported` re-cooks
+  first, and cooks again if the source changed mid-import, so the load never reads a stale artifact.
+- **Classification.** `ClassifyUpload` runs before anything is built: a plain load that read the pre-change artifact
+  and a reload superseded by a newer request are dropped.
+- **Commit.** A **Material** is assigned in place (the renderer's material slots hold that instance by UUID); a graph
+  material is lowered again (`MaterialGraphCodegen::GenerateAndCompile`, posted to the main thread): shaders are keyed
+  by graph structure, so a changed graph compiles a new one and constant-only edits reuse it. Other types wait in a
+  publish list until `IsGpuReady` (a texture's bindless slot is assigned, a model's buffers are resident), then
+  `Publish` swaps them under the same UUID, marks the old one superseded and keeps it alive 4 frames (Render(N-1) and
+  frames in flight). A replacement that never reports GPU-ready publishes after 300 frames; one overtaken by a newer
+  request is retired unpublished.
+- **Consumers.** Each reload bumps the UUID's `Asset::Generation` (a published replacement carries its predecessor's
+  count + 1). Render rows capture the model's generation, and every render-side model lookup goes through
+  `ResolveRowModel`, so the one render after a model swap (its rows were captured a frame earlier) skips that model's
+  rows rather than drawing a mesh index against the new topology. The TLAS and path-tracer reset hashes and the
+  emissive triangle hash fold the generation in, and emissive texture averages are re-read when their texture's
+  generation moves. `AssetHandle<T>` re-resolves.
+- **Reload listeners** (`AddReloadListener`) run on the main thread before the game stage. When a reload changes a
+  model's mesh list, App applies `ModelReload::Apply` to the active scene: every renderer moves to its mesh's index in
+  the new model (matched by name, then rank among equal names), a renderer whose mesh is gone draws nothing
+  (`ModelReload::k_NoMesh`) and takes the mesh back if it returns, and placements new in the import (a mesh at a node)
+  join each instance with the model's default material (instances are recognised by walking the hierarchy against the
+  previous node tree; one renamed or regrouped by hand is reported and skipped). A renderer keeps its material. The
+  editor marks the scene dirty and drops the undo history (its entries name the old indices); a reload during Play is
+  replayed on the scene Stop restores.
+- **Known gaps.** Scenes not open keep their old mesh indices until re-instantiated; mesh colliders keep theirs.
+
+## Change detection
+
+- `AssetDatabase::StartWatching` runs a `FileWatcher` on the project root and the engine assets. It ignores `.meta`
+  files, any path containing `Library`, and `<project>/.luth/`; events queue in `s_PendingChanges`.
+- `ProcessPendingChanges` drains the batch on the main thread (each frame, from App):
+  - **Created**: registers the path (existing `.meta` wins, else minted) and marks it dirty when it has an importer.
+  - **Modified**: re-keys; a self-write token (`SuppressNextReimport`) is consumed here and only refreshes the key; an
+    unchanged key is ignored; otherwise the artifact is deleted, `RequestReload` is called, the asset is marked dirty,
+    and every bake that used it is queued again.
+  - **Deleted**: removes the artifact and the `.meta`, unregisters the UUID.
+- `.meta`-only edits are not observed (the watcher ignores `.meta`).
+- Change callbacks (`AddChangeCallback`) fire after the batch, outside the database lock (also from `IngestFile`). The
+  editor turns them into `AssetChangedSignal` on the MainThread bus; physics stages dirty UUIDs.
+- Shader hot reload is a separate path: the renderer's `ShaderWatcher` (see arch/rendering-pipeline.md).
+
+## Import concurrency and quiesce
+
+Importers declare a `Version()` (part of the artifact key when above 1, so a bump re-cooks everything it made) and
+whether they `WritesSourceAssets()` (ModelImporter only: extracted materials, textures and clips, role stamps in other
+textures' metas). All importers are at version 1 today; artifact-format changes are handled by the serializer's version
+check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
+
+- **Per-UUID token.** `TryBeginImport` / `WaitWhileImporting`: one writer per artifact; a waiter blocks on that asset
+  only (workers yield, the main thread spins). Holding the token means the import is running, never merely queued.
+- **Import gate.** Source-writing imports run one at a time, after running cooks drain; a waiting writer holds new
+  cooks off, so no cook reads a `.meta` a model import is about to stamp. `RunSourceWrite` runs non-importer
+  source-side work (a rebake) under the same gate.
+- **Source generation.** `s_SourceGeneration` counts source changes per UUID; an import overtaken by a change cooks
+  again (up to 4 attempts), so a stale artifact never survives.
+- **Exceptions.** Importer exceptions are caught inside `EnsureImported`: a throw must not unwind across a fiber switch.
+- **Quiesce.** During a project switch or shutdown (`JobSystem::Quiesce`), `DropForQuiesce` drops loads and imports of
+  project assets; engine-asset work completes. A dropped import leaves the artifact absent, so the asset is dirty again
+  when its project next loads.
+
+## Asset types and ingest
+
+`AssetType` is stored in every artifact header, so the enum is append-only.
+
+| Type | Extensions | Importer | Runtime class |
+|------|------------|----------|---------------|
+| Model | .fbx .obj .gltf .glb .dae .blend .md5mesh | ModelImporter | `Model` |
+| Texture | .png .jpg .tga | TextureImporter | `Texture` |
+| Material | .mat | MaterialImporter | `Material` |
+| PhysicsMaterial | .physmat | PhysicsMaterialImporter | `PhysicsMaterial` |
+| Shader | .slang (not `common/`) | ShaderImporter | `Shader` |
+| Animation | .anim | AnimationClipImporter | `AnimationClip` |
+| Font | .ttf | none | |
+| Scene | .luth | none | |
+| Environment | .hdr | none (read raw by the IBL bake) | |
+
+`IngestFile` (drag-drop) copies the source into the project's assets folder, copies a model's textures along (glTF:
+its buffers and images at their relative paths; FBX/OBJ: images from the model folder and common texture subfolders
+into `<model>_Textures/`), mints the `.meta` (`GetOrCreateUUID`), runs `Import` and fires the change callbacks.
+`IngestFileAsync` runs the whole ingest as one Low-priority job.
 
 ## Importers
 
 | Importer | Input | Process | Output |
 |----------|-------|---------|--------|
-| **TextureImporter** | .png/.jpg/.tga | stb_image → RGBA8 pixels, reads .meta settings | `[AssetHeader][TextureHeader][pixels]` |
-| **ModelImporter** | .fbx/.obj/.gltf/.dae | Assimp (triangulate, normals, tangents, flip UVs), axis correction, extracts embedded textures + materials as side-effect, and skinned clips as `<stem>_Animations/<clip>.anim` (first-import UUID derived from model UUID + clip name). Extracted assets live beside the model and are committed with it. Every mesh then goes through the geometry cook (below) | `[AssetHeader][ModelHeader][MaterialUUIDs][Meshes]` |
+| **TextureImporter** | .png .jpg .tga | stb decode to RGBA8; role from `.meta` (else inferred from the filename suffix and stamped); role transform (NormalDX, GlossToRoughness); BCn encode per `compression` (auto: BC7, normals BC5) with a stored mip chain, or RGBA8 / RGBA8_Srgb with runtime mips | `[AssetHeader v3][TextureHeader][mip levels]` |
+| **ModelImporter** | .fbx .obj .gltf .glb .dae .blend .md5mesh | Assimp (Triangulate, FlipUVs, JoinIdenticalVertices, LimitBoneWeights, CalcTangentSpace always; GenSmoothNormals unless `import_normals` is off; OptimizeMeshes when `optimize_mesh`), axis correction, extracts embedded textures + materials as side-effect, and skinned clips as `<stem>_Animations/<clip>.anim` (first-import UUID derived from model UUID + clip name). Extracted assets live beside the model and are committed with it. Every mesh then goes through the geometry cook (below). Static models keep their node graph, cameras and lights; skinned models keep the skeleton | `[AssetHeader v8][ModelHeader][MaterialUUIDs][per mesh: name, MeshHeader, vertices, LOD 0 indices, LOD table, coarser indices][Skeleton][Clip UUIDs][Nodes][Cameras][Lights]` |
 | **MaterialImporter** | .mat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
+| **PhysicsMaterialImporter** | .physmat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
 | **ShaderImporter** | .slang | Compiles via the in-process Slang session; stage read from the `[shader("...")]` attribute via reflection (the shared `common/*.slang` include modules have no entry point, so the importer skips them) | `[AssetHeader(v=2)][ShaderHeader{Stage,SpirVSize}][SpirV]` |
+| **AnimationClipImporter** | .anim | The source is already the binary clip ModelImporter wrote; the re-cook validates and re-serializes it | `[AssetHeader v1][clip]` |
 
-All importers run on worker threads (no Vulkan access). GPU resource creation happens on main thread only.
+Font, Scene and Environment have no importer. Importers never touch Vulkan. They run wherever `EnsureImported` is
+entered: worker fibers (ImportJob, LoadJob) or the main thread for blocking paths (LoadImmediate, Import). GPU resource
+creation is main thread only.
+
+### Texture import: roles, compression, budget
+
+- **Role.** `TextureRole` (Color, NormalGL, NormalDX, LinearData, GlossToRoughness) comes from the `.meta` `role`, else
+  is inferred from the filename suffix and stamped with `role_inferred`. A model import (`AutoDetectTextureRoles`) or a
+  data-slot bind in the material editor may replace an inferred role; a user-set role is never clobbered.
+- **Role transform** at import (NormalDX green flip, gloss inverted to roughness), so shaders decode one canonical
+  layout.
+- **Compression.** `auto` = BC7, normals BC5 (`TextureCompressor`: bc7enc / rgbcx, mip chain built at import). BC1 and
+  BC4 only by explicit override. `none` keeps RGBA8 (RGBA8_Srgb for Color) with runtime blit mips.
+- **sRGB by role.** Color stores an `_Srgb` format with mips built in linear light; every other role is UNORM.
+- **Budget.** At finalize, `TextureBudget::Reserve` may skip the top mips of a BCn chain (an offset into the stored
+  chain) to stay under the VRAM texture budget.
+
+### Model import: texture resolution, bakes, side outputs
+
+- **Texture resolution.** `ResolveTexturePath` (`importers/TextureResolver.h`) tries nine strategies, widening from
+  exact-local (direct, filename in parent, common sibling dirs, recursive, extension swap, case-insensitive) to
+  project-wide (exact filename, stem, fuzzy) through `ProjectTextureIndex`. `ConventionAutoBind` binds textures to a
+  material the source exported bare, by material or model name plus a role suffix.
+- **Report.** `ImportReport` lists unresolved and degraded textures; the editor's remap dialog reads it and re-runs the
+  import with user-picked paths.
+- **Bakes.** `TextureBaker` packs separate roughness + metalness maps into one metal-rough map, or converts
+  specular-glossiness to metal-rough. Each bake writes a real PNG beside the model and its recipe (`bake`) into the
+  `.meta`; `Rebake` redoes it under `RunSourceWrite` (see Identity and bakes).
+- **Side outputs** beside the model: `.mat` files (create-once unless `RefreshMaterialsOnReimport`), extracted
+  textures, and `<stem>_Animations/*.anim` (skipped when `ExtractClipsAsSeparateAssets` is off).
+- **Settings.** `ModelImportSettings` (`.meta` keys): scale, up axis, axis bake, skin mesh transform, recalculate
+  normals, wind-deformable, cameras / lights, clip extraction, role detection, convention auto-bind, material refresh,
+  physics bake.
 
 ### Geometry cook
 
@@ -105,36 +280,47 @@ mesh after the wind-deformable flag is known:
   mesh). Each level simplifies LOD 0 (not its predecessor) to half the previous target with
   `meshopt_simplifyWithAttributes` (normal weight 1), `LockBorder` (submeshes of one model share split borders: no
   cracks), `ErrorAbsolute` and `ErrorClamped` (the error is in mesh units, attribute error clamped to the positional
-  scale, so the runtime scales it by the instance and projects it to pixels). Up to 4 extra levels; the chain stops at
-  less than 15 % reduction or 5 % of the mesh extent. Errors are made monotone.
+  scale, so the runtime scales it by the instance and projects it to pixels). Up to 4 extra levels, each capped at an
+  error of 5 % of the mesh extent; the chain stops when a level removes less than 15 % of its predecessor. Errors are
+  made monotone.
 - **Storage.** `MeshData::Indices` stays LOD 0 (physics, the emissive gatherer and picking read full detail);
   `LodIndices` holds the coarser levels and `Lods` the `{firstIndex, indexCount, error}` table. The GPU index buffer is
   LOD 0 followed by the rest; the vertices are shared.
 
 ## Binary Artifact Format
 
-All artifacts start with `AssetHeader { magic='LUTH', version, type }`. Most assets use `version=1`; Model is `version=8` (V8: cooked order + LOD table after each mesh's indices; older
-versions are rejected and re-imported under the same UUID); Shader uses `version=2` (single-stage: V1 paired `.vert+.frag` artifacts are rejected on load and re-imported). Type-specific headers follow with dimensions, counts, or sizes, then raw data. See `AssetSerializer.h` for exact layouts.
+All artifacts start with `AssetHeader { magic='LUTH', version, type }`, then type-specific headers with dimensions,
+counts or sizes, then raw data. See `AssetSerializer.h` for exact layouts. Versions: Texture 3 (BCn payload + mip
+count; Color role stored as an sRGB format), Model 8 (cooked order + LOD table), Shader 2 (single stage), Animation 1;
+Material and PhysicsMaterial are unversioned JSON wrappers. A loader that rejects a version triggers one forced
+re-import under the same UUID. Artifacts are written atomically (tmp + rename). Version history:
+arch/version-glossary.md.
 
 ## Supporting Systems
 
 ### IOThread
-- Dedicated OS thread for blocking file I/O
-- Pre-allocated ring of 64 callback slots (no malloc in hot path)
-- Request → read file → dispatch IOCallbackJob to JobSystem
+- `IOThread` (`jobs/`) is not on the artifact load path; asset loads read on the worker fiber
+- It serves fire-and-forget writes (`WriteFile`: autosave, material save, thumbnails) and callback reads (`ReadFile`:
+  emissive texture averages); 64 callback slots
 
 ### FileWatcher
-- Dedicated OS thread, polls every ~1 second
-- Detects file creation/modification/deletion via mtime comparison
-- Callbacks trigger a re-cook and an in-place reload (`AssetManager::RequestReload`) or shader hot-reload
+- Polling thread (1 s, recursive mtime scan, Created / Modified / Deleted)
+- Two instances: AssetDatabase's (project root + engine assets; drained on the main thread by `ProcessPendingChanges`,
+  see Change detection) and the renderer's `ShaderWatcher` (Modified only, shader hot reload, drained by
+  `RenderingSystem::Update`)
 
 ## Directory Structure
 
 ```
 luth/                        ← engine (always available)
 ├── assets/                  ← engine-internal assets
-│   ├── shaders/             ← PBR, shadow, post-processing shaders
-│   └── fonts/               ← editor fonts + icons
+│   ├── fonts/
+│   ├── models/
+│   ├── physics_materials/
+│   ├── shaders/
+│   ├── styles/
+│   └── workspaces/
+├── Library/Artifacts/       ← engine artifacts keyed by UUID
 └── source/                  ← engine source code
 
 <project>/                   ← user project (loaded via ProjectLauncher)
@@ -143,11 +329,22 @@ luth/                        ← engine (always available)
 │   ├── models/
 │   ├── textures/
 │   ├── materials/
+│   ├── physics_materials/
+│   ├── shaders/
+│   ├── fonts/
 │   ├── scenes/
-│   └── shaders/
-└── Library/
-    ├── Artifacts/           ← binary .luth files keyed by UUID
-    └── State.json           ← artifact hash map
+│   └── animations/
+├── Library/
+│   ├── Artifacts/           ← binary .luth files keyed by UUID
+│   ├── Generated/shaders/   ← material-graph shaders
+│   ├── PipelineCache.bin
+│   └── State.json           ← artifact key map
+├── Logs/
+└── .luth/                   ← editor state, never ingested
+    ├── render.json
+    ├── autosaves/
+    ├── thumbnails/
+    └── scene_views.json
 ```
 
 ## .luthproj File
@@ -155,8 +352,10 @@ luth/                        ← engine (always available)
 ```json
 {
   "name": "MyProject",
-  "version": "0.1"
+  "version": "<engine version>"
 }
 ```
 
-Discovered via CLI arg, drag-drop, or the Project Launcher. The engine walks up from CWD to find the `luth/` engine root, but the project root is always explicitly selected.
+`"version"` is written as the engine version that created the project. Discovered via CLI arg, drag-drop, or the
+Project Launcher. The engine walks up from CWD to find the `luth/` engine root, but the project root is always
+explicitly selected.
