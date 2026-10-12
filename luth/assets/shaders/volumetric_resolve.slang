@@ -47,7 +47,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             // prevViewProjection carries last frame's TAA jitter; the froxel grid does not.
             float2 prevUV = (clip.xy / clip.w) * 0.5 + 0.5;
-            if (ubo.viewportSize.x > 0.0) prevUV -= ubo.prevJitter.xy / ubo.viewportSize;
+            // ApplyJitter shifts a point's uv by -jitter / size (slim_gbuffer's motion de-jitter adds it back too).
+            if (ubo.viewportSize.x > 0.0) prevUV += ubo.prevJitter.xy / ubo.viewportSize;
             const float4 pg = ubo.prevFogGrid;
             const float  sPrev = FroxelSliceFromZ(clip.w, pg);   // perspective clip.w = view depth
             if (all(prevUV >= 0.0) && all(prevUV <= 1.0) && clip.w >= pg.x && clip.w <= pg.y)

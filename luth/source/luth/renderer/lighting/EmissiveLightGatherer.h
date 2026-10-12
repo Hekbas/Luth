@@ -31,4 +31,8 @@ namespace Luth
 
     // Power alias table over every local light and emissive triangle (GatheredLights::alias / totalPower).
     void BuildLightAliasTable(GatheredLights& lights);
+
+    // Mean RGB of `texels` RGBA8 texels decoded as the GPU samples them: sRGB to linear for an sRGB-format texture
+    // (Color role), code value / 255 for a UNORM one (data roles).
+    Vec3 MeanTexelRgb(const u8* rgba, size_t texels, bool srgb);
 }

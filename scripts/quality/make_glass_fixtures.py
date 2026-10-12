@@ -241,6 +241,69 @@ for name, glass in [('qa_glass_view_pane', mesh(0, 'Glass', PLANE, mats['pane'],
         F = fresnel(ci, 1.0 / IOR)
         expect[name] = [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
 
+# Closed glass whose shadow rays enter one face and leave another at a different angle: two identical absorbing
+# cubes, one low and one high, sun at 30 degrees, camera straight down (so a floor ROI is the same size anywhere).
+# Band A: in through the bottom (cos 0.5), out through the +z side (cos 0.866); band C: in through the -z side, out
+# through the top. The transmittance must not depend on how far the glass is from the floor; expected values are the
+# straight-ray model: (1-F)(1-F) exp(-sigma L r), r the mean of the two faces' cos_i / cos_t, averaged over the ROI.
+C_CUBE = [0.5, 0.75, 0.95]                       # attenuation colour at 1 m
+mats['cube'] = material('qa_glass_cube', 8, [1.0, 1.0, 1.0],
+                        glass={"thickness": 0.05, "attenuation": C_CUBE + [1.0], "thin": False})
+CAM_C, FOV_C, ELEV_C, CUBE_X = [0.0, 14.0, -6.0], 60.0, 30.0, 3.5
+CUBES = {'near': (-CUBE_X, 2.0), 'far': (CUBE_X, 5.0)}   # (x, centre height); half-size 1
+R_CUBE = 0.012                                            # ROI radius, image heights
+
+
+def down_project(p, aspect=4.0 / 3.0):
+    # Camera looking straight down (pitch -90): right = +x, up = -z.
+    t = math.tan(math.radians(FOV_C) * 0.5)
+    z = CAM_C[1] - p[1]
+    return [round(0.5 + (p[0] - CAM_C[0]) / z / (2.0 * t * aspect), 4), round(0.5 - (CAM_C[2] - p[2]) / z / (2.0 * t), 4)]
+
+
+def cube_T(cy, band, zf):
+    # Straight sun ray from floor point (., 0, zf): slope dz/dy = cot(elev). Chord length L through the cube.
+    k = 1.0 / math.tan(math.radians(ELEV_C))
+    if band == 'A':                                       # bottom (y = cy-1) to the z = +1 side
+        ze = zf + k * (cy - 1.0)
+        L = (1.0 - ze) / math.cos(math.radians(ELEV_C))
+        ci = (math.sin(math.radians(ELEV_C)), math.cos(math.radians(ELEV_C)))
+    else:                                                 # the z = -1 side to the top (y = cy+1)
+        ys = (-1.0 - zf) / k
+        L = (cy + 1.0 - ys) / math.sin(math.radians(ELEV_C))
+        ci = (math.cos(math.radians(ELEV_C)), math.sin(math.radians(ELEV_C)))
+    ratio = 0.5 * sum(c / cos_t(c) for c in ci)
+    surf = (1.0 - fresnel(ci[0], 1.0 / IOR)) * (1.0 - fresnel(ci[1], 1.0 / IOR))
+    return [surf * math.exp(math.log(c) * L * ratio) for c in C_CUBE]
+
+
+ents = [entity(n_ent, 'Camera', CAM_C, [-90.0, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+               {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_C}),
+        FLOOR(n_ent + 1), sun(n_ent + 2, ELEV_C, 180.0)]
+n_ent += 3
+for tag, (x, cy) in CUBES.items():
+    ents.append(mesh(n_ent, 'Cube_' + tag, CUBE, mats['cube'], [x, cy, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    n_ent += 1
+scene('qa_glass_cube', n_scene, ents); n_scene += 1
+k = 1.0 / math.tan(math.radians(ELEV_C))
+r_world = R_CUBE * 2.0 * CAM_C[1] * math.tan(math.radians(FOV_C) * 0.5)
+rois['qa_glass_cube'] = {"open": down_project([0.0, 0.0, -3.0]) + [R_CUBE]}
+for tag, (x, cy) in CUBES.items():
+    centres = {'A': -k * (cy - 1.0),                      # enters the bottom at its middle
+               'C': -1.0 - k * (cy + 0.42)}               # enters the -z side 0.42 m above the cube centre
+    for band, zf in centres.items():
+        key = '%s_%s' % (band, tag)
+        rois['qa_glass_cube'][key] = down_project([x, 0.0, zf]) + [R_CUBE]
+        # The disc average along z (the chord varies only with zf): weight 2 sqrt(r^2 - u^2).
+        n, acc, wsum = 64, [0.0, 0.0, 0.0], 0.0
+        for i in range(n):
+            u = (i + 0.5) / n * 2.0 - 1.0
+            w = math.sqrt(1.0 - u * u)
+            t = cube_T(cy, band, zf + u * r_world)
+            acc = [a + w * v for a, v in zip(acc, t)]; wsum += w
+        expect['qa_glass_cube_' + key] = [a / wsum for a in acc]
+
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')
 for k, v in expect.items():
