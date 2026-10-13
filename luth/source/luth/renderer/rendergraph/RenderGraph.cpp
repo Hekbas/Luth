@@ -729,6 +729,58 @@ namespace Luth::RG
         }
     }
 
+    // Cross-queue handoffs (b.crossQueueSrc) take TOP_OF_PIPE / NONE as src: the submit-time semaphore already
+    // supplies the memory dependency per spec.
+    void RenderGraph::FillImageBarriers(std::span<const Barrier> src, std::span<const ResourceNode> resources,
+                                        VkImageMemoryBarrier2* out)
+    {
+        for (size_t i = 0; i < src.size(); ++i)
+        {
+            const Barrier& b = src[i];
+            const ResourceNode& res = resources[b.resource.index - 1];
+            auto [srcStage, srcAccess] = GetStateInfo(b.before);
+            auto [dstStage, dstAccess] = GetStateInfo(b.after);
+            if (b.crossQueueSrc) { srcStage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT; srcAccess = 0; }
+
+            VkImageMemoryBarrier2& vk = out[i];
+            vk = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            vk.srcStageMask        = srcStage;
+            vk.srcAccessMask       = srcAccess;
+            vk.dstStageMask        = dstStage;
+            vk.dstAccessMask       = dstAccess;
+            vk.oldLayout           = GetLayout(b.before);
+            vk.newLayout           = GetLayout(b.after);
+            vk.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            vk.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            vk.image               = res.image;
+            vk.subresourceRange    = { GetAspect(res.desc.format), 0, 1, res.baseArrayLayer, res.layerCount };
+        }
+    }
+
+    void RenderGraph::FillBufferBarriers(std::span<const BufferBarrier> src, std::span<const BufferNode> buffers,
+                                         VkBufferMemoryBarrier2* out)
+    {
+        for (size_t i = 0; i < src.size(); ++i)
+        {
+            const BufferBarrier& b = src[i];
+            auto [srcStage, srcAccess] = GetStateInfo(b.before);
+            auto [dstStage, dstAccess] = GetStateInfo(b.after);
+            if (b.crossQueueSrc) { srcStage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT; srcAccess = 0; }
+
+            VkBufferMemoryBarrier2& vk = out[i];
+            vk = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            vk.srcStageMask        = srcStage;
+            vk.srcAccessMask       = srcAccess;
+            vk.dstStageMask        = dstStage;
+            vk.dstAccessMask       = dstAccess;
+            vk.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            vk.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            vk.buffer              = buffers[b.resource.index - 1].buffer;
+            vk.offset              = 0;
+            vk.size                = VK_WHOLE_SIZE;
+        }
+    }
+
     // ---- Execute: two-phase (parallel secondary recording, serial primary emission) ----
     //
     // Phase 1: dispatch one RenderPassJob per graphics pass against a single counter; render fiber yields once
@@ -910,61 +962,19 @@ namespace Luth::RG
                 (pass.queueFamily == QueueFamily::AsyncCompute) ? vkCtx.GetComputeTracyCtx() : vkCtx.GetGraphicsTracyCtx(),
                 primaryCmd, pass.name.c_str());
 
-            // Batched pre-barriers (image + buffer combined into one call). Cross-queue handoffs detected during
-            // SolveBarriers carry b.crossQueueSrc; in that case the src stage / access become TOP_OF_PIPE / NONE
-            // since the cross-queue semaphore at submit time already supplies the memory dependency per spec.
-            static constexpr u32 k_MaxBarriers = 16;
-            LH_CORE_ASSERT(pass.preBarriers.size() <= k_MaxBarriers, "Too many image barriers per pass!");
-            LH_CORE_ASSERT(pass.bufferPreBarriers.size() <= k_MaxBarriers, "Too many buffer barriers per pass!");
-
-            VkImageMemoryBarrier2  imgBarriers[k_MaxBarriers];
-            VkBufferMemoryBarrier2 bufBarriers[k_MaxBarriers];
-            u32 imgBarrierCount = 0;
-            u32 bufBarrierCount = 0;
-
-            for (const auto& b : pass.preBarriers)
-            {
-                ResourceNode& res = m_Resources[b.resource.index - 1];
-                auto [srcStage, srcAccess] = GetStateInfo(b.before);
-                auto [dstStage, dstAccess] = GetStateInfo(b.after);
-                if (b.crossQueueSrc) { srcStage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT; srcAccess = 0; }
-
-                VkImageMemoryBarrier2& vkBarrier = imgBarriers[imgBarrierCount++];
-                vkBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-                vkBarrier.srcStageMask        = srcStage;
-                vkBarrier.srcAccessMask       = srcAccess;
-                vkBarrier.dstStageMask        = dstStage;
-                vkBarrier.dstAccessMask       = dstAccess;
-                vkBarrier.oldLayout           = GetLayout(b.before);
-                vkBarrier.newLayout           = GetLayout(b.after);
-                vkBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                vkBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                vkBarrier.image               = res.image;
-                vkBarrier.subresourceRange    = { GetAspect(res.desc.format), 0, 1, res.baseArrayLayer, res.layerCount };
-            }
-
-            for (const auto& b : pass.bufferPreBarriers)
-            {
-                BufferNode& buf = m_Buffers[b.resource.index - 1];
-                auto [srcStage, srcAccess] = GetStateInfo(b.before);
-                auto [dstStage, dstAccess] = GetStateInfo(b.after);
-                if (b.crossQueueSrc) { srcStage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT; srcAccess = 0; }
-
-                VkBufferMemoryBarrier2& vkBarrier = bufBarriers[bufBarrierCount++];
-                vkBarrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-                vkBarrier.srcStageMask        = srcStage;
-                vkBarrier.srcAccessMask       = srcAccess;
-                vkBarrier.dstStageMask        = dstStage;
-                vkBarrier.dstAccessMask       = dstAccess;
-                vkBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                vkBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                vkBarrier.buffer              = buf.buffer;
-                vkBarrier.offset              = 0;
-                vkBarrier.size                = VK_WHOLE_SIZE;
-            }
-
+            // Batched pre-barriers (image + buffer in one call), sized per pass from the graph's frame allocator:
+            // a fixed stack array overflowed in Release once a pass passed its cap.
+            const u32 imgBarrierCount = (u32)pass.preBarriers.size();
+            const u32 bufBarrierCount = (u32)pass.bufferPreBarriers.size();
             if (imgBarrierCount > 0 || bufBarrierCount > 0)
             {
+                auto* imgBarriers = static_cast<VkImageMemoryBarrier2*>(
+                    m_Allocator.Allocate(sizeof(VkImageMemoryBarrier2) * imgBarrierCount, alignof(VkImageMemoryBarrier2)));
+                auto* bufBarriers = static_cast<VkBufferMemoryBarrier2*>(
+                    m_Allocator.Allocate(sizeof(VkBufferMemoryBarrier2) * bufBarrierCount, alignof(VkBufferMemoryBarrier2)));
+                FillImageBarriers(pass.preBarriers, m_Resources, imgBarriers);
+                FillBufferBarriers(pass.bufferPreBarriers, m_Buffers, bufBarriers);
+
                 VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
                 dep.imageMemoryBarrierCount  = imgBarrierCount;
                 dep.pImageMemoryBarriers     = imgBarriers;
@@ -978,31 +988,11 @@ namespace Luth::RG
             {
                 if (pass.postBarriers.empty()) return;
 
-                static constexpr u32 k_MaxPostBarriers = 16;
-                LH_CORE_ASSERT(pass.postBarriers.size() <= k_MaxPostBarriers, "Too many post-barriers per pass!");
-                VkImageMemoryBarrier2 imgBarriers[k_MaxPostBarriers];
-                u32 imgBarrierCount = 0;
+                const u32 imgBarrierCount = (u32)pass.postBarriers.size();
+                auto* imgBarriers = static_cast<VkImageMemoryBarrier2*>(
+                    m_Allocator.Allocate(sizeof(VkImageMemoryBarrier2) * imgBarrierCount, alignof(VkImageMemoryBarrier2)));
+                FillImageBarriers(pass.postBarriers, m_Resources, imgBarriers);
 
-                for (const auto& b : pass.postBarriers)
-                {
-                    ResourceNode& res = m_Resources[b.resource.index - 1];
-                    auto [srcStage, srcAccess] = GetStateInfo(b.before);
-                    auto [dstStage, dstAccess] = GetStateInfo(b.after);
-                    if (b.crossQueueSrc) { srcStage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT; srcAccess = 0; }
-
-                    VkImageMemoryBarrier2& vkBarrier = imgBarriers[imgBarrierCount++];
-                    vkBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-                    vkBarrier.srcStageMask        = srcStage;
-                    vkBarrier.srcAccessMask       = srcAccess;
-                    vkBarrier.dstStageMask        = dstStage;
-                    vkBarrier.dstAccessMask       = dstAccess;
-                    vkBarrier.oldLayout           = GetLayout(b.before);
-                    vkBarrier.newLayout           = GetLayout(b.after);
-                    vkBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    vkBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    vkBarrier.image               = res.image;
-                    vkBarrier.subresourceRange    = { GetAspect(res.desc.format), 0, 1, res.baseArrayLayer, res.layerCount };
-                }
                 VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
                 dep.imageMemoryBarrierCount = imgBarrierCount;
                 dep.pImageMemoryBarriers    = imgBarriers;
