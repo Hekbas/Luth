@@ -105,7 +105,7 @@ if ($Suites -contains 'fixtures') {
         $name  = "qa_sphere_black_$r"
         $scene = Join-Path $sceneDir "$name.luth"
         $base  = @($Project, '--scene', $scene, '--width', '320', '--height', '240', '--env', $uniformEnv, '--roi', $roi)
-        $ref   = "$Out\$name.pt.hdr"
+        $ref   = "$Out\$name.pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $ref)) "$Out\$name.pt.log"
         $c2 = Invoke-Shot ($base + @('--frames', '32', '--hdr', "$Out\$name.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$name.json")) "$Out\$name.raster.log"
@@ -312,10 +312,9 @@ if ($Suites -contains 'contracts') {
     foreach ($name in 'qa_sphere_metal50_r50', 'qa_sphere_coat_r50', 'qa_sphere_sheen_r50', 'qa_sphere_metal_r10', 'qa_sphere_metal_r100') {
         $base = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
                   '--env', $uniformEnv, '--roi', $roi)
-        # --compare reads RGBE; the ring scoring reads the float .pfm twins.
-        $ref = "$Out\$name.pt.hdr"; $refF = "$Out\$name.pt.pfm"; $tst = "$Out\$name.raster.pfm"
+        # One float PT reference serves --compare and the ring scoring (RGBE read ~0.3-0.6 % low).
+        $ref = "$Out\$name.pt.pfm"; $refF = $ref; $tst = "$Out\$name.raster.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $ref)) "$Out\$name.pt.log"
-        $c1 = [math]::Max($c1, (Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $refF)) "$Out\$name.ptf.log"))
         # Raster with ReSTIR GI off: the split-sum path carries the environment, so this scores the BSDF itself; the
         # half-res GI estimator's own bias is recorded by the fixtures suite's default-pipeline spheres.
         $c2 = Invoke-Shot ($base + @('--set', 'restirGi.enabled=0', '--frames', '32', '--hdr', $tst, '--compare', $ref,
@@ -346,7 +345,7 @@ if ($Suites -contains 'contracts') {
                  '--set', 'postProcess.taaEnabled=0')
     $raw = @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
              '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0')
-    $loop = "$Out\qa_di_lights.loop.hdr"
+    $loop = "$Out\qa_di_lights.loop.pfm"
     $c1 = Invoke-Shot ($diBase + @('--set', 'restirDi.enabled=0', '--frames', '16', '--hdr', $loop)) "$Out\qa_di_lights.loop.log"
     $c2 = Invoke-Shot ($diBase + $raw + @('--frames', '16', '--sequence', "$Out\qa_di_lights.seq.json", '--seq-frames', '64',
                                          '--hdr', "$Out\qa_di_lights.est.pfm", '--compare', $loop, '--metrics', "$Out\qa_di_lights.est.json")) "$Out\qa_di_lights.est.log"
@@ -664,7 +663,7 @@ if ($Suites -contains 'glass') {
     $gp = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_point.luth'), '--width', '320', '--height', '240',
             '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'reflections.enabled=0',
             '--set', 'restirGi.enabled=0', '--set', 'postProcess.taaEnabled=0')
-    $gl = "$Out\qa_glass_point.loop.hdr"
+    $gl = "$Out\qa_glass_point.loop.pfm"
     $c1 = Invoke-Shot ($gp + @('--set', 'restirDi.enabled=0', '--frames', '16', '--hdr', $gl)) "$Out\qa_glass_point.loop.log"
     $c2 = Invoke-Shot ($gp + @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
                                '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0', '--frames', '16',
@@ -720,7 +719,7 @@ if ($Suites -contains 'area') {
     }
     # Glossy metal under the rect: the LTC specular and ReSTIR against the path tracer, whole image.
     $gb = @($Project, '--scene', (Join-Path $sceneDir 'qa_area_glossy.luth'))
-    $gpt = "$Out\qa_area_glossy.pt.hdr"
+    $gpt = "$Out\qa_area_glossy.pt.pfm"
     $c1 = Invoke-Shot ($gb + @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
                                '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '256', '--hdr', $gpt)) "$Out\qa_area_glossy.pt.log"
     $c2 = Invoke-Shot ($gb + $aloop + @('--hdr', "$Out\qa_area_glossy.loop.pfm", '--compare', $gpt, '--metrics', "$Out\qa_area_glossy.loop.json")) "$Out\qa_area_glossy.loop.log"
@@ -940,8 +939,8 @@ if ($Suites -contains 'geometry') {
             foreach ($v in @(@{ Tag = 'lod0'; Set = 'geometry.forceLod=0' }, @{ Tag = 'auto'; Set = 'geometry.forceLod=-1' }, @{ Tag = 'lod2'; Set = 'geometry.forceLod=2' })) {
                 $dir = "$gDir\lod.$($s.Name).$($v.Tag)"
                 Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
-                $extra = @('--hdr', "$dir.hdr")
-                if ($v.Tag -ne 'lod0') { $extra += @('--compare', "$gDir\lod.$($s.Name).lod0.hdr", '--metrics', "$dir.json") }
+                $extra = @('--hdr', "$dir.pfm")
+                if ($v.Tag -ne 'lod0') { $extra += @('--compare', "$gDir\lod.$($s.Name).lod0.pfm", '--metrics', "$dir.json") }
                 $codes[$v.Tag] = Invoke-Shot (@($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight",
                                                 '--frames', '32', '--wind', 'off', '--set', $v.Set, '--sequence', "$dir.seq.json",
                                                 '--seq-frames', '2', '--seq-dump-ids', $dir) + $extra + $sceneCommon + $rasterOnly) "$dir.log"
@@ -1021,7 +1020,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $scene = Join-Path $testScenes $s.Scene
         $base  = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sceneCommon
-        $ref   = "$Out\$($s.Name).pt.hdr"
+        $ref   = "$Out\$($s.Name).pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref,
                                      '--shot', "$Out\$($s.Name).pt.png")) "$Out\$($s.Name).pt.log"
         $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
@@ -1052,7 +1051,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
         $sets = @(); foreach ($kv in $iso.Set) { $sets += @('--set', $kv) }
         $tag  = "$($s.Name).only-$($iso.Tag)"
         $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets + $sceneCommon
-        $ref  = "$Out\$tag.pt.hdr"
+        $ref  = "$Out\$tag.pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref)) "$Out\$tag.pt.log"
         $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$tag.json")) "$Out\$tag.raster.log"
