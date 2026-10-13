@@ -11,12 +11,12 @@ project "Tracy"
    includedirs { "source/tracy/public" }
    
    filter "configurations:Debug"
-      defines { "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND" }
+      defines { "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND", "TRACY_ONLY_LOCALHOST" }
       runtime "Debug"
       symbols "on"
 
    filter "configurations:Release"
-      defines { "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND" }
+      defines { "TRACY_ENABLE", "TRACY_FIBERS", "TRACY_ON_DEMAND", "TRACY_ONLY_LOCALHOST" }
       runtime "Release"
       optimize "on"
 
