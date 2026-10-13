@@ -155,8 +155,12 @@ namespace Luth
         // Frame number for random sequences only (sampling seeds, TAA jitter, dither), counted from the last
         // ResetSeedSequence. The harness restarts it when warmup starts, so two captures of the same scene
         // draw the same samples however long their assets took to stream. Never use it for ping-pong parity.
+        // A nonzero salt starts the sequence 2^20 frames per salt further on: an independent stream, same scene.
         u32 GetSeedFrameIndex() const { return static_cast<u32>(m_RenderFrameIndex - m_SeedBase.load(std::memory_order_relaxed)); }
-        void ResetSeedSequence() { m_SeedBase.store(m_FrameIndex, std::memory_order_relaxed); }
+        void ResetSeedSequence(u32 salt = 0)
+        {
+            m_SeedBase.store(m_FrameIndex - (static_cast<u64>(salt) << 20), std::memory_order_relaxed);
+        }
 
         // Access by absolute index
         FrameContext& GetFrame(u64 index) { return m_Frames[index % MAX_FRAMES_IN_FLIGHT]; }
