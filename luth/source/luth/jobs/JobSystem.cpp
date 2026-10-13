@@ -256,6 +256,9 @@ namespace Luth::JobSystem
     // worker that saw the cap full during the reservation may have gone to sleep with a job queued.
     static bool TryPopBackground(Job& job)
     {
+        // Never reserve on an empty queue: the give-back wakes every sleeper, and they would wake each other forever.
+        // A push after this check bumps the epoch itself (V4), so nothing is lost.
+        if (s_Data.BackgroundQueue.IsEmpty()) return false;
         u32 running = s_Data.BackgroundRunning.load(std::memory_order_seq_cst);
         while (running < s_Data.BackgroundLimit)
         {

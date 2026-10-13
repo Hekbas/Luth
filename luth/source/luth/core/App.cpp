@@ -529,7 +529,7 @@ namespace Luth
                 if (m_ScreenshotHarness)
                     m_ScreenshotHarness->ResolveCamera(cp);
                 else if (!haveEditor && m_Scene && m_Window && m_Window->GetHeight() > 0)
-                    CameraSystem::ResolveView(m_Scene->Registry(), cp,
+                    CameraSystem::ResolveView(*m_Scene, cp,
                                               (f32)m_Window->GetWidth() / (f32)m_Window->GetHeight());
 
                 rs->SetCameraParams(cp);

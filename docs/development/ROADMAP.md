@@ -165,6 +165,7 @@
 | v3.27.0 | `glass-shadows` | Fidelity Phase 8: shadow rays return a colour through glass on every path (raster, sun mask, ReSTIR at shade, hit shading, fog, PT NEE), thin-walled material mode shared by shadows, PT and transparents, order-free Beer for closed glass. Gates: slab/pane closed forms 0.5% raster, 0.1% PT; BSDF-only PT 0.3%. Closes #194 | 2026-12-10 |
 | v3.28.0 | `glass-refraction` | Fidelity Phase 8: transmission routes glass to the transparent path whatever the render mode (coverage stays the mode's), closed glass measures its chord with one ray query (Beer, exit point, exit-face Fresnel, back faces folded in). Gates: pane 0.7%, block 0.2% of the closed forms in raster. Closes #198 | 2026-12-10 |
 | v3.29.0 | `area-lights` | Fidelity Phase 8: rect and disk lights as one-sided types in the one light record, sampled by area through the sphere-light uv by ReSTIR, hit shading, fog and the PT, LTC fitted to the engine GGX in the raster loop, AreaLight component through the registry. Gates: PT vs exact form factor 1.2%, LTC 0.6%, ReSTIR 0.4%. Closes #196 | 2026-12-10 |
+| v3.29.1 | `audit-findings` | Fixes from the pre-push audit of the fidelity merges: closed-glass shadow absorption summed once per chord, fog history jitter sign, idle job-worker wake ping-pong and IOThread shutdown hang, camera-switch history cuts, overlay display transfer, control-channel guards, gated .meta role writes. Closes #200 | 2026-12-11 |
 
 ---
 

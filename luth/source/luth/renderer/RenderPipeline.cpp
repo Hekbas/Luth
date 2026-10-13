@@ -1124,7 +1124,8 @@ namespace Luth
         if (!vr) return;
         const HarnessRenderSettings& iso = HarnessRenderSettings::Get();
         vr->history.Begin(snapshot.sceneEpoch, snapshot.historyResetEpoch, HistorySettingsSignature(view),
-                          view.camera.historyReset, { iso.historyReset, iso.historyIgnore });
+                          view.camera.historyReset, { iso.historyReset, iso.historyIgnore }, view.camera.sourceId,
+                          view.camera.sourceEpoch);
         if (vr->history.ResetThisRender())
             LH_LOG(Renderer, trace, "ViewHistory: view {} reset (reasons 0x{:X}, generation {})",
                    vr->id, vr->history.Reasons(), vr->history.Generation());

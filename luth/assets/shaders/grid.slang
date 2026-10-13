@@ -15,6 +15,7 @@ struct PC
     float  fadeEnd;
     float  lineThickness;
     float2 jitter;
+    int    transfer;   // the composite's display transfer (PostProcessSettings::displayTransfer)
 };
 [[vk::push_constant]] PC pc;
 
@@ -137,7 +138,7 @@ float4 main(FIn i) : SV_Target
 
     if (color.a <= 0.001) discard;
     // Drawn over the display-encoded output (after the composite), so encode the authored linear colour
-    // with the composite's 2.2 curve; blending in encoded space is the usual overlay convention.
-    color.rgb = DisplayEncode(color.rgb, TRANSFER_GAMMA22);   // composited over the encoded LDR image
+    // with the composite's curve; blending in encoded space is the usual overlay convention.
+    color.rgb = DisplayEncode(color.rgb, pc.transfer);   // composited over the encoded LDR image
     return color;
 }

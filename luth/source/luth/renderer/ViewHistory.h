@@ -40,8 +40,11 @@ namespace Luth
 
         void Request(u32 reasons) { m_Pending |= reasons; }
 
-        // Resolves this render's reset (epochs from the snapshot, cut from the view's camera).
-        void Begin(u64 sceneEpoch, u64 requestEpoch, u64 settingsSig, bool cut, const Overrides& ov = {});
+        // Resolves this render's reset (epochs from the snapshot, cut from the view's camera). cameraSource and
+        // cameraEpoch name the camera that drives the view (CameraParams::sourceId / sourceEpoch): another camera of
+        // the same scene than last render is a cut too.
+        void Begin(u64 sceneEpoch, u64 requestEpoch, u64 settingsSig, bool cut, const Overrides& ov = {},
+                   u64 cameraSource = 0, u64 cameraEpoch = 0);
 
         // Channels that wrote history this render without asking Valid() first (the checked contract).
         u32 End();
@@ -68,6 +71,7 @@ namespace Luth
         u64 m_RenderIndex = 0, m_Generation = 0;
         u32 m_ResetCount  = 0;
         u64 m_SceneEpoch = k_Never, m_RequestEpoch = k_Never, m_SettingsSig = 0;
+        u64 m_CameraSource = 0, m_CameraEpoch = k_Never;
         bool m_HasSettings = false;
     };
 }

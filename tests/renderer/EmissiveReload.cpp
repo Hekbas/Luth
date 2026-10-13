@@ -9,6 +9,7 @@
 #include "luth/renderer/lighting/EmissiveLightGatherer.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
+#include "luth/renderer/resources/Texture.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/resources/AssetManager.h"
 
@@ -101,4 +102,18 @@ TEST_CASE("EmissiveLightGatherer: a reloaded emissive model relights on the rend
     CHECK(lights.tris[0].area == doctest::Approx(2.0f));
     CHECK(lights.triEpoch == epoch + 1);
     CHECK(lights.emitterEntities == std::vector<u32>{ 7 });
+}
+
+TEST_CASE("EmissiveLightGatherer: texture averages decode as the GPU samples the texture's format [smoke]")
+{
+    // The GPU decodes an emissive map by its format (sRGB twin for Color, UNORM for a data role); the triangle-light
+    // power has to average the same values, or direct and on-surface emission disagree.
+    const u8 px[2 * 4] = { 128, 64, 255, 255,   0, 32, 255, 255 };
+    const Vec3 color = MeanTexelRgb(px, 2, IsSrgbFormat(TextureFormat::BC7_Srgb));
+    const Vec3 data  = MeanTexelRgb(px, 2, IsSrgbFormat(TextureFormat::BC7_Unorm));
+    CHECK(color.x == doctest::Approx(0.5 * 0.2158605).epsilon(1e-4));   // sRGB 128 -> 0.21586 linear
+    CHECK(color.z == doctest::Approx(1.0));
+    CHECK(data.x == doctest::Approx(0.5 * 128.0 / 255.0));
+    CHECK(data.y == doctest::Approx(0.5 * 96.0 / 255.0));
+    CHECK(data.z == doctest::Approx(1.0));
 }

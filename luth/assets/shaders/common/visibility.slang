@@ -78,7 +78,8 @@ public bool VisibleFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, floa
 struct GlassCrossing
 {
     float3 T;        // surface transmittance of this crossing
-    float3 sigma;    // volume absorption (closed glass only), scaled by cos_i / cos_t at this face
+    float3 sigma;     // volume absorption (closed glass only)
+    float  pathRatio; // cos_i / cos_t at this face: refracted over straight in-glass path length
     bool   volume;
     bool   entering; // the ray enters the volume here (outward shading normal faces against it)
 }
@@ -86,7 +87,7 @@ struct GlassCrossing
 GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint primIndex, float2 bary, float3x4 o2w,
                                             float3x4 w2o, float3 dir)
 {
-    GlassCrossing c; c.T = float3(1.0); c.sigma = float3(0.0); c.volume = false; c.entering = false;
+    GlassCrossing c; c.T = float3(1.0); c.sigma = float3(0.0); c.pathRatio = 1.0; c.volume = false; c.entering = false;
     GtGeomEntry ge = alpha.GeomTable()[customIndex];
     GPUMaterialData m = alpha.MaterialAt(ge.materialSlot);
     float tw = saturate(m.transmission) * (1.0 - saturate(m.metalness));
@@ -133,10 +134,11 @@ GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint prim
         float F    = F_Dielectric(cosI, 1.0 / ior);
         float cosT = sqrt(max(1.0 - (1.0 - cosI * cosI) / (ior * ior), 1.0e-4));
         c.T      = float3((1.0 - a) + a * tw * (1.0 - F));
-        // The straight shadow ray's chord is d / cos_i, the refracted path inside d / cos_t: scale the span by
-        // cos_i / cos_t at each face (exact for a slab and a sphere, whose entry and exit angles match).
-        c.sigma  = sigma * (max(cosI, 1.0e-4) / cosT);
-        c.volume = any(sigma > 0.0);
+        // The straight shadow ray's chord is d / cos_i, the refracted path inside d / cos_t. The ratio is applied to
+        // the summed depth, not per face: per-face sigmas leave a residue that grows with the distance to the glass.
+        c.sigma     = sigma;
+        c.pathRatio = max(cosI, 1.0e-4) / cosT;
+        c.volume    = any(sigma > 0.0);
     }
     return c;
 }
@@ -157,8 +159,10 @@ public bool GlassFaceLeaves(GtGeomEntry* geomTable, uint customIndex, uint primI
 }
 
 // Fold every transmissive surface between origin and origin + tMax dir into a colour. Candidates arrive in any order,
-// so the volume chord is summed order-free: an entering face subtracts its t, a leaving face adds it; a ray that
-// ends inside glass (light in a bulb) closes the open span at tMax, one that starts inside needs no correction.
+// so the volume chord is summed order-free: an entering face subtracts sigma t, a leaving face adds it (exact for any
+// pairing of one medium's faces); a ray that ends inside glass (light in a bulb) closes the open span at tMax, one
+// that starts inside needs no correction. The refraction length ratio is the mean over the crossed faces: exact for
+// a slab and a sphere (equal angles), bounded by the ratio spread times the chord otherwise.
 float3 GlassTransmittance<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
 {
     RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir; ray.TMax = max(tMax, 0.0);
@@ -166,6 +170,8 @@ float3 GlassTransmittance<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir,
     q.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_NONSHADOWING, ray);
     float3 T = float3(1.0), tau = float3(0.0), sigmaOpen = float3(0.0);
     int    open = 0;
+    float  ratioSum = 0.0;
+    uint   ratioN = 0u;
     // A ray query may report a triangle more than once; the first 8 crossings are deduplicated here (cheaper than
     // NO_DUPLICATE_ANY_HIT on every BLAS, which taxes all rays). A ninth is folded unchecked.
     uint2 seen[8]; uint nSeen = 0u;
@@ -187,11 +193,14 @@ float3 GlassTransmittance<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir,
             tau       += c.entering ? -c.sigma * t : c.sigma * t;
             sigmaOpen += c.entering ?  c.sigma     : -c.sigma;
             open      += c.entering ? 1 : -1;
+            ratioSum  += c.pathRatio;
+            ++ratioN;
         }
         if (max(T.r, max(T.g, T.b)) <= 1.0e-4) { q.Abort(); return float3(0.0); }
     }
     if (open > 0) tau += max(sigmaOpen, float3(0.0)) * min(ray.TMax, 1.0e4);
-    return T * exp(-max(tau, float3(0.0)));
+    const float ratio = (ratioN > 0u) ? ratioSum / float(ratioN) : 1.0;
+    return T * exp(-max(tau, float3(0.0)) * ratio);
 }
 
 // Coloured visibility: 0 behind anything solid, else the glass transmittance (1 with no glass in the TLAS).

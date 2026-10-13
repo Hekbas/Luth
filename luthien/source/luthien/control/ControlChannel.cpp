@@ -256,6 +256,7 @@ namespace Luth::Control
 
         void SceneLoad(const Request& r)
         {
+            RequireEditing("scene.load");   // Editor::OpenScene ignores the request in Play
             const std::string p = r.params.value("path", std::string{});
             if (p.empty()) Fail("missing 'path'");
             const fs::path path = ResolvePath(p);
@@ -280,6 +281,7 @@ namespace Luth::Control
 
         void SceneNew(const Request& r)
         {
+            RequireEditing("scene.new");
             if (Editor::IsDirty() && !r.params.value("prompt", false))
             {
                 if (!r.params.value("force", false)) Fail("scene has unsaved changes: pass force or prompt", -32000);
@@ -772,9 +774,10 @@ namespace Luth::Control
     void ControlChannel::Init()
     {
         if (s_Port == 0) return;   // opt-in: no flag, no socket
+        // Nothing is registered unless the socket is up: Shutdown only unwinds a running server.
+        if (!ControlServer::Start(s_Port)) return;
         Log::AddSink(&s_Log);
         UiProbe::Install();
-        ControlServer::Start(s_Port);
     }
 
     void ControlChannel::Shutdown()

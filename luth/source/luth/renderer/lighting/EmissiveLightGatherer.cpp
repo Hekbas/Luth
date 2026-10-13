@@ -28,12 +28,12 @@ namespace Luth
 
         // Mean texel of each emissive texture, decoded from its source image once, off the stages. The
         // triangle list emits factor * strength * mean instead of a flat factor, so a mostly black emissive
-        // map no longer lights like a white panel. Same value space the shader multiplies in (raw texel /
-        // 255, no transfer decode); per-texel radiance across the triangle is a later step.
-        // An average and the texture generation (Asset::Generation) it was read for: a reloaded texture reads its
-        // source again.
-        struct TextureAverage { Vec3 value = Vec3(1.0f); u32 generation = 0; };
-        struct TextureRequest { std::chrono::steady_clock::time_point issued; u32 generation = 0; };
+        // map no longer lights like a white panel. Decoded as the GPU samples the texture (MeanTexelRgb); per-texel
+        // radiance across the triangle is a later step.
+        // An average and the texture generation (Asset::Generation) and decode it was read for: a reloaded or
+        // re-roled texture reads its source again.
+        struct TextureAverage { Vec3 value = Vec3(1.0f); u32 generation = 0; bool srgb = true; };
+        struct TextureRequest { std::chrono::steady_clock::time_point issued; u32 generation = 0; bool srgb = true; };
 
         struct TextureAverages
         {
@@ -54,6 +54,8 @@ namespace Luth
             TextureAverages& a = Averages();
             const auto resident = AssetManager::GetAsset<Texture>(tex);
             const u32 gen = resident ? resident->Generation() : 0u;
+            // Not resident yet: assume Color, the usual emissive role; a data-role texture reads again once it is.
+            const bool srgb = !resident || IsSrgbFormat(resident->GetFormat());
             const auto now = std::chrono::steady_clock::now();
             bool known = false;
             {
@@ -61,15 +63,16 @@ namespace Luth
                 if (auto it = a.done.find(tex); it != a.done.end())
                 {
                     out = it->second.value;
-                    if (it->second.generation == gen) return true;
+                    if (it->second.generation == gen && it->second.srgb == srgb) return true;
                     known = true;
                 }
-                auto [req, first] = a.requested.try_emplace(tex, TextureRequest{ now, gen });
+                auto [req, first] = a.requested.try_emplace(tex, TextureRequest{ now, gen, srgb });
                 if (first) a.pending.fetch_add(1, std::memory_order_relaxed);
                 else
                 {
-                    if (req->second.generation == gen && now - req->second.issued < k_Retry) return known;
-                    req->second = { now, gen };
+                    if (req->second.generation == gen && req->second.srgb == srgb && now - req->second.issued < k_Retry)
+                        return known;
+                    req->second = { now, gen, srgb };
                 }
             }
             const std::filesystem::path path = AssetDatabase::Exists(tex) ? AssetDatabase::GetMetadata(tex).Path
@@ -78,32 +81,24 @@ namespace Luth
             if (path.empty() || !std::filesystem::exists(path, ec))
             {
                 SpinLockGuard g(a.lock);
-                a.done[tex] = { Vec3(1.0f), gen };   // unknown source: keep the untextured power rather than none
+                a.done[tex] = { Vec3(1.0f), gen, srgb };   // unknown source: keep the untextured power rather than none
                 out = Vec3(1.0f);
                 if (a.requested.erase(tex)) a.pending.fetch_sub(1, std::memory_order_release);
                 return true;
             }
-            IOThread::ReadFile(path.string(), [tex, gen](std::vector<u8> bytes) {
+            IOThread::ReadFile(path.string(), [tex, gen, srgb](std::vector<u8> bytes) {
                 Vec3 avg(1.0f);
                 const Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
                 if (img.valid && img.width > 0 && img.height > 0)
-                {
-                    // Emissive maps are Color role: average the decoded radiance, not the sRGB code values.
-                    f32 lut[256];
-                    for (int v = 0; v < 256; ++v) lut[v] = Image::SrgbToLinear(v / 255.0f);
-                    f64 sum[3] = {};
-                    const size_t n = size_t(img.width) * img.height;
-                    for (size_t i = 0; i < n; ++i)
-                        for (int c = 0; c < 3; ++c) sum[c] += lut[img.pixels[i * 4 + c]];
-                    avg = Vec3(f32(sum[0] / n), f32(sum[1] / n), f32(sum[2] / n));
-                }
+                    avg = MeanTexelRgb(img.pixels.data(), size_t(img.width) * img.height, srgb);
                 TextureAverages& av = Averages();
                 SpinLockGuard g(av.lock);
                 // Only the answer to the read in flight lands; a late one for another generation is stale. (Generations
                 // are not monotonic here: an evicted or reopened texture starts again at 0.)
-                if (auto req = av.requested.find(tex); req != av.requested.end() && req->second.generation == gen)
+                if (auto req = av.requested.find(tex);
+                    req != av.requested.end() && req->second.generation == gen && req->second.srgb == srgb)
                 {
-                    av.done[tex] = { avg, gen };
+                    av.done[tex] = { avg, gen, srgb };
                     av.requested.erase(req);
                     av.pending.fetch_sub(1, std::memory_order_release);
                 }
@@ -264,6 +259,17 @@ namespace Luth
         std::sort(lights.emitterEntities.begin(), lights.emitterEntities.end());
 
         BuildLightAliasTable(lights);
+    }
+
+    Vec3 MeanTexelRgb(const u8* rgba, size_t texels, bool srgb)
+    {
+        if (texels == 0) return Vec3(1.0f);
+        f32 lut[256];
+        for (int v = 0; v < 256; ++v) lut[v] = srgb ? Image::SrgbToLinear(v / 255.0f) : v / 255.0f;
+        f64 sum[3] = {};
+        for (size_t i = 0; i < texels; ++i)
+            for (int c = 0; c < 3; ++c) sum[c] += lut[rgba[i * 4 + c]];
+        return Vec3(f32(sum[0] / texels), f32(sum[1] / texels), f32(sum[2] / texels));
     }
 
     void BuildLightAliasTable(GatheredLights& lights)

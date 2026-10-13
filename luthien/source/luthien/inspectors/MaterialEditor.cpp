@@ -42,17 +42,23 @@ namespace Luth
         if (!AssetDatabase::Exists(tex) || AssetDatabase::GetMetadata(tex).Type != AssetType::Texture) return;
 
         const fs::path metaPath = AssetDatabase::GetMetadata(tex).Path.string() + ".meta";
-        MetaFile meta(tex);
-        auto& ts = meta.GetTypeSettings();
-        if (!meta.Load(metaPath)) return;
-        if (ts.contains("role") && !ts.value("role_inferred", false)) return;   // a role someone chose stays
-        if (ts.contains("role") && ts["role"].get<int>() == (int)role) return;
-        ts["role"] = (int)role;
-        ts.erase("role_inferred");
-        meta.Save(metaPath);
-
-        const fs::path artifactPath = AssetDatabase::GetArtifactPath(tex);
-        if (fs::exists(artifactPath)) fs::remove(artifactPath);
+        // A source write: a first-time cook of this texture also writes its .meta (the inferred role), so the stamp
+        // waits for running cooks and holds new ones off, as the model importer's stamp does.
+        bool stamped = false;
+        AssetManager::RunSourceWrite([&] {
+            MetaFile meta(tex);
+            auto& ts = meta.GetTypeSettings();
+            if (!meta.Load(metaPath)) return;
+            if (ts.contains("role") && !ts.value("role_inferred", false)) return;   // a role someone chose stays
+            if (ts.contains("role") && ts["role"].get<int>() == (int)role) return;
+            ts["role"] = (int)role;
+            ts.erase("role_inferred");
+            meta.Save(metaPath);
+            const fs::path artifactPath = AssetDatabase::GetArtifactPath(tex);
+            if (fs::exists(artifactPath)) fs::remove(artifactPath);
+            stamped = true;
+        });
+        if (!stamped) return;
         AssetManager::Import(tex);
         AssetManager::RequestReload(tex);   // swaps in once ready; no vacancy
         LH_LOG(Editor, info, "MaterialEditor: stamped data role on '{}' for its slot", metaPath.stem().string());

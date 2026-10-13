@@ -143,7 +143,7 @@ namespace Luth
         }
 
         // Capture aspect wins over the component's authored value: the output PNG is what we asked for.
-        if (CameraSystem::ResolveView(scene->Registry(), out, aspectOverride))
+        if (CameraSystem::ResolveView(*scene, out, aspectOverride))
             return true;
         return AutoFrame(out);
     }

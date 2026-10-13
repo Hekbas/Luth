@@ -603,6 +603,28 @@ if ($Suites -contains 'glass') {
         }
     }
 
+    # Closed glass whose shadow rays leave through a face at another angle (qa_glass_cube): the same cube low and high
+    # over the floor. The shadow may not depend on the distance to the glass, and matches the straight-ray model.
+    $croi = $gfx.rois.qa_glass_cube
+    foreach ($mode in 'raster', 'pt') {
+        $f = "$Out\qa_glass_cube.$mode.pfm"
+        $args_ = if ($mode -eq 'raster') { $raster } else { $pt }
+        $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_glass_cube.luth')) + $args_ + @('--hdr', $f)) "$Out\qa_glass_cube.$mode.log"
+        foreach ($band in 'A', 'C') {
+            $tn = Glass-Ratio $f $croi "${band}_near"; $tf = Glass-Ratio $f $croi "${band}_far"
+            $drift = [math]::Max([math]::Max([math]::Abs($tf[0] / $tn[0] - 1), [math]::Abs($tf[1] / $tn[1] - 1)), [math]::Abs($tf[2] / $tn[2] - 1))
+            $note = "near {0:N3} {1:N3} {2:N3} far {3:N3} {4:N3} {5:N3}" -f $tn[0], $tn[1], $tn[2], $tf[0], $tf[1], $tf[2]
+            Add-Row 'glass' "qa_glass_cube.$band.$mode" 'far / near, worst channel' ([math]::Round($drift, 4)) '<=0.02' (Status-For $c ($drift -le 0.02)) $note
+            foreach ($h in @(@('near', $tn), @('far', $tf))) {
+                $exp = $gfx.expected."qa_glass_cube_${band}_$($h[0])"; $r = $h[1]
+                $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
+                # Raster sits ~3% off the model at both heights alike (its shadow, not the chord); the drift row gates.
+                $tol = if ($mode -eq 'pt') { 0.02 } else { 0.04 }
+                Add-Row 'glass' "qa_glass_cube.$band.$($h[0]).$mode" 'worst channel error vs model' ([math]::Round($worst, 4)) "<=$tol" (Status-For $c ($worst -le $tol))
+            }
+        }
+    }
+
     # Seen through glass: an emissive backdrop behind a thin pane and behind a closed block (authored opaque render mode
     # and a wrong thickness: the transmission route and the measured chord are what pass), raster and path tracer.
     $vpt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=6',

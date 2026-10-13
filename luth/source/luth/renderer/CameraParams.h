@@ -20,6 +20,11 @@ namespace Luth
         // Camera cut: this camera does not continue the view's previous render (teleport, programmatic placement,
         // harness jump), so the view's histories reset this render. Navigation never sets it. see ViewHistory.h
         bool  historyReset = false;
+        // The camera entity that resolved this view (CameraSystem::ResolveView), 0 for a free camera (editor viewport,
+        // harness framing), and the content epoch of its scene. Switching cameras within one scene is a cut without
+        // anyone having to say so; a new scene resets through the snapshot instead (see ViewHistory::Begin).
+        u64   sourceId    = 0;
+        u64   sourceEpoch = 0;
         std::vector<Entity> selectedEntities;
 
         // Selection-outline + editor-grid params, plumbed through EditorSettings. Runtime-only build leaves defaults intact.

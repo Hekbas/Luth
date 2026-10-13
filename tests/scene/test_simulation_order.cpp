@@ -332,18 +332,18 @@ TEST_CASE_FIXTURE(LuthTests::JobSystemFixture, "CameraSystem: the active scene c
 
     CameraParams view;
     f32 aspect = 0.0f;
-    REQUIRE(CameraSystem::ResolveView(scene.Registry(), view, 0.0f, &aspect));
+    REQUIRE(CameraSystem::ResolveView(scene, view, 0.0f, &aspect));
     CHECK(aspect == 2.0f);                                    // authored aspect unless overridden
     CHECK(Near(view.position, Vec3(1, 2, 3)));                // the disabled camera is skipped
     CHECK(Near(Vec3(view.view * Vec4(1, 2, 3, 1)), Vec3(0))); // view = inverse(world)
     CHECK(view.projection[1][1] > 0.0f);                      // Y-up: the view pipeline flips once
 
-    REQUIRE(CameraSystem::ResolveView(scene.Registry(), view, 1.5f, &aspect));
+    REQUIRE(CameraSystem::ResolveView(scene, view, 1.5f, &aspect));
     CHECK(aspect == 1.5f);
 
     scene.Registry().emplace<Disabled>(cam);
     ts.Update(&scene);
-    CHECK_FALSE(CameraSystem::ResolveView(scene.Registry(), view));
+    CHECK_FALSE(CameraSystem::ResolveView(scene, view));
 }
 
 TEST_CASE_FIXTURE(JoltFixture, "Physics: a rotated body keeps its authored orientation in Jolt and on screen [smoke]")

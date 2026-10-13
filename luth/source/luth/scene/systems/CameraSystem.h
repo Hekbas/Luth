@@ -23,7 +23,7 @@ namespace Luth
         // Fills out's view, projection, position and depth range from the active camera. aspectOverride > 0
         // replaces the component's authored aspect (a capture's output size, a viewport's extent). outAspect, when
         // given, receives the aspect the projection used. Returns false when the scene has no active camera.
-        static bool ResolveView(const entt::registry& registry, CameraParams& out, f32 aspectOverride = 0.0f,
+        static bool ResolveView(const Scene& scene, CameraParams& out, f32 aspectOverride = 0.0f,
                                 f32* outAspect = nullptr);
 
         // The same projection the view uses, for one camera.

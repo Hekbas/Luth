@@ -14,9 +14,9 @@ namespace Luth
         return Math::Ortho(-halfW, halfW, -halfH, halfH, camera.OrthographicNear, camera.OrthographicFar);
     }
 
-    bool CameraSystem::ResolveView(const entt::registry& registry, CameraParams& out, f32 aspectOverride, f32* outAspect)
+    bool CameraSystem::ResolveView(const Scene& scene, CameraParams& out, f32 aspectOverride, f32* outAspect)
     {
-        auto view = registry.view<Component::Camera, Component::WorldTransform>();
+        auto view = scene.Registry().view<Component::Camera, Component::WorldTransform>();
         for (auto entity : view)
         {
             const auto& world = view.get<Component::WorldTransform>(entity);
@@ -31,6 +31,8 @@ namespace Luth
             out.position   = Vec3(world.Matrix[3][0], world.Matrix[3][1], world.Matrix[3][2]);
             out.nearZ      = perspective ? camera.NearClip : camera.OrthographicNear;
             out.farZ       = perspective ? camera.FarClip : camera.OrthographicFar;
+            out.sourceId    = u64(entt::to_integral(entity)) + 1u;   // id + version: a recycled handle still differs
+            out.sourceEpoch = scene.GetContentEpoch();
             if (outAspect) *outAspect = aspect;
             return true;
         }

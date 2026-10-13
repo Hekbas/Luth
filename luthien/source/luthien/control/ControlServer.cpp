@@ -167,6 +167,13 @@ namespace Luth::Control
         }
 
         s_Listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s_Listen != INVALID_SOCKET)
+        {
+            // Without it another local process can co-bind the port with SO_REUSEADDR and take the connections.
+            BOOL exclusive = TRUE;
+            setsockopt(s_Listen, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
+                       sizeof(exclusive));
+        }
         sockaddr_in addr{};
         addr.sin_family      = AF_INET;
         addr.sin_port        = htons(port);
