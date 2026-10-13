@@ -215,8 +215,9 @@ namespace Luth
         // "Loaded" still leaves the bindless slot to a later upload fence, and the material SSBO picks the index
         // up a frame after that: hold a few frames past the last pending bind so no counted frame (and no path
         // traced sample) sees a fallback texture.
-        if (AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0
-            || UploadContext::Get().HasPendingBinds()) {
+        const bool streaming = AssetManager::AnyLoading() || EmissiveLightGatherer::PendingTextureAverages() > 0
+            || UploadContext::Get().HasPendingBinds();
+        if (streaming && !(m_InSequence && m_StreamOk)) {
             if (m_InSequence)
             {
                 // A history gate compares frames N renders after an event; streaming would shift them.
@@ -638,6 +639,10 @@ namespace Luth
             else LH_CORE_ERROR("ScreenshotHarness: '{}' expects resize:<W>x<H>", kind);
         }
         else if (kind.rfind("scene:", 0) == 0) LoadSceneForSequence(kind.substr(6));
+        // Resource-lifetime stress: evict every unreferenced asset now (GPU objects die with frames in flight) and
+        // let later events reload them. Frames after stream-ok are not comparable; score validation and exit code.
+        else if (kind == "trim")      LH_CORE_INFO("ScreenshotHarness: trim evicted {} asset(s)", AssetManager::Trim(true));
+        else if (kind == "stream-ok") m_StreamOk = true;
         else if (kind.rfind("set:", 0) == 0)
         {
             // <entity>:<Component>.<field>=<value> edits the scene (as --set does); anything else is a render setting.

@@ -102,6 +102,7 @@ namespace Luth
         // cut and an in-place reset reach the renderer on the same render.
         bool m_PendingCut = false;
         bool m_InSequence = false;   // past warmup: streaming or a re-frame no longer restarts it
+        bool m_StreamOk   = false;   // "stream-ok" event: lifetime-stress sequences reload assets on purpose
         std::vector<u32> m_SeqResets;    // primary view's ViewHistory reasons per sequence frame
         std::vector<i32> m_SeqProbeRun;  // scene probe: frames in the contiguous stamp run ending at the newest
         std::vector<u32> m_SeqPtSamples;

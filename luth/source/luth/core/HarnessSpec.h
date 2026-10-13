@@ -54,7 +54,8 @@ namespace Luth
         // (--seq-event <frame>:<lights-off|lights-on|sun-off|sun-on|ev-up|ev-down>). An event applies between frames,
         // so the measured response includes the engine's own Game/Render pipelining latency. History events:
         // cut:<ex,ey,ez,tx,ty,tz[,fov]> (camera jump with a cut), move:<...> (jump without one), reset (cut in place),
-        // reset-scene (Scene::RequestHistoryReset), resize:<W>x<H>, scene:<path>, set:<render key or scene address>=<value>.
+        // reset-scene (Scene::RequestHistoryReset), resize:<W>x<H>, scene:<path>, set:<render key or scene address>=<value>,
+        // trim (force-evict unreferenced assets), stream-ok (allow streaming from here on: lifetime stress only).
         // Asset streaming during a sequence is an error.
         std::filesystem::path sequencePath;
         u32 seqFrames = 60;

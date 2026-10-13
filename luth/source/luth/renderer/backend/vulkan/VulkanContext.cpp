@@ -544,6 +544,7 @@ namespace Luth
         const bool ok = avail11.shaderDrawParameters
                      && avail12.descriptorBindingPartiallyBound
                      && avail12.descriptorBindingSampledImageUpdateAfterBind
+                     && avail12.descriptorBindingUpdateUnusedWhilePending
                      && avail12.descriptorBindingStorageBufferUpdateAfterBind
                      && avail12.descriptorBindingStorageImageUpdateAfterBind
                      && avail12.descriptorBindingUniformBufferUpdateAfterBind
@@ -641,6 +642,9 @@ namespace Luth
         features12.pNext = &features11;
         features12.descriptorBindingPartiallyBound = VK_TRUE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        // Bindless slots are written (stream-in bind, deferred release) while frames that bound the set are in
+        // flight; legal only for slots those frames do not use. see VKTexture::~VKTexture
+        features12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
         // Required for tagged-heap consumers whose descriptors are rewritten each frame to point at fresh allocator
         // regions: SSBOs (Set 2 Material / Set 4 Bones / Set 5 Object) and UBOs (Set 0 Global+GTAO / Set 3 Light /
         // PostProcess / Grid). Storage-image variant required by GTAOMain layout (per-render-stage rewrites of the
