@@ -53,6 +53,17 @@ namespace Luth
             return markEmitters && std::binary_search(emitters.begin(), emitters.end(), entity);
         }
 
+        // LUTH_VALIDATION=blasprobe: the stale-reference check's negative control. A throwaway BLAS is created and
+        // dropped through the normal deferred destroy; once that destroy has run, one instance is packed at its
+        // address and the check must void the run. Restored before the build: the GPU never sees the freed AS.
+        struct StaleBlasProbe
+        {
+            VkDeviceAddress address = 0;
+            bool            fired   = false;
+            bool Armed() const { return VulkanContext::Get().StaleBlasProbe() && !fired; }
+        };
+        StaleBlasProbe g_StaleBlasProbe;   // BuildTlas runs on one render job per frame
+
         u64 HashInstances(std::span<const MeshDrawSnapshot> instances, bool markEmitters, std::span<const u32> emitters,
                           const GPUScene* scene)
         {
@@ -295,7 +306,7 @@ namespace Luth
         for (const auto& inst : instances)
             if (inst.isSkinned || inst.isDeformable) { anyDeformable = true; break; }
         if (!anyDeformable && prev.tlas != VK_NULL_HANDLE && hash == prev.instanceHash
-            && blasReadyGen == prev.blasReadyGen)
+            && blasReadyGen == prev.blasReadyGen && !g_StaleBlasProbe.Armed())
         {
             TlasBuildResult r = prev;
             r.reused = true;
@@ -362,6 +373,24 @@ namespace Luth
                 ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
                 : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
             vkInst.accelerationStructureReference         = r.blas->GetDeviceAddress();
+            bool probed = false;
+            if (g_StaleBlasProbe.Armed())
+            {
+                if (g_StaleBlasProbe.address == 0)
+                {
+                    if (auto throwaway = VKAccelerationStructure::CreateStaticBLAS(*r.mesh, r.lod))
+                        g_StaleBlasProbe.address = throwaway->GetDeviceAddress();
+                }
+                else if (!VKAccelerationStructure::IsLiveBlasAddress(g_StaleBlasProbe.address))
+                {
+                    vkInst.accelerationStructureReference = g_StaleBlasProbe.address;
+                    probed = g_StaleBlasProbe.fired = true;
+                    LH_LOG(Renderer, warn, "blasprobe: packing destroyed BLAS 0x{:x}", g_StaleBlasProbe.address);
+                }
+            }
+            if (!VKAccelerationStructure::IsLiveBlasAddress(vkInst.accelerationStructureReference))
+                VulkanContext::ReportValidationError("TLAS instance references a destroyed BLAS");
+            if (probed) vkInst.accelerationStructureReference = r.blas->GetDeviceAddress();
             packed.push_back(vkInst);
 
             // Skinned meshes source attributes from the deformed vertex buffer (post-skin pos/normal/

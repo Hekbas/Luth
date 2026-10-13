@@ -11,6 +11,7 @@
 #include <vma/vk_mem_alloc.h>
 #include <algorithm>
 #include <vector>
+#include <unordered_set>
 
 namespace Luth
 {
@@ -31,6 +32,19 @@ namespace Luth
         };
         std::vector<PendingStaticBuild> g_PendingStatic;
         SpinLock                        g_PendingStaticLock;
+
+#if defined(LUTH_BUILD_DEBUG)
+        // Every BLAS address between create and the deferred destroy: the TLAS packer's stale-reference check.
+        std::unordered_set<VkDeviceAddress> g_LiveBlas;
+        SpinLock                            g_LiveBlasLock;
+#endif
+        void TrackBlas([[maybe_unused]] VkDeviceAddress address, [[maybe_unused]] bool live)
+        {
+#if defined(LUTH_BUILD_DEBUG)
+            SpinLockGuard lock(g_LiveBlasLock);
+            if (live) g_LiveBlas.insert(address); else g_LiveBlas.erase(address);
+#endif
+        }
     }
 
     // The deformed vertex buffer is the interleaved Vertex layout, written field-by-field as 18
@@ -56,6 +70,16 @@ namespace Luth
     static_assert(offsetof(SkinnedVertex, BoneIDs)     == 72,  "skin-input ABI: boneIDs @ 72");
     static_assert(offsetof(SkinnedVertex, BoneWeights) == 88,  "skin-input ABI: weights @ 88");
 
+    bool VKAccelerationStructure::IsLiveBlasAddress([[maybe_unused]] VkDeviceAddress address)
+    {
+#if defined(LUTH_BUILD_DEBUG)
+        SpinLockGuard lock(g_LiveBlasLock);
+        return g_LiveBlas.contains(address);
+#else
+        return true;
+#endif
+    }
+
     VKAccelerationStructure::~VKAccelerationStructure()
     {
         if (m_Handle == VK_NULL_HANDLE && m_DeformedBuffer == VK_NULL_HANDLE) return;
@@ -64,8 +88,10 @@ namespace Luth
         auto storageAlloc= m_StorageAlloc;
         auto deformed    = m_DeformedBuffer;
         auto deformedAlloc = m_DeformedAlloc;
-        VulkanContext::Get().PushDeletion([handle, storage, storageAlloc, deformed, deformedAlloc]() {
+        const VkDeviceAddress address = m_DeviceAddress;
+        VulkanContext::Get().PushDeletion([handle, storage, storageAlloc, deformed, deformedAlloc, address]() {
             auto& ctx = VulkanContext::Get();
+            if (handle != VK_NULL_HANDLE) TrackBlas(address, false);
             if (handle != VK_NULL_HANDLE)
                 ctx.GetRtFn().vkDestroyAccelerationStructureKHR(ctx.GetDevice(), handle, nullptr);
             if (storage != VK_NULL_HANDLE) VulkanAllocator::FreeBuffer(storage,  storageAlloc);
@@ -284,6 +310,7 @@ namespace Luth
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
         addrInfo.accelerationStructure = result->m_Handle;
         result->m_DeviceAddress = rt.vkGetAccelerationStructureDeviceAddressKHR(device, &addrInfo);
+        TrackBlas(result->m_DeviceAddress, true);
 
         // Enqueue the build instead of blocking. The async-compute TLAS pass drains it once the VB/IB
         // upload fence retires (DrainPendingStaticBuilds); until then the BLAS is unbuilt and the TLAS
@@ -417,6 +444,7 @@ namespace Luth
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
         addrInfo.accelerationStructure = result->m_Handle;
         result->m_DeviceAddress = rt.vkGetAccelerationStructureDeviceAddressKHR(device, &addrInfo);
+        TrackBlas(result->m_DeviceAddress, true);
 
         // No enqueue + no synchronous build: the first per-frame RefitSkinnedBLASes does the MODE_BUILD over
         // the deform's CURR region once the source VB/IB upload retires, then MODE_UPDATEs thereafter.
