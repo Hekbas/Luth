@@ -80,7 +80,8 @@ namespace Luth
 
     // v2: colour factors are linear and the emissive strength is luminance in nits (factor x strength); graph
     // emission is a colour multiplied by that strength. see PhotometricUnits.h
-    static constexpr int kMaterialVersion = 2;
+    // v3: metal/rough factors multiply the metal-rough texel (glTF); earlier files had the texel replace them.
+    static constexpr int kMaterialVersion = 3;
 
     // Does the graph write the emissive channel (Output or MakeLayer slot 5)? Before v2 that channel ignored
     // the strength, so the migration must set the strength rather than scale it.
@@ -160,6 +161,10 @@ namespace Luth
 
         // Dielectric specular F0 weight: written only when not the physical default (1.0), so pre-feature .mat stays byte-stable.
         if (m_GPUData.surfaceExt.x != 1.0f) json["specular"] = m_GPUData.surfaceExt.x;
+
+        // glTF normalTexture.scale / occlusionTexture.strength: written only when not 1, so most files stay byte-stable.
+        if (m_GPUData.surfaceExt.z != 1.0f) json["normal_scale"] = m_GPUData.surfaceExt.z;
+        if (m_GPUData.surfaceExt.w != 1.0f) json["occlusion_strength"] = m_GPUData.surfaceExt.w;
 
         // Shading-model factors: written only when non-default, so materials that use neither stay byte-stable.
         if (m_GPUData.clearcoat != 0.0f)          json["clearcoat"] = m_GPUData.clearcoat;
@@ -370,7 +375,8 @@ namespace Luth
         // materials render identically (one thickness served both glass path-length and SSS back-scatter depth).
         m_GPUData.surfaceExt = Vec4(json.value("specular", 1.0f),
                                     json.value("subsurfaceThickness", m_GPUData.thickness),
-                                    0.0f, 0.0f);
+                                    json.value("normal_scale", 1.0f),
+                                    json.value("occlusion_strength", 1.0f));
 
         m_Maps.clear();
         for (const auto& texJson : json["textures"]) {
@@ -401,9 +407,20 @@ namespace Luth
                                                 : Vec4(0.0f, 0.0f, 0.0f, 1.0f);
         }
 
+        // Before v3 a bound metal-rough map replaced the factors; factor 1 keeps those files rendering as they did.
+        const int fileVersion = json.value("version", 1);
+        if (fileVersion < 3)
+            for (const auto& m : m_Maps)
+                if (m.type == MapType::Metalness && m.Uuid.IsValid())
+                {
+                    m_GPUData.metalness = 1.0f;
+                    m_GPUData.roughness = 1.0f;
+                    break;
+                }
+
         // v1 strengths were unitless: mechanical conversion at the reference exposure (PhotometricUnits.h).
         // Serialize always writes the current version, so undo snapshots and re-saves never convert twice.
-        if (json.value("version", 1) < kMaterialVersion)
+        if (fileVersion < 2)
         {
             if (HasGraph() && GraphDrivesEmissive(m_Graph)) m_GPUData.emissive.a  = Units::kLegacyUnitScale;
             else                                            m_GPUData.emissive.a *= Units::kLegacyUnitScale;
