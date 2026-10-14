@@ -166,6 +166,7 @@
 | v3.28.0 | `glass-refraction` | Fidelity Phase 8: transmission routes glass to the transparent path whatever the render mode (coverage stays the mode's), closed glass measures its chord with one ray query (Beer, exit point, exit-face Fresnel, back faces folded in). Gates: pane 0.7%, block 0.2% of the closed forms in raster. Closes #198 | 2026-12-10 |
 | v3.29.0 | `area-lights` | Fidelity Phase 8: rect and disk lights as one-sided types in the one light record, sampled by area through the sphere-light uv by ReSTIR, hit shading, fog and the PT, LTC fitted to the engine GGX in the raster loop, AreaLight component through the registry. Gates: PT vs exact form factor 1.2%, LTC 0.6%, ReSTIR 0.4%. Closes #196 | 2026-12-10 |
 | v3.29.1 | `audit-findings` | Fixes from the pre-push audit of the fidelity merges: closed-glass shadow absorption summed once per chord, fog history jitter sign, idle job-worker wake ping-pong and IOThread shutdown hang, camera-switch history cuts, overlay display transfer, control-channel guards, gated .meta role writes. Closes #200 | 2026-12-11 |
+| v3.29.2 | `gate-trust` | Harness gates made trustworthy: headless crashes exit 4 without modal dialogs, per-pass barrier arrays, bindless slots released with the view, Debug TLAS check against destroyed BLASes with a negative-control probe, float PFM references, warm-up history reset, 8-seed DI gate, VOID rows for lost or skipped runs. Closes #201 | 2026-12-11 |
 
 ---
 
