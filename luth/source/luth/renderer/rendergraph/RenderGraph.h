@@ -10,6 +10,7 @@
 #include <vector>
 #include <functional>
 #include <string>
+#include <span>
 #include <utility>
 
 struct VmaAllocation_T;
@@ -302,6 +303,12 @@ namespace Luth::RG
         // image outside Execute (archive sinks restoring a source RT, say) must map through this or it
         // silently drifts as new states are added.
         static VkImageLayout GetLayout(ResourceState state);
+
+        // Barrier list -> Vk structs, one per entry into `out` (caller sizes it). Device-free for headless tests.
+        static void FillImageBarriers(std::span<const Barrier> src, std::span<const ResourceNode> resources,
+                                      VkImageMemoryBarrier2* out);
+        static void FillBufferBarriers(std::span<const BufferBarrier> src, std::span<const BufferNode> buffers,
+                                       VkBufferMemoryBarrier2* out);
 
         // Archive sink: invoked after each non-culled pass during Execute. Optional.
         // The sink is responsible for restoring source RT layouts (see IArchiveSink.h).

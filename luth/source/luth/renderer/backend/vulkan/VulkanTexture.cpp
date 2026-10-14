@@ -122,11 +122,11 @@ namespace Luth
         // Must precede image/view/sampler teardown so the pump cannot deref freed handles.
         UploadContext::Get().CancelPendingBind(m_ImageView);
 
-        // Sentinel-safe: early-returns on INVALID_BINDLESS_SLOT and the reserved null slot.
-        VulkanContext::Get().GetBindlessSet().UnbindTexture(m_BindlessIndex);
-
-        VulkanContext::Get().PushDeletion([img = m_Image, view = m_ImageView, disp = m_DisplayView, samp = m_Sampler,
-                                           alloc = m_Allocation]() {
+        // The slot is released with the view, once no in-flight frame can sample it: an immediate release let
+        // the next bind reissue it (newest first) under frames still reading the old texture. Sentinel-safe.
+        VulkanContext::Get().PushDeletion([slot = m_BindlessIndex, img = m_Image, view = m_ImageView,
+                                           disp = m_DisplayView, samp = m_Sampler, alloc = m_Allocation]() {
+            VulkanContext::Get().GetBindlessSet().UnbindTexture(slot);
             VkDevice device = VulkanContext::Get().GetDevice();
             if (samp) vkDestroySampler(device, samp, nullptr);
             if (disp) vkDestroyImageView(device, disp, nullptr);

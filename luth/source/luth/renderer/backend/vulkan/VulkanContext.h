@@ -145,7 +145,11 @@ namespace Luth
         // Validation-layer ERROR messages since process start. The harness fails a run on any, because a
         // capture rendered through invalid API usage measures undefined behaviour, not the renderer.
         static u32  ValidationErrorCount();
+        // An engine-side check the layer cannot make (or makes unreliably) counts as a validation error.
+        static void ReportValidationError(const char* what);
         bool        ValidationEnabled() const { return m_EnableValidationLayers; }
+        // LUTH_VALIDATION token "blasprobe" (Debug): TlasBuilder feeds one destroyed BLAS to its stale-reference check.
+        bool        StaleBlasProbe() const { return m_ValTiers.blasProbe; }
 
     private:
         void CreateInstance();
@@ -169,7 +173,8 @@ namespace Luth
         bool m_EnableValidationLayers = (LUTH_ENABLE_VALIDATION != 0);
 
         // Feature tiers selected by LUTH_VALIDATION; core is always implied when validation is on.
-        struct ValidationTiers { bool sync=false, gpuav=false, bestPractices=false, rtValidation=false, uncapped=false; };
+        struct ValidationTiers { bool sync=false, gpuav=false, bestPractices=false, rtValidation=false, uncapped=false,
+                                 asBuilds=false, blasProbe=false; };
         ValidationTiers m_ValTiers{};
 
         VkInstance m_Instance = VK_NULL_HANDLE;

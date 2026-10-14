@@ -384,6 +384,18 @@ namespace Luth::JobSystem
 
     // ---- Fiber Entry Point ----
 
+    // A custom fiber stack has no OS top-level SEH frame (CreateFiber's BaseFiberStart supplies one), so a fault
+    // in a job would end the process without reaching the process filter: no CrashHandler report, no WER.
+    // Route it there explicitly, as BaseFiberStart does.
+    static void RunJobGuarded(JobFunction fn, JobArgs args)
+    {
+        __try { fn(args); }
+        __except (UnhandledExceptionFilter(GetExceptionInformation()))
+        {
+            TerminateProcess(GetCurrentProcess(), GetExceptionCode());
+        }
+    }
+
     static void WINAPI FiberEntryPoint(void* args)
     {
         Job* jobPtr = (Job*)args;
@@ -416,7 +428,7 @@ namespace Luth::JobSystem
             LH_PROFILE_SCOPE_DYNAMIC_CSTR(jobPtr->Name);
 
             JobArgs jArgs{ jobPtr->JobIndex, jobPtr->GroupIndex, jobPtr->Data };
-            jobPtr->Function(jArgs);
+            RunJobGuarded(jobPtr->Function, jArgs);
 
             // Slot first: whoever the counter wakes sees the slot already free.
             if (jobPtr->Background)

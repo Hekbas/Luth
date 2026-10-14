@@ -29,6 +29,8 @@ namespace Luth
 
         VkAccelerationStructureKHR GetHandle()        const { return m_Handle; }
         VkDeviceAddress            GetDeviceAddress() const { return m_DeviceAddress; }
+        // Debug builds: true while a BLAS at this address exists (created, handle not yet destroyed). Release: true.
+        static bool IsLiveBlasAddress(VkDeviceAddress address);
         bool                       IsDeformable()     const { return m_IsDeformable; }
 
         // Deformable-only: null/0 for a static (non-deformable) BLAS. The deformed buffer is double-buffered

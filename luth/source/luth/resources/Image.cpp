@@ -56,9 +56,43 @@ namespace Luth::Image
         return out;
     }
 
+    // Portable float map (PF = RGB, Pf = grey; negative scale = little endian; rows bottom to top). Exact float
+    // round trip, unlike RGBE: stbi_write_hdr truncates the mantissa and stbi_loadf does not re-centre, which
+    // read every .hdr reference ~0.3-0.6 % low.
+    static LoadResultF LoadPFM(const fs::path& path)
+    {
+        LoadResultF out;
+        std::ifstream f(path, std::ios::binary);
+        std::string magic;
+        int w = 0, h = 0;
+        double scale = 0.0;
+        if (!(f >> magic >> w >> h >> scale) || (magic != "PF" && magic != "Pf") || w <= 0 || h <= 0 || scale >= 0.0)
+            return out;   // big-endian PFM is not written by anything in the engine
+        f.get();          // the single whitespace byte that ends the header
+        const u32 ch = magic == "PF" ? 3u : 1u;
+        std::vector<f32> row(static_cast<size_t>(w) * ch);
+        out.pixels.resize(static_cast<size_t>(w) * h * 4);
+        for (int y = h; y-- > 0;)
+        {
+            if (!f.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(row.size() * sizeof(f32))))
+                return LoadResultF{};
+            for (int x = 0; x < w; ++x)
+            {
+                f32* px = &out.pixels[(static_cast<size_t>(y) * w + x) * 4];
+                for (u32 c = 0; c < 3; ++c) px[c] = row[static_cast<size_t>(x) * ch + (ch == 3 ? c : 0)];
+                px[3] = 1.0f;
+            }
+        }
+        out.width  = static_cast<u32>(w);
+        out.height = static_cast<u32>(h);
+        out.valid  = true;
+        return out;
+    }
+
     LoadResultF LoadHDR(const fs::path& path)
     {
         LH_PROFILE_FUNCTION();
+        if (path.extension() == ".pfm") return LoadPFM(path);
         LoadResultF out;
         int w = 0, h = 0, c = 0;
         f32* data = stbi_loadf(path.string().c_str(), &w, &h, &c, 4);

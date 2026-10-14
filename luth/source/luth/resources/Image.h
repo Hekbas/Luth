@@ -43,7 +43,7 @@ namespace Luth::Image
     LoadResult8 Load(const fs::path& path);
     LoadResult8 LoadFromMemory(const void* data, size_t size);
 
-    // HDR loader. Always 4 channels (RGBA32F), always top-left origin.
+    // HDR loader (.hdr RGBE via stb, .pfm exact). Always 4 channels (RGBA32F), always top-left origin.
     LoadResultF LoadHDR(const fs::path& path);
 
     // Post-decode in-place vertical flip. Cheap row-swap memcpy.

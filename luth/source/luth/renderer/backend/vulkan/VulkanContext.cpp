@@ -34,6 +34,11 @@ namespace Luth
 
     static std::atomic<u32> s_ValidationErrors{ 0 };
     u32 VulkanContext::ValidationErrorCount() { return s_ValidationErrors.load(std::memory_order_relaxed); }
+    void VulkanContext::ReportValidationError(const char* what)
+    {
+        s_ValidationErrors.fetch_add(1, std::memory_order_relaxed);
+        LH_LOG(Renderer, error, "Engine validation: {}", what);
+    }
 
     static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
         VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
@@ -209,7 +214,9 @@ namespace Luth
             else if (tok == "gpuav" || tok == "gpu")        m_ValTiers.gpuav = true;
             else if (tok == "rt")                           m_ValTiers.rtValidation = true;
             else if (tok == "uncapped" || tok == "verbose") m_ValTiers.uncapped = true;
-            else LH_LOG(Renderer, warn, "LUTH_VALIDATION: unknown tier '{}' (sync|bp|gpuav|rt|uncapped|all|off)", tok);
+            else if (tok == "asbuild")                      m_ValTiers.asBuilds = true;
+            else if (tok == "blasprobe")                    m_ValTiers.blasProbe = true;
+            else LH_LOG(Renderer, warn, "LUTH_VALIDATION: unknown tier '{}' (sync|bp|gpuav|rt|uncapped|asbuild|blasprobe|all|off)", tok);
         }
     }
 
@@ -288,9 +295,16 @@ namespace Luth
 
         // duplicate_message_limit = 0 (unlimited) so capped per-frame hazards stay visible (see probe above).
         const uint32_t kDupLimit = 0;
+        // GPU-AV's TLAS-build check (SDK 1.4.341) flags live, built BLASes once any other BLAS has been destroyed:
+        // a scene round trip with an eviction reports the surviving BLAS, and once an address absent from the
+        // instance data. TlasBuilder checks every instance against the engine's live-BLAS set instead; the
+        // LUTH_VALIDATION token "asbuild" turns the layer's check back on to re-test after an SDK upgrade.
+        const VkBool32 kAsBuilds = m_ValTiers.asBuilds ? VK_TRUE : VK_FALSE;
         const VkLayerSettingEXT layerSettingArr[] = {
             { "VK_LAYER_KHRONOS_validation", "duplicate_message_limit",
               VK_LAYER_SETTING_TYPE_UINT32_EXT, 1, &kDupLimit },
+            { "VK_LAYER_KHRONOS_validation", "gpuav_acceleration_structures_builds",
+              VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &kAsBuilds },
         };
         VkLayerSettingsCreateInfoEXT layerSettingsCI{ VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT };
         layerSettingsCI.settingCount = static_cast<uint32_t>(std::size(layerSettingArr));
@@ -544,6 +558,7 @@ namespace Luth
         const bool ok = avail11.shaderDrawParameters
                      && avail12.descriptorBindingPartiallyBound
                      && avail12.descriptorBindingSampledImageUpdateAfterBind
+                     && avail12.descriptorBindingUpdateUnusedWhilePending
                      && avail12.descriptorBindingStorageBufferUpdateAfterBind
                      && avail12.descriptorBindingStorageImageUpdateAfterBind
                      && avail12.descriptorBindingUniformBufferUpdateAfterBind
@@ -641,6 +656,9 @@ namespace Luth
         features12.pNext = &features11;
         features12.descriptorBindingPartiallyBound = VK_TRUE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        // Bindless slots are written (stream-in bind, deferred release) while frames that bound the set are in
+        // flight; legal only for slots those frames do not use. see VKTexture::~VKTexture
+        features12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
         // Required for tagged-heap consumers whose descriptors are rewritten each frame to point at fresh allocator
         // regions: SSBOs (Set 2 Material / Set 4 Bones / Set 5 Object) and UBOs (Set 0 Global+GTAO / Set 3 Light /
         // PostProcess / Grid). Storage-image variant required by GTAOMain layout (per-render-stage rewrites of the

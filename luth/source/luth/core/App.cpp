@@ -11,6 +11,7 @@
 #include "luth/core/Version.h"
 #include "luth/core/EditorHooks.h"
 #include "luth/core/DebugDraw.h"
+#include "luth/core/diagnostics/CrashHandler.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/renderer/settings/RenderSettingsIO.h"
 #include "luth/resources/Image.h"
@@ -39,6 +40,8 @@
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/subsystems/GeometrySubsystem.h"
 #include "luth/jobs/IOThread.h"
+
+#include <thread>
 #include "luth/memory/MemoryTracker.h"
 #include "luth/memory/TaggedPageAllocator.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
@@ -155,6 +158,9 @@ namespace Luth
         return fs::current_path();
     }
 
+    // Read only by the fatal handler's flush; set once in the ctor of a headless or harness run.
+    static App* s_FatalApp = nullptr;
+
     // ---- Engine Boot: no project needed ----
 
     App::App(int argc, char** argv)
@@ -168,10 +174,36 @@ namespace Luth
             Log::AddSink(m_JsonLog.get());
         }
 
+        // Headless (no editor hook registered) or harness runs are unattended: a modal assert or abort
+        // box would hang the caller, so every fatal path logs, flushes the JSON log and exits nonzero.
+        if (m_Harness.IsActive() || !EditorHooks::Get())
+        {
+            s_FatalApp = this;
+            CrashHandler::InstallHeadless([] {
+                if (s_FatalApp && s_FatalApp->m_JsonLog) s_FatalApp->m_JsonLog->Flush(s_FatalApp->m_Harness.logPath);
+            });
+        }
+
         // Core systems
         Memory::MemoryTracker::Init();
         Memory::TaggedPageAllocator::Get().Init();
         JobSystem::Init();
+
+        // Harness self-test of the fatal paths; a "-job" suffix raises it on a worker fiber's stack.
+        for (int i = 1; i + 1 < argc; ++i)
+        {
+            if (std::strcmp(argv[i], "--fatal-test") != 0) continue;
+            static std::string kind;
+            kind = argv[i + 1];
+            if (kind.ends_with("-job"))
+            {
+                kind.resize(kind.size() - 4);
+                JobSystem::Execute([](JobSystem::JobArgs) { CrashHandler::TriggerForTest(kind.c_str()); },
+                                   nullptr, nullptr, "FatalTest");
+                for (int t = 0; t < 100; ++t) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            CrashHandler::TriggerForTest(kind.c_str());
+        }
 
         // Jolt global state must come up before SystemRegistry::Init constructs PhysicsSystem (which
         // builds a JPH::PhysicsSystem in its ctor). Factory + RegisterTypes register Jolt's serializable

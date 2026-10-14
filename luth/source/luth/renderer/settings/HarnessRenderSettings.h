@@ -45,6 +45,10 @@ namespace Luth
         u32  historyIgnore = 0;
         bool sceneProbe    = false;
 
+        // Picks an independent random stream for the warmup's seed restart (sampling seeds, TAA jitter, PT): the
+        // multi-seed estimator gates average over salts instead of trusting one draw. 0 = the default stream.
+        u32  seedSalt      = 0;
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }

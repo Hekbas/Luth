@@ -29,10 +29,9 @@ namespace Luth
         bindings[1].descriptorCount = MAX_BINDLESS_SAMPLERS;
         bindings[1].stageFlags = VK_SHADER_STAGE_ALL;
 
-        VkDescriptorBindingFlags bindingFlags[2] = {
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
-        };
+        constexpr VkDescriptorBindingFlags kBindlessFlags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
+            | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+        VkDescriptorBindingFlags bindingFlags[2] = { kBindlessFlags, kBindlessFlags };
         VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{};
         bindingFlagsInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
         bindingFlagsInfo.bindingCount = 2;

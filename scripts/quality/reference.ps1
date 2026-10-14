@@ -26,7 +26,11 @@ param(
     # project (a model artifact bump makes two builds re-import each other's library).
     [string]   $RefExe      = "",
     [string]   $RefRoot     = "",
-    [string]   $RefProject  = ""
+    [string]   $RefProject  = "",
+    # ReSTIR DI estimator rows: independent random streams (harness.seedSalt) averaged per gate. One stream's
+    # 64-frame mean scatters ~0.74% (sd, 8 salts on qa_di_lights) around the loop, so a single seed misses the 1%
+    # gate for ~1 salt in 4 of an unbiased estimator; 8 seeds put the gate at 3.8 standard errors.
+    [int]      $DiSeeds     = 8
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,7 +40,10 @@ $exe  = Join-Path $repo "bin\windows-x86_64\$Config\LuthShot\LuthShot.exe"
 if (-not (Test-Path $exe)) { throw "LuthShot not built: $exe" }
 if ([string]::IsNullOrEmpty($Project)) { $Project = Join-Path $repo 'samples\Samples.luthproj' }
 if ([string]::IsNullOrEmpty($TestProject)) {
-    $TestProject = Join-Path (Split-Path -Parent $repo) 'Luth_PROJECTS\Test_v3.7.3\Test_v3.7.3.luthproj'
+    # Luth_PROJECTS sits beside the main checkout; a worktree is nested deeper, so walk up until it appears.
+    $probe = $repo
+    while ($probe -and -not (Test-Path (Join-Path (Split-Path -Parent $probe) 'Luth_PROJECTS'))) { $probe = Split-Path -Parent $probe }
+    $TestProject = Join-Path (Split-Path -Parent $(if ($probe) { $probe } else { $repo })) 'Luth_PROJECTS\Test_v3.7.3\Test_v3.7.3.luthproj'
 }
 $sceneDir = Join-Path $repo 'samples\assets\scenes'
 $uniformEnv = Join-Path $PSScriptRoot 'fixtures\qa_uniform_env.hdr'
@@ -62,6 +69,24 @@ function Add-Row([string] $suite, [string] $case, [string] $metric, $value, $tar
                                        Target = $target; Status = $status; Note = $note })
 }
 
+# Raw ReSTIR DI estimator against a loop reference, once per salted seed. Returns the mean meanLumRatio over the
+# seeds, their sd and the worst exit code; the last seed's run keeps the metrics file for inspection.
+function Invoke-DiSeeds([string[]] $argv, [string] $loop, [string] $stem) {
+    $vals = @(); $worst = 0
+    for ($s = 0; $s -lt [math]::Max(1, $DiSeeds); $s++) {
+        Remove-Item "$stem.est.json" -ErrorAction SilentlyContinue
+        $c = Invoke-Shot ($argv + @('--set', "harness.seedSalt=$s", '--sequence', "$stem.seq.json", '--seq-frames', '64',
+                                    '--hdr', "$stem.est.pfm", '--compare', $loop, '--metrics', "$stem.est.json")) "$stem.est.s$s.log"
+        $worst = [math]::Max($worst, $c)
+        $m = Read-Json "$stem.est.json"
+        if ($m) { $vals += [double]$m.meanLumRatio }
+    }
+    if ($vals.Count -eq 0) { return $null }
+    $mean = ($vals | Measure-Object -Average).Average
+    $sd = if ($vals.Count -gt 1) { [math]::Sqrt((($vals | ForEach-Object { ($_ - $mean) * ($_ - $mean) }) | Measure-Object -Sum).Sum / ($vals.Count - 1)) } else { 0 }
+    return [pscustomobject]@{ Mean = $mean; Sd = $sd; N = $vals.Count; Code = $worst; RelMSE = (Read-Json "$stem.est.json").relMSE }
+}
+
 # Exit 2 (errors logged, e.g. a scene referencing a missing asset) still measured a valid frame; 1 (capture
 # failed) and 3 (validation errors) did not.
 function Status-For([int] $exitCode, [bool] $pass) {
@@ -70,6 +95,13 @@ function Status-For([int] $exitCode, [bool] $pass) {
     $s = if ($pass) { 'PASS' } else { 'FAIL' }
     if ($exitCode -eq 2) { $s += '*' }
     return $s
+}
+
+# Suites on the reference-scene project would otherwise skip without a trace when it is not found.
+if (-not (Test-Path $TestProject)) {
+    foreach ($s in @('geometry', 'temporal', 'scenes') | Where-Object { $Suites -contains $_ }) {
+        Add-Row $s 'reference-scene project' 'path' $null $TestProject 'VOID(no test project)'
+    }
 }
 
 $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
@@ -105,7 +137,7 @@ if ($Suites -contains 'fixtures') {
         $name  = "qa_sphere_black_$r"
         $scene = Join-Path $sceneDir "$name.luth"
         $base  = @($Project, '--scene', $scene, '--width', '320', '--height', '240', '--env', $uniformEnv, '--roi', $roi)
-        $ref   = "$Out\$name.pt.hdr"
+        $ref   = "$Out\$name.pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $ref)) "$Out\$name.pt.log"
         $c2 = Invoke-Shot ($base + @('--frames', '32', '--hdr', "$Out\$name.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$name.json")) "$Out\$name.raster.log"
@@ -312,10 +344,9 @@ if ($Suites -contains 'contracts') {
     foreach ($name in 'qa_sphere_metal50_r50', 'qa_sphere_coat_r50', 'qa_sphere_sheen_r50', 'qa_sphere_metal_r10', 'qa_sphere_metal_r100') {
         $base = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
                   '--env', $uniformEnv, '--roi', $roi)
-        # --compare reads RGBE; the ring scoring reads the float .pfm twins.
-        $ref = "$Out\$name.pt.hdr"; $refF = "$Out\$name.pt.pfm"; $tst = "$Out\$name.raster.pfm"
+        # One float PT reference serves --compare and the ring scoring (RGBE read ~0.3-0.6 % low).
+        $ref = "$Out\$name.pt.pfm"; $refF = $ref; $tst = "$Out\$name.raster.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $ref)) "$Out\$name.pt.log"
-        $c1 = [math]::Max($c1, (Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $refF)) "$Out\$name.ptf.log"))
         # Raster with ReSTIR GI off: the split-sum path carries the environment, so this scores the BSDF itself; the
         # half-res GI estimator's own bias is recorded by the fixtures suite's default-pipeline spheres.
         $c2 = Invoke-Shot ($base + @('--set', 'restirGi.enabled=0', '--frames', '32', '--hdr', $tst, '--compare', $ref,
@@ -346,14 +377,14 @@ if ($Suites -contains 'contracts') {
                  '--set', 'postProcess.taaEnabled=0')
     $raw = @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
              '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0')
-    $loop = "$Out\qa_di_lights.loop.hdr"
+    $loop = "$Out\qa_di_lights.loop.pfm"
     $c1 = Invoke-Shot ($diBase + @('--set', 'restirDi.enabled=0', '--frames', '16', '--hdr', $loop)) "$Out\qa_di_lights.loop.log"
-    $c2 = Invoke-Shot ($diBase + $raw + @('--frames', '16', '--sequence', "$Out\qa_di_lights.seq.json", '--seq-frames', '64',
-                                         '--hdr', "$Out\qa_di_lights.est.pfm", '--compare', $loop, '--metrics', "$Out\qa_di_lights.est.json")) "$Out\qa_di_lights.est.log"
+    $e = Invoke-DiSeeds ($diBase + $raw + @('--frames', '16')) $loop "$Out\qa_di_lights"
     $c3 = Invoke-Shot ($diBase + @('--frames', '48', '--hdr', "$Out\qa_di_lights.default.pfm", '--compare', $loop,
                                    '--metrics', "$Out\qa_di_lights.default.json")) "$Out\qa_di_lights.default.log"
-    $e = Read-Json "$Out\qa_di_lights.est.json"; $d = Read-Json "$Out\qa_di_lights.default.json"
-    if ($e) { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' ([math]::Round($e.meanLumRatio, 4)) '1+/-0.01' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($e.meanLumRatio - 1) -le 0.01)) ("relMSE {0:N4}" -f $e.relMSE) }
+    $d = Read-Json "$Out\qa_di_lights.default.json"
+    if ($e) { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' "meanLumRatio, mean of $($e.N) seeds" ([math]::Round($e.Mean, 4)) '1+/-0.01, seed sd<=0.015' (Status-For ([math]::Max($c1, $e.Code)) ([math]::Abs($e.Mean - 1) -le 0.01 -and $e.Sd -le 0.015)) ("sd {0:N4}, relMSE {1:N4}" -f $e.Sd, $e.RelMSE) }
+    else    { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
     if ($d) { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' ([math]::Round($d.meanLumRatio, 4)) 'record' (Status-For ([math]::Max($c1, $c3)) $true) ("relMSE {0:N4}" -f $d.relMSE) }
 
     # Long horizon: the default pipeline time-averaged over 512 frames after a 64-frame warm-up. ReSTIR's reuse
@@ -664,14 +695,11 @@ if ($Suites -contains 'glass') {
     $gp = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_point.luth'), '--width', '320', '--height', '240',
             '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'reflections.enabled=0',
             '--set', 'restirGi.enabled=0', '--set', 'postProcess.taaEnabled=0')
-    $gl = "$Out\qa_glass_point.loop.hdr"
+    $gl = "$Out\qa_glass_point.loop.pfm"
     $c1 = Invoke-Shot ($gp + @('--set', 'restirDi.enabled=0', '--frames', '16', '--hdr', $gl)) "$Out\qa_glass_point.loop.log"
-    $c2 = Invoke-Shot ($gp + @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
-                               '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0', '--frames', '16',
-                               '--sequence', "$Out\qa_glass_point.seq.json", '--seq-frames', '64', '--hdr', "$Out\qa_glass_point.est.pfm",
-                               '--compare', $gl, '--metrics', "$Out\qa_glass_point.est.json")) "$Out\qa_glass_point.est.log"
-    $e = Read-Json "$Out\qa_glass_point.est.json"
-    if ($e) { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' 'meanLumRatio' ([math]::Round($e.meanLumRatio, 4)) '1+/-0.01' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($e.meanLumRatio - 1) -le 0.01)) ("relMSE {0:N6}" -f $e.relMSE) }
+    $e = Invoke-DiSeeds ($gp + @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
+                                 '--set', 'restirDi.diSpecClamp=0', '--set', 'restirDi.boilingStrength=0', '--frames', '16')) $gl "$Out\qa_glass_point"
+    if ($e) { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' "meanLumRatio, mean of $($e.N) seeds" ([math]::Round($e.Mean, 4)) '1+/-0.01, seed sd<=0.015' (Status-For ([math]::Max($c1, $e.Code)) ([math]::Abs($e.Mean - 1) -le 0.01 -and $e.Sd -le 0.015)) ("sd {0:N4}, relMSE {1:N6}" -f $e.Sd, $e.RelMSE) }
     else    { Add-Row 'glass' 'qa_glass_point: DI estimator vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
 }
 
@@ -701,11 +729,14 @@ if ($Suites -contains 'area') {
                                              '--hdr', $fn)) "$Out\$name.nosp.log"
         foreach ($k in $afx.rois.$name.PSObject.Properties.Name) {
             $roi = ($afx.rois.$name.$k) -join ','
-            $p = ((& python $hdrStats $fp $roi) | ConvertFrom-Json).rois[0].meanLum
-            $e = ((& python $hdrStats $fe $roi) | ConvertFrom-Json).rois[0].meanLum
-            $l = ((& python $hdrStats $fl $roi) | ConvertFrom-Json).rois[0].meanLum
-            $n = ((& python $hdrStats $fn $roi) | ConvertFrom-Json).rois[0].meanLum
+            # A run that died (device loss) wrote no image: its rows go VOID instead of ending the whole script.
+            $lum = { param($f) if (Test-Path $f) { ((& python $hdrStats $f $roi) | ConvertFrom-Json).rois[0].meanLum } }
+            $p = & $lum $fp; $e = & $lum $fe; $l = & $lum $fl; $n = & $lum $fn
             $x = $afx.expected.$name.$k
+            if ($null -in @($p, $e, $l, $n) -or ($x -gt 0 -and $p -le 0)) {
+                Add-Row 'area' "$name.$k" 'all modes' $null 'images present' ("VOID(exit pt {0} est {1} loop {2} nosp {3})" -f $cp, $ce, $cl, $cn)
+                continue
+            }
             if ($x -le 0) {
                 # Behind the one-sided emitter: every mode must read black.
                 $mx = [math]::Max([math]::Max([math]::Max($p, $e), $l), $n)
@@ -720,7 +751,7 @@ if ($Suites -contains 'area') {
     }
     # Glossy metal under the rect: the LTC specular and ReSTIR against the path tracer, whole image.
     $gb = @($Project, '--scene', (Join-Path $sceneDir 'qa_area_glossy.luth'))
-    $gpt = "$Out\qa_area_glossy.pt.hdr"
+    $gpt = "$Out\qa_area_glossy.pt.pfm"
     $c1 = Invoke-Shot ($gb + @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
                                '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '256', '--hdr', $gpt)) "$Out\qa_area_glossy.pt.log"
     $c2 = Invoke-Shot ($gb + $aloop + @('--hdr', "$Out\qa_area_glossy.loop.pfm", '--compare', $gpt, '--metrics', "$Out\qa_area_glossy.loop.json")) "$Out\qa_area_glossy.loop.log"
@@ -940,8 +971,8 @@ if ($Suites -contains 'geometry') {
             foreach ($v in @(@{ Tag = 'lod0'; Set = 'geometry.forceLod=0' }, @{ Tag = 'auto'; Set = 'geometry.forceLod=-1' }, @{ Tag = 'lod2'; Set = 'geometry.forceLod=2' })) {
                 $dir = "$gDir\lod.$($s.Name).$($v.Tag)"
                 Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
-                $extra = @('--hdr', "$dir.hdr")
-                if ($v.Tag -ne 'lod0') { $extra += @('--compare', "$gDir\lod.$($s.Name).lod0.hdr", '--metrics', "$dir.json") }
+                $extra = @('--hdr', "$dir.pfm")
+                if ($v.Tag -ne 'lod0') { $extra += @('--compare', "$gDir\lod.$($s.Name).lod0.pfm", '--metrics', "$dir.json") }
                 $codes[$v.Tag] = Invoke-Shot (@($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight",
                                                 '--frames', '32', '--wind', 'off', '--set', $v.Set, '--sequence', "$dir.seq.json",
                                                 '--seq-frames', '2', '--seq-dump-ids', $dir) + $extra + $sceneCommon + $rasterOnly) "$dir.log"
@@ -971,16 +1002,17 @@ if ($Suites -contains 'geometry') {
             foreach ($s in $scenes) {
                 $common = @('--width', "$SceneWidth", '--height', "$SceneHeight", '--wind', 'off') + $sceneCommon + $rasterOnly
                 $refScene = Join-Path $refScenes $s.Scene
-                $ref32 = "$gDir\parity.$($s.Name).ref32.hdr"
+                # Float references: the reference build may predate PFM --compare, so its own floor is scored here.
+                $ref32 = "$gDir\parity.$($s.Name).ref32.pfm"; $ref33 = "$gDir\parity.$($s.Name).ref33.pfm"
                 $null = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '8', '--shot', "$gDir\parity.$($s.Name).refwarm.png") + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
                 $p1 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '32', '--hdr', $ref32) + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
-                $p2 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '33', '--hdr', "$gDir\parity.$($s.Name).ref33.hdr",
-                                                             '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).floor.json") + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
+                $p2 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '33', '--hdr', $ref33) + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
                 $c3 = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--frames', '32', '--set', 'geometry.forceLod=0',
                                      '--hdr', "$gDir\parity.$($s.Name).new.hdr", '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).new.json") + $common) "$gDir\parity.$($s.Name).new.log"
                 $c4 = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--frames', '32', '--set', 'geometry.forceLod=2',
                                      '--hdr', "$gDir\parity.$($s.Name).lod2.hdr", '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).lod2.json") + $common) "$gDir\parity.$($s.Name).lod2.log"
-                $fl = Read-Json "$gDir\parity.$($s.Name).floor.json"; $nw = Read-Json "$gDir\parity.$($s.Name).new.json"; $l2 = Read-Json "$gDir\parity.$($s.Name).lod2.json"
+                $fl = if ((Test-Path $ref32) -and (Test-Path $ref33)) { (& python $hdrStats --compare $ref33 $ref32) | ConvertFrom-Json } else { $null }
+                $nw = Read-Json "$gDir\parity.$($s.Name).new.json"; $l2 = Read-Json "$gDir\parity.$($s.Name).lod2.json"
                 if (-not ($fl -and $nw -and $l2)) { Missing-Row "parity: $($s.Name)"; continue }
                 $code = [math]::Max([math]::Max($p1.ExitCode, $p2.ExitCode), $c3)
                 Add-Row 'geometry' "parity: $($s.Name) LOD 0 vs reference build" 'relMSE' ([math]::Round($nw.relMSE, 5)) '<=1e-3, lum 1+/-0.01' (Status-For $code ($nw.relMSE -le 1e-3 -and [math]::Abs($nw.meanLumRatio - 1) -le 0.01)) ("lum ratio {0:N4}; floor (ref +1 frame) {1:N5}" -f $nw.meanLumRatio, $fl.relMSE)
@@ -1021,7 +1053,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $scene = Join-Path $testScenes $s.Scene
         $base  = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sceneCommon
-        $ref   = "$Out\$($s.Name).pt.hdr"
+        $ref   = "$Out\$($s.Name).pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref,
                                      '--shot', "$Out\$($s.Name).pt.png")) "$Out\$($s.Name).pt.log"
         $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
@@ -1052,7 +1084,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
         $sets = @(); foreach ($kv in $iso.Set) { $sets += @('--set', $kv) }
         $tag  = "$($s.Name).only-$($iso.Tag)"
         $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets + $sceneCommon
-        $ref  = "$Out\$tag.pt.hdr"
+        $ref  = "$Out\$tag.pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref)) "$Out\$tag.pt.log"
         $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$tag.json")) "$Out\$tag.raster.log"
