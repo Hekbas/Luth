@@ -133,6 +133,8 @@ namespace Luth
                         if (!meta.Load(metaPath)) return;
                         auto& ts = meta.GetTypeSettings();
                         ts["generate_mipmaps"] = m_GenerateMipmaps;
+                        // The combo edits both axes; a per-axis source sampler survives only while it is left alone.
+                        if (ts.value("wrap_mode", 0) != m_WrapMode) ts.erase("wrap_mode_v");
                         ts["wrap_mode"] = m_WrapMode;
                         ts["filter_min"] = m_MinFilter;
                         ts["filter_mag"] = m_MagFilter;

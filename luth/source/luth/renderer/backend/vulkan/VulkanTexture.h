@@ -79,6 +79,7 @@ namespace Luth
         u32 m_Depth = 1;   // > 1 selects VK_IMAGE_TYPE_3D + VK_IMAGE_VIEW_TYPE_3D paths
         TextureFormat m_Format;
         TextureWrapMode m_WrapMode = TextureWrapMode::Repeat;
+        TextureWrapMode m_WrapModeV = TextureWrapMode::Repeat;   // differs from U only for a per-axis source sampler
         TextureFilterMode m_MinFilter = TextureFilterMode::Linear, m_MagFilter = TextureFilterMode::Linear;
 
         u32 m_MipLevels = 1;

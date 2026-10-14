@@ -81,7 +81,9 @@ namespace Luth
 
     VKTexture::VKTexture(u32 width, u32 height, TextureFormat format, const void* data, const TextureSettings& settings)
         : m_Width(width), m_Height(height), m_Format(format),
-          m_WrapMode(settings.WrapMode), m_MinFilter(settings.MinFilter), m_MagFilter(settings.MagFilter)
+          m_WrapMode(settings.WrapMode),
+          m_WrapModeV(settings.SeparateWrapV ? settings.WrapModeV : settings.WrapMode),
+          m_MinFilter(settings.MinFilter), m_MagFilter(settings.MagFilter)
     {
         if (settings.GenerateMipmaps && data && !IsDepthFormat(format))
             m_MipLevels = static_cast<u32>(std::floor(std::log2(std::max(m_Width, m_Height)))) + 1;
@@ -93,7 +95,9 @@ namespace Luth
     VKTexture::VKTexture(u32 width, u32 height, TextureFormat format, const void* data, u64 sizeBytes,
                          u32 mipLevels, const TextureSettings& settings)
         : m_Width(width), m_Height(height), m_Format(format),
-          m_WrapMode(settings.WrapMode), m_MinFilter(settings.MinFilter), m_MagFilter(settings.MagFilter),
+          m_WrapMode(settings.WrapMode),
+          m_WrapModeV(settings.SeparateWrapV ? settings.WrapModeV : settings.WrapMode),
+          m_MinFilter(settings.MinFilter), m_MagFilter(settings.MagFilter),
           m_MipLevels(mipLevels), m_UploadBytes(sizeBytes)
     {
         CreateImage(data);
@@ -416,7 +420,7 @@ namespace Luth
         samplerInfo.magFilter = ToVkFilter(m_MagFilter);
         samplerInfo.minFilter = ToVkFilter(m_MinFilter);
         samplerInfo.addressModeU = vkWrap;
-        samplerInfo.addressModeV = vkWrap;
+        samplerInfo.addressModeV = ToVkWrapMode(m_WrapModeV);
         samplerInfo.addressModeW = vkWrap;
         samplerInfo.anisotropyEnable = VK_TRUE;
         samplerInfo.maxAnisotropy = VulkanContext::Get().GetPhysicalDeviceProperties().limits.maxSamplerAnisotropy;

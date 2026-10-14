@@ -62,6 +62,32 @@ namespace Luth::TextureBaker
 
     static u8 ToByte(float v) { return static_cast<u8>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); }
 
+    // One spec-gloss -> metal-rough solve in linear light: base colour blends the diffuse and specular readings
+    // by metallic squared (glTF appendix). Shared by the map bake and factor-only materials.
+    static void SolveSpecGlossTexel(float dr, float dg, float db, float sr, float sg, float sb,
+                                    float outBase[3], float& outMetallic)
+    {
+        const float eps = 1e-4f;
+        const float oneMinusSpec = 1.0f - std::max(sr, std::max(sg, sb));
+        const float metallic = SolveMetallic(Luma(dr, dg, db), Luma(sr, sg, sb), oneMinusSpec);
+        auto fromDiffuse = [&](float d) { return d * oneMinusSpec / (1.0f - 0.04f) / std::max(1.0f - metallic, eps); };
+        auto fromSpec    = [&](float s) { return (s - 0.04f * (1.0f - metallic)) / std::max(metallic, eps); };
+        const float t = metallic * metallic;
+        outBase[0] = fromDiffuse(dr) * (1.0f - t) + fromSpec(sr) * t;
+        outBase[1] = fromDiffuse(dg) * (1.0f - t) + fromSpec(sg) * t;
+        outBase[2] = fromDiffuse(db) * (1.0f - t) + fromSpec(sb) * t;
+        outMetallic = metallic;
+    }
+
+    void SolveSpecGlossFactors(const SpecGlossInputs& in, float outBaseColor[4], float& outMetallic, float& outRoughness)
+    {
+        SolveSpecGlossTexel(in.diffuseFactor[0], in.diffuseFactor[1], in.diffuseFactor[2],
+                            in.specularFactor[0], in.specularFactor[1], in.specularFactor[2], outBaseColor, outMetallic);
+        for (int i = 0; i < 3; ++i) outBaseColor[i] = std::clamp(outBaseColor[i], 0.0f, 1.0f);
+        outBaseColor[3] = in.diffuseFactor[3];
+        outRoughness = std::clamp(1.0f - in.glossinessFactor, 0.0f, 1.0f);
+    }
+
     UUID BakeMetalRough(const fs::path& outDir, const std::string& baseName,
                         const fs::path& roughnessSrc, const UUID& roughnessUuid,
                         const fs::path& metalnessSrc, const UUID& metalnessUuid)
@@ -125,7 +151,6 @@ namespace Luth::TextureBaker
 
         std::vector<u8> baseOut(static_cast<size_t>(w) * h * 4u);
         std::vector<u8> mrOut(static_cast<size_t>(w) * h * 4u);
-        const float eps = 1e-4f;
 
         // KHR_materials_pbrSpecularGlossiness: diffuse and specular RGB are sRGB-encoded, factors and alpha
         // (opacity, gloss) linear. Solve in linear light; the baked baseColor is re-encoded (Color role).
@@ -145,16 +170,11 @@ namespace Luth::TextureBaker
                 db *= lut[diff[px + 2]]; da *= diff[px + 3] / 255.0f;
             }
 
-            const float oneMinusSpec = 1.0f - std::max(sr, std::max(sgc, sb));
-            const float metallic = SolveMetallic(Luma(dr, dg, db), Luma(sr, sgc, sb), oneMinusSpec);
-
-            auto fromDiffuse = [&](float d) { return d * oneMinusSpec / (1.0f - 0.04f) / std::max(1.0f - metallic, eps); };
-            auto fromSpec    = [&](float s) { return (s - 0.04f * (1.0f - metallic)) / std::max(metallic, eps); };
-            const float t = metallic * metallic;
-
-            baseOut[px + 0] = toSrgbByte(fromDiffuse(dr) * (1.0f - t) + fromSpec(sr) * t);
-            baseOut[px + 1] = toSrgbByte(fromDiffuse(dg) * (1.0f - t) + fromSpec(sgc) * t);
-            baseOut[px + 2] = toSrgbByte(fromDiffuse(db) * (1.0f - t) + fromSpec(sb) * t);
+            float base[3], metallic = 0.0f;
+            SolveSpecGlossTexel(dr, dg, db, sr, sgc, sb, base, metallic);
+            baseOut[px + 0] = toSrgbByte(base[0]);
+            baseOut[px + 1] = toSrgbByte(base[1]);
+            baseOut[px + 2] = toSrgbByte(base[2]);
             baseOut[px + 3] = ToByte(da);
 
             mrOut[px + 0] = 255u;

@@ -32,14 +32,25 @@ namespace Luth
         std::string Reason;
     };
 
+    // A texture bound by naming convention rather than by the source file: a guess the user should be able to see.
+    struct AutoBoundTexture
+    {
+        std::string MaterialName;
+        fs::path    MaterialPath;
+        fs::path    TexturePath;
+        MapType     Type = MapType::Diffuse;
+    };
+
     struct ImportReport
     {
         fs::path ModelPath;
         std::vector<UnresolvedTexture> Unresolved;
         std::vector<DegradedTexture> Degraded;
+        std::vector<AutoBoundTexture> AutoBound;
 
         bool HasUnresolved() const { return !Unresolved.empty(); }
         bool HasDegraded()   const { return !Degraded.empty(); }
-        void Clear() { ModelPath.clear(); Unresolved.clear(); Degraded.clear(); }
+        bool HasAutoBound()  const { return !AutoBound.empty(); }
+        void Clear() { ModelPath.clear(); Unresolved.clear(); Degraded.clear(); AutoBound.clear(); }
     };
 }
