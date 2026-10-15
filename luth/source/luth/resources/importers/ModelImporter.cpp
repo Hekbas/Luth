@@ -1053,26 +1053,57 @@ namespace Luth
 
         // Source sampler -> the texture's .meta (wrap_mode = U, wrap_mode_v, filters), stamped once and marked
         // sampler_imported so a later inspector edit survives reimport (RefreshMaterials re-stamps). A default
-        // sampler writes nothing, so a plain texture's .meta and artifact stay untouched.
-        auto StampSampler = [&](const Resolved& t, const SourceSampler& s) {
-            if (!t.uuid.IsValid() || t.path.empty()) return;
+        // sampler writes nothing, so a plain texture's .meta and artifact stay untouched. Samplers live per image,
+        // so an image the source samples two ways gets a copy per extra sampler (<stem>_s<key>, beside the model's
+        // textures): the first reference keeps the original.
+        auto StampSampler = [&](Resolved t, const SourceSampler& s) -> Resolved {
+            if (!t.uuid.IsValid() || t.path.empty()) return t;
             auto [it, first] = ctx.SamplerByTexture.try_emplace(t.uuid, s.Key());
             if (!first)
             {
-                if (it->second != s.Key())
-                    Degrade("'" + t.path.filename().string() + "' sampled with two samplers; the first is kept");
-                return;
+                if (it->second == s.Key()) return t;
+                char tag[16];
+                std::snprintf(tag, sizeof(tag), "_s%04x", s.Key());
+                const fs::path variant = ctx.TextureDir / (t.path.stem().string() + tag + t.path.extension().string());
+                std::error_code ec;
+                if (!fs::exists(variant) || fs::last_write_time(variant, ec) < fs::last_write_time(t.path, ec))
+                {
+                    fs::create_directories(ctx.TextureDir, ec);
+                    fs::copy_file(t.path, variant, fs::copy_options::overwrite_existing, ec);
+                    if (ec) { Degrade("'" + t.path.filename().string() + "' sampled two ways; copy failed, first sampler kept"); return t; }
+                }
+                // The copy inherits the original's role (the original's .meta may carry a stamped one).
+                MetaFile src(t.uuid);
+                const bool hasSrcMeta = src.Load(t.path.string() + ".meta");
+                Resolved v;
+                v.uuid = AssetDatabase::GetOrCreateUUID(variant, AssetType::Texture);
+                v.path = variant;
+                v.uv   = t.uv;
+                if (hasSrcMeta && src.GetTypeSettings().contains("role"))
+                {
+                    MetaFile vm(v.uuid);
+                    vm.Load(variant.string() + ".meta");
+                    if (!vm.GetTypeSettings().contains("role"))
+                    {
+                        vm.GetTypeSettings()["role"] = src.GetTypeSettings()["role"];
+                        vm.Save(variant.string() + ".meta");
+                    }
+                }
+                LH_LOG(Assets, info, "ModelImporter: '{0}' sampled two ways; second sampler on copy {1}",
+                    t.path.filename().string(), variant.filename().string());
+                ctx.SamplerByTexture.try_emplace(v.uuid, s.Key());
+                t = v;
             }
-            if (s.IsDefault()) return;
+            if (s.IsDefault()) return t;
             fs::path metaPath = t.path.string() + ".meta";
             MetaFile meta(t.uuid);
             meta.Load(metaPath);
             auto& ts = meta.GetTypeSettings();
-            if (ts.value("sampler_imported", false) && !ctx.RefreshMaterials) return;
+            if (ts.value("sampler_imported", false) && !ctx.RefreshMaterials) return t;
             if (ts.value("wrap_mode", 0) == s.WrapU && ts.value("wrap_mode_v", ts.value("wrap_mode", 0)) == s.WrapV
                 && ts.value("filter_min", 0) == s.MinFilter && ts.value("filter_mag", 0) == s.MagFilter
                 && ts.value("sampler_imported", false))
-                return;
+                return t;
             ts["wrap_mode"]   = s.WrapU;
             ts["wrap_mode_v"] = s.WrapV;
             ts["filter_min"]  = s.MinFilter;
@@ -1082,6 +1113,7 @@ namespace Luth
             fs::path artifact = AssetDatabase::GetArtifactPath(t.uuid);
             if (fs::exists(artifact)) fs::remove(artifact);
             AssetManager::RequestReload(t.uuid);
+            return t;
         };
 
         auto ResolveSlot = [&](aiTextureType aiType, MapType reportType) -> Resolved {
@@ -1120,8 +1152,7 @@ namespace Luth
                 && (xf.mScaling.x != 1.0f || xf.mScaling.y != 1.0f || xf.mRotation != 0.0f
                     || xf.mTranslation.x != 0.0f || xf.mTranslation.y != 0.0f))
                 Degrade("texture transform ignored (KHR_texture_transform unsupported)");
-            StampSampler(t, ReadSampler(aiMat, aiType));
-            return t;
+            return StampSampler(t, ReadSampler(aiMat, aiType));
         };
 
         auto AddNode = [&](MapType luthType, const Resolved& t) {

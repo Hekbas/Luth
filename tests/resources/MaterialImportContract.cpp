@@ -190,11 +190,14 @@ TEST_CASE("Material import: glTF extensions, normal scale, occlusion strength an
                                       { "metallicFactor", 0.5 }, { "roughnessFactor", 0.25 } } },
           { "normalTexture", { { "index", 0 }, { "scale", 0.3 } } },
           { "occlusionTexture", { { "index", 1 }, { "strength", 0.6 } } } },
+        // Same image as Textured's base colour, default sampler: samplers are per image, so it gets a copy.
+        { { "name", "SameImageRepeat" }, { "pbrMetallicRoughness", { { "baseColorTexture", { { "index", 4 } } } } } },
     };
     const nlohmann::json extra = {
         { "images",   { { { "uri", "nrm.png" } }, { { "uri", "occ.png" } }, { { "uri", "mr.png" } }, { { "uri", "base.png" } } } },
         { "samplers", { { { "wrapS", 33071 }, { "wrapT", 33648 }, { "magFilter", 9728 }, { "minFilter", 9984 } } } },
-        { "textures", { { { "source", 0 } }, { { "source", 1 } }, { { "source", 2 } }, { { "source", 3 }, { "sampler", 0 } } } },
+        { "textures", { { { "source", 0 } }, { { "source", 1 } }, { { "source", 2 } }, { { "source", 3 }, { "sampler", 0 } },
+                        { { "source", 3 } } } },
     };
     const fs::path src = dir.path / "contract.gltf";
     { std::ofstream(src) << GltfWithMaterials(materials, extra); }
@@ -230,6 +233,13 @@ TEST_CASE("Material import: glTF extensions, normal scale, occlusion strength an
     MetaFile nrm(UUID::Invalid());
     REQUIRE(nrm.Load(dir.path / "nrm.png.meta"));
     CHECK_FALSE(nrm.GetTypeSettings().contains("sampler_imported"));   // default sampler writes nothing
+
+    const nlohmann::json same = ReadJson(mats / "SameImageRepeat.mat");
+    REQUIRE(same["textures"].size() == 1);
+    const fs::path copy = AssetDatabase::GetMetadata(UUID::FromString(same["textures"][0]["uuid"].get<std::string>())).Path;
+    CHECK(copy.parent_path().filename() == "contract_Textures");
+    CHECK(copy.stem().string().rfind("base_s", 0) == 0);
+    CHECK(fs::exists(copy));
 }
 
 TEST_CASE("Material import: glTF spec-gloss without maps solves the factors; a specular map is not spec-gloss [smoke]")
