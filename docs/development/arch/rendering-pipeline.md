@@ -90,6 +90,10 @@
 > `Material`, persisted in the `.mat` `"graph"` key) whose **derivative-free vocabulary** makes the same generated body
 > valid in both tiers. invariant: raster == RT by construction — any new node type must stay gradient-free (no ddx /
 > screen-space ops), or it must split the tiers explicitly.
+> **glTF channel contract.** The decode follows glTF: metallic/roughness factors multiply the metal-rough texel (G, B);
+> `surfaceExt.z` scales the normal map's tangent XY (`normalTexture.scale`) before the basis; `surfaceExt.w` blends the
+> occlusion texel toward 1 (`occlusionTexture.strength`). `.mat` v3: a v1/v2 file with a metal-rough map loads at factor 1,
+> the value its texel-replaces-factor decode rendered. Gated by `reference.ps1 -Suites materials`.
 >
 > `MaterialGraphCodegen` lowers the graph (canonical DFS post-order, all-float4 SSA) to a **value-free** module +
 > consumers under `<project>/Library/Generated/shaders/`, keyed by an FNV-1a **structure hash** of the canonical source:

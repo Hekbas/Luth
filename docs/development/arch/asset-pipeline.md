@@ -77,7 +77,8 @@ Per frame (project loaded, main thread, before stage dispatch):
 - An existing sidecar always owns the UUID. A corrupt one is rewritten with its recovered UUID, or kept as
   `.meta.bad` (and a new UUID minted) when none is recoverable. Writes are tmp + rename.
 - `type_settings` drives importer behavior. Per-type default keys live in `MetaFile::SetDefaultTypeSettings`
-  (texture: `generate_mipmaps`, `compression`, `compression_quality`, `wrap_mode`, `filter_min`, `filter_mag`;
+  (texture: `generate_mipmaps`, `compression`, `compression_quality`, `wrap_mode`, `filter_min`, `filter_mag`; a
+  source sampler adds `wrap_mode_v` (V wrap when it differs from U) and `sampler_imported`;
   model: `import_normals`, `import_tangents`, `optimize_mesh`, `scale_factor`, `up_axis`, `bake_axis_conversion`,
   `skin_mesh_transform`, `physics_bake`; shader: `hot_reload`, `optimization_level`). TextureImporter adds `role` /
   `role_inferred`; a baked map carries `bake` (its recipe).
@@ -258,6 +259,19 @@ creation is main thread only.
   exact-local (direct, filename in parent, common sibling dirs, recursive, extension swap, case-insensitive) to
   project-wide (exact filename, stem, fuzzy) through `ProjectTextureIndex`. `ConventionAutoBind` binds textures to a
   material the source exported bare, by material or model name plus a role suffix.
+- **Auto-bind rule.** `ConventionAutoBind` never runs on glTF (its bindings are explicit); elsewhere it needs the
+  material's name in the texture stem (the model's name stands in only for a single-material model), and every binding
+  it makes is listed in `ImportReport::AutoBound`.
+- **glTF material keys.** Factors (multiplied with their maps in the decode), `KHR_materials_ior` -> `ior`,
+  `_transmission` + `_volume` -> `transmission`, `thickness`, `thinWalled` (no volume = thin), `attenuation`,
+  `_clearcoat` -> `clearcoat`, `clearcoat_roughness`, `_specular` -> `specular` (factor x colour luminance),
+  `_emissive_strength`, `normalTexture.scale` -> `normal_scale`, `occlusionTexture.strength` -> `occlusion_strength`.
+  Extension textures and `KHR_texture_transform` are not supported and land in the report as degraded. Spec-gloss is
+  converted only for `KHR_materials_pbrSpecularGlossiness` (factor-only materials by the same solve on constants) or a
+  specular map named as gloss; any other specular map is reported, never folded into the base colour.
+- **Samplers.** A glTF sampler is stamped into the texture's `.meta` (per-axis wrap, nearest/linear filters) once
+  (`sampler_imported`; a later inspector edit survives reimport). Samplers are per image, so an image the source samples
+  two ways gets a copy per extra sampler (`<stem>_s<key>` in `<model>_Textures/`).
 - **Report.** `ImportReport` lists unresolved and degraded textures; the editor's remap dialog reads it and re-runs the
   import with user-picked paths.
 - **Bakes.** `TextureBaker` packs separate roughness + metalness maps into one metal-rough map, or converts
