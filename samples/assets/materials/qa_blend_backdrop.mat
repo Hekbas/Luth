@@ -1,0 +1,26 @@
+{
+ "version": 3,
+ "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+ "render_mode": 0,
+ "alpha_cutoff": 0.5,
+ "blend_src": 2,
+ "blend_dst": 3,
+ "alpha_from_diffuse": 0,
+ "cull_mode": 2,
+ "color": [
+  0.0,
+  0.0,
+  0.0,
+  1.0
+ ],
+ "emissive": [
+  1.0,
+  1.0,
+  1.0,
+  1.0
+ ],
+ "metalness": 0.0,
+ "roughness": 1.0,
+ "specular": 0.0,
+ "textures": []
+}

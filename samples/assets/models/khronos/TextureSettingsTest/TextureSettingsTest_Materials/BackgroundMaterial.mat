@@ -1,0 +1,15 @@
+{
+    "alpha_cutoff": 0.5,
+    "color": [
+        0.0891927033662796,
+        0.17925620079040527,
+        0.6399999856948853,
+        1.0
+    ],
+    "metalness": 0.0,
+    "render_mode": 0,
+    "roughness": 0.8999999761581421,
+    "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+    "textures": [],
+    "version": 2
+}

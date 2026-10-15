@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | temporal | scenes | geometry
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | temporal | scenes | geometry | materials
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -595,6 +595,104 @@ if ($Suites -contains 'history') {
     $quiet = @($st.seq.resets | Where-Object { $_ -ne 0 }).Count
     Add-Row 'history' 'survival: static view' 'renders with a reset / temporal CoV' ("{0} / {1:N4}" -f $quiet, $cs) '0 resets' (Status-For $st.code ($quiet -eq 0))
     Add-Row 'history' 'survival: control (reset every render)' 'temporal CoV' ([math]::Round($cc, 4)) ('>={0:N4} (2x static)' -f (2 * $cs)) (Status-For $stc.code ($cc -ge 2 * $cs))
+}
+
+# ---- Material import contract (Khronos sample models + blend coverage) ----
+# Each gate reads what an importer or the material decode must get right from a glTF: factor x texture, tangent
+# handedness, per-axis samplers, IOR + KHR_materials_specular, clearcoat, emissive strength, and blend coverage in
+# both tiers. Fixtures: samples/assets/models/khronos (ATTRIBUTION.md) and make_blend_fixtures.py. ROIs assume 512x384.
+if ($Suites -contains 'materials') {
+    $mw = @('--width', '512', '--height', '384', '--env', $uniformEnv)
+    $bt = @{ raster = @('--set', 'renderMode=0', '--frames', '32'); pt = @('--reference', '--frames', '4', '--spp', '128') }
+    $cam = @('--camera', '0,0,5.4419,0,0,0,30')
+    function Shot-Mat([string] $tag, [string] $scene, [string[]] $extra) {
+        $f = "$Out\mat_$tag.pfm"
+        $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$scene.luth")) + $mw + $extra + @('--hdr', $f)) "$Out\mat_$tag.log"
+        return @{ File = $f; Code = $c }
+    }
+    function Rgb([string] $file, [string[]] $list) {
+        $j = (& python $hdrStats $file @list) | ConvertFrom-Json
+        return @($j.rois | ForEach-Object { , @($_.meanRgb) })
+    }
+    function Lum($c) { return 0.2126 * $c[0] + 0.7152 * $c[1] + 0.0722 * $c[2] }
+
+    # Factor x texture: the probe is the tangent-test material with metallic factor 0 over a map with metal in B.
+    $p = Shot-Mat 'factor_probe' 'khronos_FactorProbe' ($cam + @('--shade', '14', '--frames', '16'))
+    $q = Shot-Mat 'factor_ctrl' 'khronos_NormalTangentMirrorTest' ($cam + @('--shade', '14', '--frames', '16'))
+    $r = (Rgb $p.File @('0.645,0.47,0.12'))[0][0] / [math]::Max((Rgb $q.File @('0.645,0.47,0.12'))[0][0], 1e-9)
+    Add-Row 'materials' 'factor x metal-rough map' 'probe/control metallic' ([math]::Round($r, 3)) '<0.5' (Status-For ([math]::Max($p.Code, $q.Code)) ($r -lt 0.5)) 'metallic factor 0 must zero the map (1 = factor ignored)'
+
+    # Tangent handedness: each tile's normal gradient (right-left X, top-bottom Y) matches the Geometry tile's.
+    $n = Shot-Mat 'tangent_normals' 'khronos_NormalTangentMirrorTest' ($cam + @('--shade', '3', '--frames', '16'))
+    $worst = 0.0
+    foreach ($block in @(@(0.270, 0.328, 0.387, 0.447), @(0.555, 0.613, 0.672, 0.730))) {
+        foreach ($v in 0.286, 0.383, 0.479, 0.573, 0.669) {
+            $g = @()
+            foreach ($u in $block) {
+                $s = Rgb $n.File @(('{0},{1},0.007' -f ($u + 0.009), $v), ('{0},{1},0.007' -f ($u - 0.009), $v),
+                                   ('{0},{1},0.007' -f $u, ($v - 0.012)), ('{0},{1},0.007' -f $u, ($v + 0.012)))
+                $g += , @(($s[0][0] - $s[1][0]), ($s[2][1] - $s[3][1]))
+            }
+            $den = [math]::Abs($g[0][0]) + [math]::Abs($g[0][1])
+            for ($k = 1; $k -lt 4; $k++) {
+                $e = ([math]::Abs($g[$k][0] - $g[0][0]) + [math]::Abs($g[$k][1] - $g[0][1])) / [math]::Max($den, 1e-9)
+                $worst = [math]::Max($worst, $e)
+            }
+        }
+    }
+    Add-Row 'materials' 'tangent mirror (NormalTangentMirrorTest)' 'worst tile gradient error' ([math]::Round($worst, 3)) '<0.25' (Status-For $n.Code ($worst -lt 0.25)) 'mirrored UV tiles vs the geometry tile (a flip reads ~2)'
+
+    # Samplers: every Test cell matches its Sample-pass cell (green check), clamp and mirror per axis included.
+    $t = Shot-Mat 'samplers' 'khronos_TextureSettingsTest' ($cam + @('--frames', '32', '--set', 'renderMode=0'))
+    $rowsV = [ordered]@{ 'clamp s' = 0.427; 'clamp t' = 0.497; 'repeat s' = 0.566; 'repeat t' = 0.635; 'mirror s' = 0.705; 'mirror t' = 0.774 }
+    foreach ($k in $rowsV.Keys) {
+        $s = Rgb $t.File @(('0.521,{0},0.018' -f $rowsV[$k]), ('0.630,{0},0.018' -f $rowsV[$k]))
+        $d = [math]::Abs([math]::Log(($s[0][1] / [math]::Max($s[0][0], 1e-9)) / ($s[1][1] / [math]::Max($s[1][0], 1e-9))))
+        Add-Row 'materials' "sampler $k (TextureSettingsTest)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $t.Code ($d -lt 0.25)) 'red X = the sampler was not imported'
+    }
+
+    # IOR + KHR_materials_specular on black dielectrics (reflection only): IOR 1 reflects nothing; specular 0.25 is a quarter of 1.
+    $i = Shot-Mat 'ior' 'khronos_IORTestGrid' ($cam + @('--frames', '64', '--set', 'renderMode=0'))
+    $s = Rgb $i.File @('0.51,0.743,0.03', '0.51,0.545,0.03', '0.43,0.545,0.03')
+    $r1 = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9); $r2 = (Lum $s[2]) / [math]::Max((Lum $s[1]), 1e-9)
+    Add-Row 'materials' 'IOR 1.0 vs 1.5 (IORTestGrid)' 'reflectance ratio' ([math]::Round($r1, 3)) '<0.05' (Status-For $i.Code ($r1 -lt 0.05)) 'F0 = 0 at IOR 1 (1 = IOR not imported)'
+    Add-Row 'materials' 'specular 0.25 vs 1 (IORTestGrid)' 'reflectance ratio' ([math]::Round($r2, 3)) '0.25+/-0.08' (Status-For $i.Code ([math]::Abs($r2 - 0.25) -le 0.08)) 'KHR_materials_specular factor'
+
+    # Clearcoat: the coated column reflects more than its base layer.
+    $c = Shot-Mat 'clearcoat' 'khronos_ClearCoatTest' ($cam + @('--frames', '64', '--set', 'renderMode=0'))
+    $s = Rgb $c.File @('0.586,0.243,0.022', '0.5,0.243,0.022')
+    $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+    Add-Row 'materials' 'clearcoat (ClearCoatTest simple)' 'coated/base lum' ([math]::Round($r, 3)) '>1.10' (Status-For $c.Code ($r -gt 1.10)) '1 = clearcoat not imported'
+
+    # Emissive strength 1, 2, 4, 8, 16: each cube twice the previous one.
+    $e = Shot-Mat 'emissive' 'khronos_EmissiveStrengthTest' (@('--camera', '-1.8648,2.0979,4.6621,0,0,0,30', '--frames', '32',
+                                                             '--set', 'renderMode=0', '--set', 'harness.sun=0', '--set', 'harness.sky=0'))
+    $s = Rgb $e.File @('0.305,0.49,0.02', '0.40,0.465,0.02', '0.50,0.445,0.02', '0.59,0.43,0.02', '0.68,0.415,0.02')
+    $worst = 0.0
+    for ($k = 1; $k -lt 5; $k++) { $worst = [math]::Max($worst, [math]::Abs((Lum $s[$k]) / [math]::Max((Lum $s[$k - 1]), 1e-9) - 2)) }
+    Add-Row 'materials' 'emissive strength ladder' 'worst |step ratio - 2|' ([math]::Round($worst, 3)) '<0.25' (Status-For $e.Code ($worst -lt 0.25)) 'KHR_materials_emissive_strength'
+
+    # Alpha cutoff 0.25 / default 0.5 / 0.75 (AlphaBlendModeTest): the gradient bar is cut exactly at its green arrow, in
+    # both tiers. Bar texels read G/R > 1.3, the wall behind < 1.1; 12 px either side of the arrow is 0.12 of the bar.
+    foreach ($mode in 'raster', 'pt') {
+        $ab = Shot-Mat "cutoff_$mode" 'khronos_AlphaBlendModeTest' (@('--camera', '0,1.7977,5.1363,0,0.05,0,14') + $bt[$mode])
+        foreach ($cut in @(@{ C = '0.25'; U = 0.518; Y = 185 }, @{ C = '0.5'; U = 0.713; Y = 209 }, @{ C = '0.75'; U = 0.908; Y = 234 })) {
+            $s = Rgb $ab.File @(('{0},{1},0.015' -f $cut.U, (($cut.Y - 12) / 384)), ('{0},{1},0.015' -f $cut.U, (($cut.Y + 12) / 384)))
+            $above = $s[0][1] / [math]::Max($s[0][0], 1e-9); $below = $s[1][1] / [math]::Max($s[1][0], 1e-9)
+            Add-Row 'materials' ("alpha cutoff {0} ({1})" -f $cut.C, $mode) 'G/R above | below arrow' ('{0:N2} | {1:N2}' -f $above, $below) '<1.1 | >1.3' (Status-For $ab.Code ($above -lt 1.1 -and $below -gt 1.3)) 'mask edge at the glTF alphaCutoff'
+        }
+    }
+
+    # Blend coverage, closed form: a black blended panel passes (1 - alpha) of an emissive backdrop in both tiers.
+    foreach ($mode in 'raster', 'pt') {
+        $b = Shot-Mat "blend_$mode" 'qa_blend_coverage' (@('--set', 'harness.sky=0', '--set', 'harness.sun=0') + $bt[$mode])
+        $s = Rgb $b.File @('0.294,0.5,0.1', '0.706,0.5,0.1', '0.5,0.15,0.08')
+        $bg = [math]::Max((Lum $s[2]), 1e-9)
+        foreach ($a in @(@{ A = 0.3; I = 0 }, @{ A = 0.7; I = 1 })) {
+            $v = (Lum $s[$a.I]) / $bg
+            Add-Row 'materials' ("blend alpha {0} ({1})" -f $a.A, $mode) 'transmitted/backdrop' ([math]::Round($v, 4)) ('{0}+/-0.02' -f (1 - $a.A)) (Status-For $b.Code ([math]::Abs($v - (1 - $a.A)) -le 0.02)) '0 = blended surface rendered opaque'
+        }
+    }
 }
 
 # ---- Reference scenes ----

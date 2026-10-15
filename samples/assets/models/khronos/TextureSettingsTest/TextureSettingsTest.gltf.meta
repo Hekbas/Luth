@@ -1,0 +1,22 @@
+{
+    "dependencies": [],
+    "type_settings": {
+        "auto_detect_texture_roles": true,
+        "bake_axis_conversion": true,
+        "convention_auto_bind": true,
+        "extract_clips_as_separate_assets": true,
+        "import_cameras": true,
+        "import_lights": true,
+        "import_normals": true,
+        "import_tangents": false,
+        "mark_deformable": false,
+        "optimize_mesh": false,
+        "physics_bake": 0,
+        "refresh_materials_on_reimport": true,
+        "scale_factor": 1.0,
+        "skin_mesh_transform": 0,
+        "up_axis": -1
+    },
+    "version": 1,
+    "uuid": "b197bd4c-5060-4d69-ab1b-750839d15daa"
+}
