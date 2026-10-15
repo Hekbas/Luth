@@ -90,8 +90,13 @@ GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint prim
     GlassCrossing c; c.T = float3(1.0); c.sigma = float3(0.0); c.pathRatio = 1.0; c.volume = false; c.entering = false;
     GtGeomEntry ge = alpha.GeomTable()[customIndex];
     GPUMaterialData m = alpha.MaterialAt(ge.materialSlot);
-    float tw = saturate(m.transmission) * (1.0 - saturate(m.metalness));
     if (m.transmission <= 0.0) return c;
+    // Metallic as the surface decode reads it: the factor times the metal-rough texel (B) when a map is bound.
+    float metal = m.metalness;
+    if ((m.flags & FLAG_HAS_METALROUGH) != 0u)
+        metal *= alpha.TexelLod0(m.metalRoughIndex, AlphaTestUV(alpha.GeomTable(), customIndex, primIndex, bary,
+                                                                (m.flags >> UV_SHIFT_METALROUGH) & 3u)).b;
+    float tw = saturate(m.transmission) * (1.0 - saturate(metal));
 
     uint sF = GtGeomStride(ge);
     uint i0 = ge.ibuf[primIndex * 3u + 0u], i1 = ge.ibuf[primIndex * 3u + 1u], i2 = ge.ibuf[primIndex * 3u + 2u];

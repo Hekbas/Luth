@@ -922,7 +922,7 @@ namespace Luth
         // Create new Material
         nlohmann::json matJson;
         UUID pbrUUID = AssetDatabase::GetUUID(FileSystem::EngineAssetsPath("shaders/pbr_vert.slang"));
-        matJson["version"] = 2;   // Material kMaterialVersion: linear factors, emissive strength in nits
+        matJson["version"] = 3;   // Material kMaterialVersion: linear factors, nits, factors multiply their maps
         matJson["shader"] = pbrUUID.IsValid() ? pbrUUID.ToString() : "";
         // Render mode (Opaque=0/Cutout=1/Transparent=2; Fade=3 is editor-only): glTF alphaMode wins,
         // else opacity<1 -> Transparent. The opacity>0.001 floor dodges the FBX "0 means default" quirk.
@@ -1252,9 +1252,9 @@ namespace Luth
             if (t["type"].get<int>() == (int)MapType::Metalness) { hasMetalRough = true; break; }
 
         // The factors multiply the map (glTF). A glTF map keeps the source factors; a map from any other format, or
-        // one baked from separate files, already holds the whole value, so its factors are 1.
+        // one baked from separate files, already holds the whole value, so its factors are 1 (also set after the
+        // convention auto-bind below, which can add one).
         auto MapCarriesValue = [&]() { matJson["metalness"] = 1.0f; matJson["roughness"] = 1.0f; };
-        if (hasMetalRough && !gltf) MapCarriesValue();
 
         // Spec-gloss workflow, converted to metal-rough (+ baseColor) so the decode reads canonical channels. Only
         // for glTF KHR_materials_pbrSpecularGlossiness (Assimp sets the glossiness factor for it alone) or a map
@@ -1407,6 +1407,10 @@ namespace Luth
                 }
             }
         }
+
+        if (!gltf)
+            for (const auto& t : matJson["textures"])
+                if (t["type"].get<int>() == (int)MapType::Metalness) { MapCarriesValue(); break; }
 
         // Emissive factor -> the direct "emissive" key (rgb factor, a strength), NOT the dead u_*
         // uniform channel. Default to white when only a resolved emissive texture is present, so glTF

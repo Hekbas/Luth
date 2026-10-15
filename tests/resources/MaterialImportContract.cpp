@@ -124,7 +124,9 @@ TEST_CASE("Material import: texture roles from CamelCase, unseparated and UE-sty
 
 TEST_CASE("Material import: legacy metal-rough maps keep their look, new files multiply [smoke]")
 {
-    const UUID mr = UUID();
+    TempDir dir("luth_material_contract_legacy");
+    WritePng(dir.path / "legacy_mr.png");
+    const UUID mr = AssetDatabase::GetOrCreateUUID(dir.path / "legacy_mr.png", AssetType::Texture);
     nlohmann::json j = {
         { "version", 2 }, { "shader", UUID::Invalid().ToString() }, { "metalness", 0.0f }, { "roughness", 0.5f },
         { "textures", { { { "type", (int)MapType::Metalness }, { "uuid", mr.ToString() }, { "uv", 0 }, { "useTexture", true } } } },
@@ -133,6 +135,14 @@ TEST_CASE("Material import: legacy metal-rough maps keep their look, new files m
     legacy.Deserialize(j);
     CHECK(legacy.GetMetalness() == 1.0f);   // v2 read the texel alone: factor 1 renders the same
     CHECK(legacy.GetRoughness() == 1.0f);
+
+    // A map that is not an asset (missing file) never sampled: the factors were what rendered, so they stay.
+    nlohmann::json missing = j;
+    missing["textures"][0]["uuid"] = UUID().ToString();
+    Material gone;
+    gone.Deserialize(missing);
+    CHECK(gone.GetMetalness() == 0.0f);
+    CHECK(gone.GetRoughness() == 0.5f);
 
     j["version"] = 3;
     Material current;
@@ -220,6 +230,12 @@ TEST_CASE("Material import: glTF extensions, normal scale, occlusion strength an
     CHECK(tex["metalness"].get<float>() == doctest::Approx(0.5f));   // glTF factors kept: they multiply the map
     CHECK(tex["roughness"].get<float>() == doctest::Approx(0.25f));
     CHECK(tex["normal_scale"].get<float>() == doctest::Approx(0.3f));
+    Material loaded;   // through the loader too: a fresh import must not trip the legacy factor migration
+    loaded.Deserialize(tex);
+    CHECK(loaded.GetMetalness() == doctest::Approx(0.5f));
+    CHECK(loaded.GetRoughness() == doctest::Approx(0.25f));
+    CHECK(loaded.GetNormalScale() == doctest::Approx(0.3f));
+    CHECK(loaded.GetOcclusionStrength() == doctest::Approx(0.6f));
     CHECK(tex["occlusion_strength"].get<float>() == doctest::Approx(0.6f));
 
     // Sampler 0 (clamp S, mirror T, nearest) on the base colour image only.

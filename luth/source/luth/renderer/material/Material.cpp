@@ -2,6 +2,7 @@
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/PhotometricUnits.h"
+#include "luth/resources/AssetDatabase.h"
 
 namespace Luth
 {
@@ -411,7 +412,7 @@ namespace Luth
         const int fileVersion = json.value("version", 1);
         if (fileVersion < 3)
             for (const auto& m : m_Maps)
-                if (m.type == MapType::Metalness && m.Uuid.IsValid())
+                if (m.type == MapType::Metalness && m.Uuid.IsValid() && AssetDatabase::Exists(m.Uuid))
                 {
                     m_GPUData.metalness = 1.0f;
                     m_GPUData.roughness = 1.0f;
