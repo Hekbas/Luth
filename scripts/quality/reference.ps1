@@ -611,6 +611,8 @@ if ($Suites -contains 'materials') {
         return @{ File = $f; Code = $c }
     }
     function Rgb([string] $file, [string[]] $list) {
+        # A failed capture writes no image: zeros keep the suite going, and its exit code marks the row VOID.
+        if (-not (Test-Path $file)) { return @($list | ForEach-Object { , @(0.0, 0.0, 0.0) }) }
         $j = (& python $hdrStats $file @list) | ConvertFrom-Json
         return @($j.rois | ForEach-Object { , @($_.meanRgb) })
     }
