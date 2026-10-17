@@ -621,6 +621,10 @@ namespace Luth
             // BeginGameFrame is called for that index again two frames out.
             DebugDraw::BeginGameFrame(frameIndex);
 
+            // invariant: the synchronous warm-up recorded render frame 1, and the first pipelined render records it
+            // again, rewriting its per-frame descriptor slot: retire every submit first so none still reads that slot.
+            if (frameIndex == 2) Renderer::WaitForSubmittedFrames();
+
             JobSystem::Execute(GameStageFn, this, &currentFrame.GameReady, "GameStage");
 
             FrameContext* renderFrame = nullptr;

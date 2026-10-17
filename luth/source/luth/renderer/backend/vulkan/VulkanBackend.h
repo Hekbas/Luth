@@ -47,6 +47,7 @@ namespace Luth
 
         // Non-blocking GPU completion check: frame pipelining + the AcquireImage reclaim sweep
         bool IsFrameComplete(u64 frameIndex);
+        void WaitForSubmitted();
 
     private:
         void CreateSyncObjects();
