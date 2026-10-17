@@ -90,6 +90,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         int2 pPix = clamp(int2(prevUV * float2(size)), int2(0), size - int2(1));
         GIReservoir pr = prevRes[uint(pPix.y) * uint(size.x) + uint(pPix.x)];
         pr.sampleRadiance *= ubo.exposureParams.y;   // stored pre-exposed; W is scale-free and stays
+        pr.W = GiFiniteW(pr.W);
 
         float3 pN = OctDecode(float2(f16tof32(pr.visNormalPacked & 0xFFFFu), f16tof32(pr.visNormalPacked >> 16u)));
         bool valid = pc.historyValid != 0u && pr.M > 0u
@@ -132,7 +133,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         piSum += psPrev * float(Mprev);
         if (selDomain == 1) selPi = psPrev;
     }
-    c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u && selDomain >= 0) ? (c.wSum * selPi / (selTgt * piSum)) : 0.0;
+    c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u && selDomain >= 0) ? GiBasicW(c.wSum, selPi, selTgt, piSum) : 0.0;
 
     c.visPos          = worldPos;
     c.visNormalPacked = f32tof16(octN.x) | (f32tof16(octN.y) << 16u);
