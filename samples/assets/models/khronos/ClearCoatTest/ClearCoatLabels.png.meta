@@ -1,0 +1,14 @@
+{
+    "dependencies": [],
+    "type_settings": {
+        "compression": "auto",
+        "compression_quality": 1,
+        "filter_mag": 0,
+        "filter_min": 0,
+        "generate_mipmaps": true,
+        "role": 0,
+        "wrap_mode": 0
+    },
+    "uuid": "181dbc46-d110-4198-a7b3-8bf5496bfc99",
+    "version": 1
+}

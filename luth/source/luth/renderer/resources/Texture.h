@@ -77,7 +77,9 @@ namespace Luth
     struct TextureSettings
     {
         bool GenerateMipmaps = true;
-        TextureWrapMode WrapMode = TextureWrapMode::Repeat;
+        TextureWrapMode WrapMode = TextureWrapMode::Repeat;   // U, and V/W unless SeparateWrapV
+        bool SeparateWrapV = false;                            // glTF samplers wrap S and T independently
+        TextureWrapMode WrapModeV = TextureWrapMode::Repeat;
         TextureFilterMode MinFilter = TextureFilterMode::Linear;
         TextureFilterMode MagFilter = TextureFilterMode::Linear;
         // Import-time only: the role's pixel transform bakes into the artifact, so it is not echoed in

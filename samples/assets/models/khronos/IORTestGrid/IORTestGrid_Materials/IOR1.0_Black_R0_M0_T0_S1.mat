@@ -1,0 +1,17 @@
+{
+    "alpha_cutoff": 0.5,
+    "color": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+    ],
+    "ior": 1.0,
+    "metalness": 0.0,
+    "render_mode": 0,
+    "roughness": 0.0,
+    "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+    "specular": 1.0,
+    "textures": [],
+    "version": 3
+}

@@ -39,6 +39,7 @@
 #include "luth/renderer/backend/vulkan/VulkanSwapchain.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/subsystems/GeometrySubsystem.h"
+
 #include "luth/jobs/IOThread.h"
 
 #include <thread>
@@ -63,6 +64,13 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace Luth
 {
@@ -137,25 +145,35 @@ namespace Luth
 
     // ---- Engine Root Discovery ----
 
-    static fs::path DiscoverEngineRoot()
+    // The first ancestor (up to 6 levels) holding luth/assets, or empty.
+    static fs::path FindEngineRootAbove(fs::path dir)
     {
-        fs::path dir = fs::current_path();
-
         for (int i = 0; i < 6; ++i)
         {
             fs::path candidate = dir / "luth";
-            if (fs::exists(candidate) && fs::is_directory(candidate)
-                && fs::exists(candidate / "assets"))
-            {
+            std::error_code ec;
+            if (fs::is_directory(candidate / "assets", ec))
                 return candidate;
-            }
             if (!dir.has_parent_path() || dir == dir.parent_path())
                 break;
             dir = dir.parent_path();
         }
+        return {};
+    }
 
-        LH_CORE_WARN("Could not discover engine root, falling back to CWD");
-        return fs::current_path();
+    // CWD first (a checkout run from its root), then the executable's folder, so a harness started from any
+    // directory still finds the engine it was built from. Empty when neither holds an engine.
+    static fs::path DiscoverEngineRoot()
+    {
+        if (fs::path r = FindEngineRootAbove(fs::current_path()); !r.empty())
+            return r;
+#ifdef _WIN32
+        wchar_t exe[MAX_PATH];
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (n > 0 && n < MAX_PATH)
+            return FindEngineRootAbove(fs::path(exe).parent_path());
+#endif
+        return {};
     }
 
     // Read only by the fatal handler's flush; set once in the ctor of a headless or harness run.
@@ -182,6 +200,18 @@ namespace Luth
             CrashHandler::InstallHeadless([] {
                 if (s_FatalApp && s_FatalApp->m_JsonLog) s_FatalApp->m_JsonLog->Flush(s_FatalApp->m_Harness.logPath);
             });
+        }
+
+        // Engine root before any subsystem starts: without engine assets nothing can boot, so fail with exit 1 (the
+        // harness's failed-run code) while there is still nothing to tear down.
+        const fs::path engineRoot = DiscoverEngineRoot();
+        if (engineRoot.empty())
+        {
+            LH_CORE_ERROR("Engine root not found: no luth/assets above '{}' or the executable",
+                          fs::current_path().string());
+            std::fprintf(stderr, "Luth: engine root not found (run from a checkout or beside its bin folder)\n");
+            if (m_JsonLog) m_JsonLog->Flush(m_Harness.logPath);
+            std::exit(1);
         }
 
         // Core systems
@@ -218,7 +248,6 @@ namespace Luth
         Image::Init();   // sets stb's global flip flag to 0; no other site touches it
 
         // Engine root + engine assets
-        fs::path engineRoot = DiscoverEngineRoot();
         FileSystem::InitEngine(engineRoot);
         AssetManager::Init();
         AssetDatabase::InitEngine(FileSystem::EngineAssetsPath());

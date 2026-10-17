@@ -1,0 +1,95 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 19660.8,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": 14.0
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Directional Light",
+   "uuid": "fa572a34-170a-53ed-aea3-bf3001efeee3",
+   "transform": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     -45.0,
+     30.0,
+     0.0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "directionalLight": {
+    "cascadeBlendWidth": 0.2,
+    "castShadows": true,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "debugVisualizeCascades": false,
+    "intensity": 19660.8,
+    "shadowBias": [
+     0.005,
+     0.008,
+     0.012,
+     0.02
+    ],
+    "shadowDistance": 50.0,
+    "shadowNormalBias": [
+     1,
+     1,
+     1,
+     1
+    ],
+    "shadowOrthoSize": 20.0,
+    "splitLambda": 0.5,
+    "stabilizeCascades": true
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "NormalTangentTest_low_p0",
+   "uuid": "2bd5b535-d6c9-568d-8322-b9b8faab875f",
+   "transform": {
+    "position": [
+     0.0037849105109706883,
+     0.05398878364912611,
+     -0.02483703879395733
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     0.7045955103938574,
+     0.7045955103938574,
+     0.7045955103938574
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "31af49a9-e6b9-4c2f-b990-9963a272abcd",
+    "meshIndex": 0,
+    "modelUUID": "998d0f9c-ae8e-4001-8725-3244c18fb608"
+   }
+  }
+ ]
+}

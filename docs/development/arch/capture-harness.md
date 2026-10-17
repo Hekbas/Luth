@@ -156,11 +156,11 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 
 | Script | Does |
 |---|---|
-| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, temporal, scenes, geometry) |
+| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, temporal, scenes, geometry) |
 | `furnace.ps1` | White-furnace raster-vs-path-tracer agreement; unoccluded fixtures gate, the roofed one is reported only |
 | `bench_ab.ps1` | Interleaved A/B frame benchmark of a reference build against this checkout, waiting for an idle GPU per run |
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
-| `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog and glass fixtures and their closed-form expectations |
+| `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog, glass and blend fixtures and their closed-form expectations |
 | `seq_compare.py` | Per-frame relMSE between two `--seq-dump` runs (history-reset gates) |
 | `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate) |
 | `hdr_stats.py` | ROI statistics on, or a comparison of, `--hdr` captures |
@@ -173,3 +173,11 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
   GPU and discards runs that saw a foreign process start.
 - Editor-contended numbers (control channel `gpu.timers`, the Profiler panel) are for iteration, not results.
 - Exit code 3 voids a run regardless of how the image looks.
+
+### Material-import gates (`-Suites materials`)
+
+Khronos sample models (`samples/assets/models/khronos`, CC-BY / CC0, `ATTRIBUTION.md`) scored on ROIs at 512x384:
+factor x metal-rough map (a factor-0 probe zeroes the metallic debug view), tangent handedness (mirrored-UV tile
+gradients), per-axis samplers, IOR and `KHR_materials_specular`, clearcoat, the emissive-strength ladder and the
+alpha-cutoff edge in both tiers. `qa_blend_coverage` (make_blend_fixtures.py) is the closed form for blending: a black
+panel of alpha a passes 1 - a of an emissive backdrop, raster and path tracer alike.

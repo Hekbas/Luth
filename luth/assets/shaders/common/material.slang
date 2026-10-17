@@ -20,7 +20,7 @@ public struct GPUMaterialData
     public float4 attenuation;                       // rgb = attenuationColor (linear), a = attenuationDistance (0 = off)
     public float4 sheen;                             // rgb = sheenColor (linear, 0 = no sheen), a = sheenRoughness (perceptual)
     public float4 subsurface;                        // rgb = subsurfaceColor (linear diffusion albedo A, 0 = no SSS), a = subsurfaceRadius (mfp, world units)
-    public float4 surfaceExt;                        // x = specular (dielectric F0 weight [0,1]); y = subsurfaceThickness (SSS thin-shell depth [0,1]); zw reserved
+    public float4 surfaceExt;                        // x = specular (dielectric F0 weight [0,1]); y = subsurfaceThickness (SSS thin-shell depth [0,1]); z = normalScale; w = occlusionStrength
 }
 
 public static const uint FLAG_HAS_NORMAL     = (1u << 0);
@@ -121,21 +121,24 @@ public MaterialInputs EvalMaterialChannels<F : ITexFetch>(GPUMaterialData m, flo
     if ((m.flags & FLAG_HAS_EMISSIVE) != 0u)
         mi.emissive *= fetch.Sample(m.emissiveIndex, uv0).rgb;
 
+    // CONTRACT: glTF factor x texel (G = roughness, B = metallic); legacy .mat files that relied on the texel
+    // replacing the factor migrate their factors to 1 at load (Material.cpp). see arch/rendering-pipeline.md
     mi.metallic  = m.metalness;
     mi.roughness = m.roughness;
     if ((m.flags & FLAG_HAS_METALROUGH) != 0u)
     {
-        // glTF convention: G = roughness, B = metallic.
         float3 mr = fetch.Sample(m.metalRoughIndex, SelectUV(m.flags, UV_SHIFT_METALROUGH, uv0, uv1)).rgb;
-        mi.roughness = mr.g;
-        mi.metallic  = mr.b;
+        mi.roughness *= mr.g;
+        mi.metallic  *= mr.b;
     }
     mi.roughness = clamp(mi.roughness, 0.04, 1.0);
     mi.specular  = clamp(m.surfaceExt.x, 0.0, 1.0);   // dielectric F0 weight; the F0 lerp targets albedo at metallic=1, so metals ignore it
 
+    // glTF occlusion strength: 1 + strength x (texel - 1), so strength 0 disables the map.
     mi.occlusion = 1.0;
     if ((m.flags & FLAG_HAS_OCCLUSION) != 0u)
-        mi.occlusion = fetch.Sample(m.occlusionIndex, SelectUV(m.flags, UV_SHIFT_OCCLUSION, uv0, uv1)).r;
+        mi.occlusion = 1.0 + m.surfaceExt.w
+                     * (fetch.Sample(m.occlusionIndex, SelectUV(m.flags, UV_SHIFT_OCCLUSION, uv0, uv1)).r - 1.0);
 
     // Shading-model factors: constant channels today (no maps in v1), clamped identically on both tiers.
     mi.clearcoat          = m.clearcoat;
@@ -222,11 +225,14 @@ public float3 DecodeTangentNormal(float3 sampled)
     return float3(xy, z);
 }
 
-// Normal-map perturb (decode + basis); caller guards HAS_NORMAL + tangent.
+// Normal-map perturb (decode + basis); caller guards HAS_NORMAL + tangent. glTF normalTexture.scale scales the
+// decoded XY before the basis (ApplyTangentNormal renormalizes), so scale 1 is the unscaled map.
 public float3 ApplyNormalMap<F : ITexFetch>(GPUMaterialData m, float2 uv0, float2 uv1,
                                             float3 T, float3 B, float3 N, F fetch)
 {
     float3 tn = DecodeTangentNormal(fetch.Sample(m.normalIndex, SelectUV(m.flags, UV_SHIFT_NORMAL, uv0, uv1)).rgb);
+    tn.xy *= m.surfaceExt.z;
+    if (!(dot(tn, tn) > 1.0e-8)) tn = float3(0.0, 0.0, 1.0);   // scale 0 on a grazing texel
     return ApplyTangentNormal(tn, T, B, N);
 }
 

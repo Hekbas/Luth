@@ -809,7 +809,46 @@ namespace Luth
         ImportReport Report;
         // Project-wide texture lookup for widened resolution + convention auto-bind (built once per import).
         ProjectTextureIndex Index;
+        // Sampler each texture was first stamped with in this import: samplers live per image, so a second
+        // reference with a different sampler is reported instead of flipping the image's sampler back and forth.
+        std::unordered_map<UUID, u32, UUIDHash> SamplerByTexture;
     };
+
+    // glTF sampler of one texture reference, in engine terms (TextureWrapMode / TextureFilterMode values).
+    struct SourceSampler
+    {
+        int WrapU = 0, WrapV = 0, MinFilter = 0, MagFilter = 0;
+        bool IsDefault() const { return WrapU == 0 && WrapV == 0 && MinFilter == 0 && MagFilter == 0; }
+        u32  Key() const { return (u32)WrapU | ((u32)WrapV << 4) | ((u32)MinFilter << 8) | ((u32)MagFilter << 12); }
+    };
+
+    static int WrapFromAssimp(int mode)
+    {
+        switch (mode)
+        {
+            case aiTextureMapMode_Clamp:  return (int)TextureWrapMode::ClampToEdge;
+            case aiTextureMapMode_Decal:  return (int)TextureWrapMode::ClampToEdge;   // no border mode; edge texels
+            case aiTextureMapMode_Mirror: return (int)TextureWrapMode::MirroredRepeat;
+            default:                      return (int)TextureWrapMode::Repeat;
+        }
+    }
+
+    // glTF filter enums are the GL constants; any NEAREST variant (9728, 9984, 9986) samples nearest.
+    static int FilterFromGltf(int gl)
+    {
+        return (gl == 9728 || gl == 9984 || gl == 9986) ? (int)TextureFilterMode::Nearest : (int)TextureFilterMode::Linear;
+    }
+
+    static SourceSampler ReadSampler(const aiMaterial* m, aiTextureType type)
+    {
+        SourceSampler s;
+        int v = 0;
+        if (m->Get(AI_MATKEY_MAPPINGMODE_U(type, 0), v) == AI_SUCCESS) s.WrapU = WrapFromAssimp(v);
+        if (m->Get(AI_MATKEY_MAPPINGMODE_V(type, 0), v) == AI_SUCCESS) s.WrapV = WrapFromAssimp(v);
+        if (m->Get(AI_MATKEY_GLTF_MAPPINGFILTER_MIN(type, 0), v) == AI_SUCCESS) s.MinFilter = FilterFromGltf(v);
+        if (m->Get(AI_MATKEY_GLTF_MAPPINGFILTER_MAG(type, 0), v) == AI_SUCCESS) s.MagFilter = FilterFromGltf(v);
+        return s;
+    }
 
     static void ProcessTextures(ImportContext& ctx)
     {
@@ -883,7 +922,7 @@ namespace Luth
         // Create new Material
         nlohmann::json matJson;
         UUID pbrUUID = AssetDatabase::GetUUID(FileSystem::EngineAssetsPath("shaders/pbr_vert.slang"));
-        matJson["version"] = 2;   // Material kMaterialVersion: linear factors, emissive strength in nits
+        matJson["version"] = 3;   // Material kMaterialVersion: linear factors, nits, factors multiply their maps
         matJson["shader"] = pbrUUID.IsValid() ? pbrUUID.ToString() : "";
         // Render mode (Opaque=0/Cutout=1/Transparent=2; Fade=3 is editor-only): glTF alphaMode wins,
         // else opacity<1 -> Transparent. The opacity>0.001 floor dodges the FBX "0 means default" quirk.
@@ -927,9 +966,75 @@ namespace Luth
             matJson["color"] = { color.r, color.g, color.b, a };
         }
 
+        const bool gltf = IsGltfSource(ctx.SourcePath);
         float floatVal;
         if (aiMat->Get(AI_MATKEY_METALLIC_FACTOR, floatVal) == AI_SUCCESS)  matJson["metalness"] = floatVal;
         if (aiMat->Get(AI_MATKEY_ROUGHNESS_FACTOR, floatVal) == AI_SUCCESS) matJson["roughness"] = floatVal;
+
+        // Non-fatal fidelity losses, one line each per material (two Assimp slots can name the same texture).
+        std::unordered_set<std::string> degradedSeen;
+        auto Degrade = [&](const std::string& reason) {
+            if (!degradedSeen.insert(reason).second) return;
+            LH_LOG(Assets, warn, "ModelImporter: '{0}' {1}", matName, reason);
+            ctx.Report.Degraded.push_back({ matName, matPath, reason });
+        };
+
+        // glTF extensions with a .mat key. Gated to glTF: Assimp fills the same keys from other formats with
+        // conventions that differ (an OBJ Ni of 1 would read as IOR 1, no specular at all).
+        if (gltf)
+        {
+            // KHR_materials_ior (Assimp leaves it 0 when absent).
+            if (aiMat->Get(AI_MATKEY_REFRACTI, floatVal) == AI_SUCCESS && floatVal >= 1.0f)
+                matJson["ior"] = floatVal;
+
+            // KHR_materials_transmission + _volume. No volume (thickness 0) is the glTF thin-walled case.
+            if (aiMat->Get(AI_MATKEY_TRANSMISSION_FACTOR, floatVal) == AI_SUCCESS && floatVal > 0.0f)
+            {
+                matJson["transmission"] = floatVal;
+                float thick = 0.0f;
+                aiMat->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thick);
+                matJson["thinWalled"] = !(thick > 0.0f);
+                if (thick > 0.0f) matJson["thickness"] = thick;
+                float dist = 0.0f;
+                aiColor3D att(1.0f, 1.0f, 1.0f);
+                aiMat->Get(AI_MATKEY_VOLUME_ATTENUATION_COLOR, att);
+                if (aiMat->Get(AI_MATKEY_VOLUME_ATTENUATION_DISTANCE, dist) == AI_SUCCESS && dist > 0.0f && std::isfinite(dist))
+                    matJson["attenuation"] = { att.r, att.g, att.b, dist };
+                if (aiMat->GetTextureCount(aiTextureType_TRANSMISSION) > 0)
+                    Degrade("transmission/thickness texture ignored: factor only");
+            }
+
+            // KHR_materials_clearcoat.
+            if (aiMat->Get(AI_MATKEY_CLEARCOAT_FACTOR, floatVal) == AI_SUCCESS && floatVal > 0.0f)
+            {
+                matJson["clearcoat"] = floatVal;
+                if (aiMat->Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, floatVal) == AI_SUCCESS)
+                    matJson["clearcoat_roughness"] = floatVal;
+                if (aiMat->GetTextureCount(aiTextureType_CLEARCOAT) > 0)
+                    Degrade("clearcoat textures ignored: factors only");
+            }
+
+            // KHR_materials_specular: F0 = F0(ior) x colour x factor; the engine's scalar weight takes factor x
+            // colour luminance (no specular colour or map slots).
+            if (aiMat->Get(AI_MATKEY_SPECULAR_FACTOR, floatVal) == AI_SUCCESS)
+            {
+                aiColor3D sc(1.0f, 1.0f, 1.0f);
+                aiMat->Get(AI_MATKEY_COLOR_SPECULAR, sc);
+                const float lum = 0.2126f * sc.r + 0.7152f * sc.g + 0.0722f * sc.b;
+                matJson["specular"] = std::clamp(floatVal * lum, 0.0f, 1.0f);
+                if (sc.r != sc.g || sc.g != sc.b)
+                    Degrade("specular colour reduced to its luminance");
+            }
+
+            // glTF normalTexture.scale and occlusionTexture.strength (Assimp keys the strength "$tex.file.strength").
+            if (aiMat->Get(AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_NORMALS, 0), floatVal) == AI_SUCCESS
+                && floatVal != 1.0f)
+                matJson["normal_scale"] = floatVal;
+            if ((aiMat->Get("$tex.file.strength", aiTextureType_LIGHTMAP, 0, floatVal) == AI_SUCCESS
+                 || aiMat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), floatVal) == AI_SUCCESS)
+                && floatVal != 1.0f)
+                matJson["occlusion_strength"] = floatVal;
+        }
 
         // glTF KHR_materials_sheen (Assimp surfaces sheenColorFactor / sheenRoughnessFactor). Keys match
         // Material::Deserialize; absent => inert, so a non-sheen model imports with the lobe off.
@@ -945,6 +1050,71 @@ namespace Luth
         matJson["textures"] = nlohmann::json::array();
 
         struct Resolved { UUID uuid = UUID::Invalid(); fs::path path; int uv = 0; };
+
+        // Source sampler -> the texture's .meta (wrap_mode = U, wrap_mode_v, filters), stamped once and marked
+        // sampler_imported so a later inspector edit survives reimport (RefreshMaterials re-stamps). A default
+        // sampler writes nothing, so a plain texture's .meta and artifact stay untouched. Samplers live per image,
+        // so an image the source samples two ways gets a copy per extra sampler (<stem>_s<key>, beside the model's
+        // textures): the first reference keeps the original.
+        auto StampSampler = [&](Resolved t, const SourceSampler& s) -> Resolved {
+            if (!t.uuid.IsValid() || t.path.empty()) return t;
+            auto [it, first] = ctx.SamplerByTexture.try_emplace(t.uuid, s.Key());
+            if (!first)
+            {
+                if (it->second == s.Key()) return t;
+                char tag[16];
+                std::snprintf(tag, sizeof(tag), "_s%04x", s.Key());
+                const fs::path variant = ctx.TextureDir / (t.path.stem().string() + tag + t.path.extension().string());
+                std::error_code ec;
+                if (!fs::exists(variant) || fs::last_write_time(variant, ec) < fs::last_write_time(t.path, ec))
+                {
+                    fs::create_directories(ctx.TextureDir, ec);
+                    fs::copy_file(t.path, variant, fs::copy_options::overwrite_existing, ec);
+                    if (ec) { Degrade("'" + t.path.filename().string() + "' sampled two ways; copy failed, first sampler kept"); return t; }
+                }
+                // The copy inherits the original's role (the original's .meta may carry a stamped one).
+                MetaFile src(t.uuid);
+                const bool hasSrcMeta = src.Load(t.path.string() + ".meta");
+                Resolved v;
+                v.uuid = AssetDatabase::GetOrCreateUUID(variant, AssetType::Texture);
+                v.path = variant;
+                v.uv   = t.uv;
+                if (hasSrcMeta && src.GetTypeSettings().contains("role"))
+                {
+                    MetaFile vm(v.uuid);
+                    vm.Load(variant.string() + ".meta");
+                    if (!vm.GetTypeSettings().contains("role"))
+                    {
+                        vm.GetTypeSettings()["role"] = src.GetTypeSettings()["role"];
+                        vm.Save(variant.string() + ".meta");
+                    }
+                }
+                LH_LOG(Assets, info, "ModelImporter: '{0}' sampled two ways; second sampler on copy {1}",
+                    t.path.filename().string(), variant.filename().string());
+                ctx.SamplerByTexture.try_emplace(v.uuid, s.Key());
+                t = v;
+            }
+            if (s.IsDefault()) return t;
+            fs::path metaPath = t.path.string() + ".meta";
+            MetaFile meta(t.uuid);
+            meta.Load(metaPath);
+            auto& ts = meta.GetTypeSettings();
+            if (ts.value("sampler_imported", false) && !ctx.RefreshMaterials) return t;
+            if (ts.value("wrap_mode", 0) == s.WrapU && ts.value("wrap_mode_v", ts.value("wrap_mode", 0)) == s.WrapV
+                && ts.value("filter_min", 0) == s.MinFilter && ts.value("filter_mag", 0) == s.MagFilter
+                && ts.value("sampler_imported", false))
+                return t;
+            ts["wrap_mode"]   = s.WrapU;
+            ts["wrap_mode_v"] = s.WrapV;
+            ts["filter_min"]  = s.MinFilter;
+            ts["filter_mag"]  = s.MagFilter;
+            ts["sampler_imported"] = true;
+            meta.Save(metaPath);
+            fs::path artifact = AssetDatabase::GetArtifactPath(t.uuid);
+            if (fs::exists(artifact)) fs::remove(artifact);
+            AssetManager::RequestReload(t.uuid);
+            return t;
+        };
 
         auto ResolveSlot = [&](aiTextureType aiType, MapType reportType) -> Resolved {
             if (aiMat->GetTextureCount(aiType) == 0) return {};
@@ -976,7 +1146,13 @@ namespace Luth
             int uvChannel = 0;
             aiMat->Get(AI_MATKEY_UVWSRC(aiType, 0), uvChannel);
             t.uv = (uvChannel <= 0) ? 0 : 1;
-            return t;
+
+            aiUVTransform xf;
+            if (aiMat->Get(AI_MATKEY_UVTRANSFORM(aiType, 0), xf) == AI_SUCCESS
+                && (xf.mScaling.x != 1.0f || xf.mScaling.y != 1.0f || xf.mRotation != 0.0f
+                    || xf.mTranslation.x != 0.0f || xf.mTranslation.y != 0.0f))
+                Degrade("texture transform ignored (KHR_texture_transform unsupported)");
+            return StampSampler(t, ReadSampler(aiMat, aiType));
         };
 
         auto AddNode = [&](MapType luthType, const Resolved& t) {
@@ -1071,16 +1247,52 @@ namespace Luth
             }
         }
 
-        // Spec-gloss workflow: a material with a specular(-glossiness) map and no metal-rough is converted
-        // to metal-rough (+ baseColor) so the decode reads canonical channels. Lossy by nature; see history.
         bool hasMetalRough = false;
         for (const auto& t : matJson["textures"])
             if (t["type"].get<int>() == (int)MapType::Metalness) { hasMetalRough = true; break; }
 
-        if (!hasMetalRough && aiMat->GetTextureCount(aiTextureType_SPECULAR) > 0)
+        // The factors multiply the map (glTF). A glTF map keeps the source factors; a map from any other format, or
+        // one baked from separate files, already holds the whole value, so its factors are 1 (also set after the
+        // convention auto-bind below, which can add one).
+        auto MapCarriesValue = [&]() { matJson["metalness"] = 1.0f; matJson["roughness"] = 1.0f; };
+
+        // Spec-gloss workflow, converted to metal-rough (+ baseColor) so the decode reads canonical channels. Only
+        // for glTF KHR_materials_pbrSpecularGlossiness (Assimp sets the glossiness factor for it alone) or a map
+        // named as gloss: any other specular map is a specular level or colour, and folding it into the base colour
+        // would darken the albedo. Lossy by nature; see history.
+        float glossFactor = 1.0f;
+        const bool khrSpecGloss = gltf && aiMat->Get(AI_MATKEY_GLOSSINESS_FACTOR, glossFactor) == AI_SUCCESS;
+        const bool hasSpecMap = aiMat->GetTextureCount(aiTextureType_SPECULAR) > 0;
+
+        if (khrSpecGloss && !hasMetalRough && !hasSpecMap)
+        {
+            // Factor-only spec-gloss: the same solve on the constants (a diffuse map, if any, still multiplies).
+            TextureBaker::SpecGlossInputs sgIn;
+            aiColor4D dc;
+            if (aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, dc) == AI_SUCCESS) {
+                sgIn.diffuseFactor[0] = dc.r; sgIn.diffuseFactor[1] = dc.g;
+                sgIn.diffuseFactor[2] = dc.b; sgIn.diffuseFactor[3] = dc.a;
+            }
+            aiColor3D sc;
+            if (aiMat->Get(AI_MATKEY_COLOR_SPECULAR, sc) == AI_SUCCESS) {
+                sgIn.specularFactor[0] = sc.r; sgIn.specularFactor[1] = sc.g; sgIn.specularFactor[2] = sc.b;
+            }
+            sgIn.glossinessFactor = glossFactor;
+            float base[4], metal = 0.0f, rough = 1.0f;
+            TextureBaker::SolveSpecGlossFactors(sgIn, base, metal, rough);
+            matJson["color"]     = { base[0], base[1], base[2], base[3] };
+            matJson["metalness"] = metal;
+            matJson["roughness"] = rough;
+        }
+
+        if (!hasMetalRough && hasSpecMap)
         {
             Resolved spec = ResolveSlot(aiTextureType_SPECULAR, MapType::Metalness);
-            if (spec.uuid.IsValid())
+            const bool specGloss = khrSpecGloss || (!gltf && StemHasAny(StemLower(spec.path), { "gloss" }));
+            if (spec.uuid.IsValid() && !specGloss)
+                Degrade(gltf ? "KHR_materials_specular texture ignored: scalar specular only"
+                             : "specular map '" + spec.path.filename().string() + "' not used: no specular-map slot");
+            else if (spec.uuid.IsValid())
             {
                 TextureBaker::SpecGlossInputs sgIn;
                 sgIn.specGlossSrc = spec.path; sgIn.specGlossUuid = spec.uuid;
@@ -1103,6 +1315,7 @@ namespace Luth
                 {
                     Resolved mr; mr.uuid = res.metalRough; mr.uv = spec.uv;
                     AddNode(MapType::Metalness, mr);
+                    MapCarriesValue();   // the bake folded the factors in
 
                     if (res.baseColor.IsValid())
                     {
@@ -1119,9 +1332,7 @@ namespace Luth
                 }
                 else
                 {
-                    float gloss = 1.0f;
-                    aiMat->Get(AI_MATKEY_GLOSSINESS_FACTOR, gloss);
-                    matJson["roughness"] = 1.0f - gloss;
+                    matJson["roughness"] = 1.0f - glossFactor;
                     LH_LOG(Assets, warn, "ModelImporter: '{0}' spec-gloss bake failed; roughness from gloss factor", matName);
                     ctx.Report.Degraded.push_back({ matName, matPath,
                         "spec-gloss bake failed: roughness from factor, metallic from factor" });
@@ -1130,15 +1341,16 @@ namespace Luth
         }
 
         // Convention auto-bind: a material the DCC exported with NO texture bindings (common in FBX that ship only material slots) leaves
-        // matJson["textures"] empty. Pair it with on-disk textures by matching the material or model name plus a role suffix
-        // (T_<Name>_<suffix>), routed through the same slots, roles, and baker as the Assimp path. Fires only when nothing was bound, so it
-        // never overrides an explicit binding.
-        if (ctx.ConventionAutoBind && matJson["textures"].empty() && !ctx.Index.Empty())
+        // matJson["textures"] empty. Pair it with on-disk textures whose name carries the material's name plus a role suffix
+        // (T_<Name>_<suffix>), routed through the same slots, roles, and baker as the Assimp path. Never for glTF, whose bindings are
+        // explicit (an untextured glTF material is untextured on purpose), and the model's name only stands in for the material's when
+        // the model has a single material. Fires only when nothing was bound, and every binding is reported.
+        if (ctx.ConventionAutoBind && !gltf && matJson["textures"].empty() && !ctx.Index.Empty())
         {
             std::string nameLower = matName;
             std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            std::string modelStem = ctx.SourcePath.stem().string();
+            const std::string modelStem = (ctx.Scene->mNumMaterials == 1) ? ctx.SourcePath.stem().string() : std::string();
             fs::path modelDir = ctx.SourcePath.parent_path();
 
             auto conv = [&](std::initializer_list<const char*> sufs) -> Resolved {
@@ -1183,9 +1395,22 @@ namespace Luth
             }
 
             if (!matJson["textures"].empty())
-                LH_LOG(Assets, info, "ModelImporter: '{0}' auto-bound {1} texture(s) by naming convention",
+            {
+                LH_LOG(Assets, warn, "ModelImporter: '{0}' auto-bound {1} texture(s) by naming convention (verify)",
                     matName, matJson["textures"].size());
+                for (const auto& node : matJson["textures"])
+                {
+                    const UUID id = UUID::FromString(node["uuid"].get<std::string>());
+                    const fs::path p = AssetDatabase::GetMetadata(id).Path;
+                    LH_LOG(Assets, info, "ModelImporter:   '{0}' <- {1}", matName, p.filename().string());
+                    ctx.Report.AutoBound.push_back({ matName, matPath, p, (MapType)node["type"].get<int>() });
+                }
+            }
         }
+
+        if (!gltf)
+            for (const auto& t : matJson["textures"])
+                if (t["type"].get<int>() == (int)MapType::Metalness) { MapCarriesValue(); break; }
 
         // Emissive factor -> the direct "emissive" key (rgb factor, a strength), NOT the dead u_*
         // uniform channel. Default to white when only a resolved emissive texture is present, so glTF

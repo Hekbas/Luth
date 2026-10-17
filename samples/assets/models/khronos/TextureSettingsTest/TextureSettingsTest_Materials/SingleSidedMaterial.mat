@@ -1,0 +1,22 @@
+{
+    "alpha_cutoff": 0.5,
+    "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+    ],
+    "metalness": 0.0,
+    "render_mode": 0,
+    "roughness": 0.8999999761581421,
+    "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+    "textures": [
+        {
+            "type": 0,
+            "useTexture": true,
+            "uuid": "f5ebc651-d274-4aab-a61f-54c76214a6d5",
+            "uv": 0
+        }
+    ],
+    "version": 3
+}

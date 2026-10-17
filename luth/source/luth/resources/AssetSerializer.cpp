@@ -56,7 +56,9 @@ namespace Luth
             texHeader.Format = (u32)data.Format;
             texHeader.SizeBytes = (u32)data.Pixels.size();
             texHeader.GenerateMipmaps = data.Settings.GenerateMipmaps ? 1 : 0;
-            texHeader.WrapMode = (u32)data.Settings.WrapMode;
+            // Bits 0-3 = U wrap; bit 8 marks a separate V wrap in bits 4-7 (older artifacts: V follows U).
+            texHeader.WrapMode = (u32)data.Settings.WrapMode
+                | (data.Settings.SeparateWrapV ? (0x100u | ((u32)data.Settings.WrapModeV << 4)) : 0u);
             texHeader.MinFilter = (u32)data.Settings.MinFilter;
             texHeader.MagFilter = (u32)data.Settings.MagFilter;
             texHeader.MipLevels = data.MipLevels;
@@ -87,7 +89,10 @@ namespace Luth
         outData.Format = (TextureFormat)texHeader.Format;
         outData.MipLevels = texHeader.MipLevels;
         outData.Settings.GenerateMipmaps = texHeader.GenerateMipmaps != 0;
-        outData.Settings.WrapMode = (TextureWrapMode)texHeader.WrapMode;
+        outData.Settings.WrapMode = (TextureWrapMode)(texHeader.WrapMode & 0xFu);
+        outData.Settings.SeparateWrapV = (texHeader.WrapMode & 0x100u) != 0;
+        outData.Settings.WrapModeV = outData.Settings.SeparateWrapV
+            ? (TextureWrapMode)((texHeader.WrapMode >> 4) & 0xFu) : outData.Settings.WrapMode;
         outData.Settings.MinFilter = (TextureFilterMode)texHeader.MinFilter;
         outData.Settings.MagFilter = (TextureFilterMode)texHeader.MagFilter;
         outData.Pixels.resize(texHeader.SizeBytes);

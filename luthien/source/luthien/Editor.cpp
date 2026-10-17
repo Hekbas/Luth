@@ -576,11 +576,15 @@ namespace Luth
         {
             static fs::path s_LastReportedModel;
             const ImportReport& report = ModelImporter::GetLastImportReport();
-            if (report.ModelPath != s_LastReportedModel && (report.HasUnresolved() || report.HasDegraded())) {
+            if (report.ModelPath != s_LastReportedModel
+                && (report.HasUnresolved() || report.HasDegraded() || report.HasAutoBound())) {
                 s_LastReportedModel = report.ModelPath;
                 if (report.HasDegraded())
                     LH_LOG(Editor, warn, "Import: {0} texture(s) routed at reduced fidelity (see warnings above)",
                                  report.Degraded.size());
+                if (report.HasAutoBound())
+                    LH_LOG(Editor, warn, "Import: {0} texture(s) bound by naming convention, not by the source (verify)",
+                                 report.AutoBound.size());
                 if (report.HasUnresolved())
                     TextureRemapDialog::Open(report);
             }

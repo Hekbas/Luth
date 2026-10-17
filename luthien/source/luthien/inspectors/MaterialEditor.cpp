@@ -262,6 +262,11 @@ namespace Luth
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_UUID")) {
                     const UUID* droppedUUID = static_cast<const UUID*>(payload->Data);
                     StampDataRoleForSlot(*droppedUUID, type);
+                    // Factors multiply the map (glTF), so a first metal-rough map starts at factor 1: as authored.
+                    if (type == MapType::Metalness && !material.GetTextureByType(MapType::Metalness)) {
+                        material.SetMetalness(1.0f);
+                        material.SetRoughness(1.0f);
+                    }
                     material.SetTexture({ *droppedUUID, type, uvIndex });
                     material.EnableUseTexture(type, true);
                     material.EnableUseMap(type, true);
@@ -368,33 +373,34 @@ namespace Luth
                     }
                 });
 
-                // Packed glTF metallic-roughness. While a map is bound+enabled the shader replaces the
-                // scalars (material.slang: roughness = G, metallic = B), so hide the sliders and show the
-                // channel mapping rather than two dead controls.
+                // Packed glTF metallic-roughness (G = roughness, B = metallic). While a map is bound the sliders
+                // are its multipliers (material.slang: factor x texel), so 1 reads the map as authored.
                 DrawSurfaceInput(MapType::Metalness, "Mask Map", "", [&]() {
                     bool maskActive = material.GetTextureByType(MapType::Metalness) != nullptr
                                    && material.IsUseMapEnabled(MapType::Metalness);
-                    if (maskActive) {
-                        ImGui::AlignTextToFramePadding();
-                        ImGui::TextDisabled("G:Rough  B:Metal");
-                        ImGui::SameLine();
-                        UI::HelpMarker("Packed metallic-roughness map. Green = roughness, blue = metallic; "
-                                       "these replace the sliders while the map is bound.");
-                    } else {
-                        float met  = material.GetMetalness();
-                        float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-                        ImGui::SetNextItemWidth(half);
-                        if (ImGui::SliderFloat("##Met", &met, 0.0f, 1.0f, "M %.2f")) { material.SetMetalness(met); material.MarkDirty(); }
-                        ImGui::SameLine();
-                        float ro = material.GetRoughness();
-                        ImGui::SetNextItemWidth(-1);
-                        if (ImGui::SliderFloat("##Rou", &ro, 0.0f, 1.0f, "R %.2f")) { material.SetRoughness(ro); material.MarkDirty(); }
-                    }
+                    float met  = material.GetMetalness();
+                    float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+                    ImGui::SetNextItemWidth(half);
+                    if (ImGui::SliderFloat("##Met", &met, 0.0f, 1.0f, maskActive ? "M x%.2f" : "M %.2f")) { material.SetMetalness(met); material.MarkDirty(); }
+                    if (maskActive && ImGui::IsItemHovered()) ImGui::SetTooltip("Multiplies the map's blue (metallic) channel.");
+                    ImGui::SameLine();
+                    float ro = material.GetRoughness();
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::SliderFloat("##Rou", &ro, 0.0f, 1.0f, maskActive ? "R x%.2f" : "R %.2f")) { material.SetRoughness(ro); material.MarkDirty(); }
+                    if (maskActive && ImGui::IsItemHovered()) ImGui::SetTooltip("Multiplies the map's green (roughness) channel.");
                 });
 
-                DrawSurfaceInput(MapType::Normal, "Normal", "", nullptr);
+                DrawSurfaceInput(MapType::Normal, "Normal", "", [&]() {
+                    float ns = material.GetNormalScale();
+                    if (ImGui::SliderFloat("##NormalScale", &ns, 0.0f, 2.0f, "Scale %.2f")) { material.SetNormalScale(ns); material.MarkDirty(); }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales the normal map's tangent XY (glTF normalTexture.scale).");
+                });
                 DrawSurfaceInput(MapType::Height, "Height", "", nullptr);
-                DrawSurfaceInput(MapType::Occlusion, "Occlusion", "", nullptr);
+                DrawSurfaceInput(MapType::Occlusion, "Occlusion", "", [&]() {
+                    float os = material.GetOcclusionStrength();
+                    if (ImGui::SliderFloat("##OcclusionStrength", &os, 0.0f, 1.0f, "Strength %.2f")) { material.SetOcclusionStrength(os); material.MarkDirty(); }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blends the occlusion map toward 1 (glTF occlusionTexture.strength).");
+                });
                 DrawSurfaceInput(MapType::Emissive, "Emissive", "", [&]() {
                     // Swatch = LDR factor, drag = HDR strength multiplier (feeds bloom).
                     Vec3 emColor = material.GetEmissiveColor();

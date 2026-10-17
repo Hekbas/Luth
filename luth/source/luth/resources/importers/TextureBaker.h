@@ -40,6 +40,11 @@ namespace Luth
         SpecGlossResult BakeSpecGlossToMetalRough(const fs::path& outDir, const std::string& baseName,
                                                   const SpecGlossInputs& in);
 
+        // The same solve on the factors alone, for a spec-gloss material without a specular-glossiness map:
+        // linear base colour (alpha = diffuse alpha), metallic, and roughness = 1 - glossiness.
+        void SolveSpecGlossFactors(const SpecGlossInputs& in, float outBaseColor[4], float& outMetallic,
+                                   float& outRoughness);
+
         // Every bake stores its recipe (kind, name, input UUIDs, factors) in the baked map's .meta ("bake"), so it
         // can be redone from its inputs alone, without re-importing the model that first made it. Rebake re-runs
         // the recipe of `baked` (for a spec-gloss bake, both of its outputs). False when the map has no recipe (a

@@ -108,8 +108,9 @@ namespace Luth
 
         // Extended surface scalars. surfaceExt@160 vec4: x = specular (dielectric F0 weight [0,1], default 1
         // = identity; scales the IOR-derived base reflectance), y = subsurfaceThickness (SSS thin-shell depth
-        // [0,1], split off the glass thickness above), zw reserved. Struct rounds to 176.
-        Vec4 surfaceExt = { 1.0f, 0.0f, 0.0f, 0.0f };
+        // [0,1], split off the glass thickness above), z = normalScale (glTF normalTexture.scale, 1 = as authored),
+        // w = occlusionStrength (glTF occlusionTexture.strength). Struct rounds to 176.
+        Vec4 surfaceExt = { 1.0f, 0.0f, 1.0f, 1.0f };
     };
     // std430 layout must stay byte-identical to material.slang's GPUMaterialData; MaterialLayoutGuard
     // cross-checks the field offsets at init; a desync silently corrupts every material index > 0.
@@ -330,6 +331,12 @@ namespace Luth
         // reflectance; 1 = physical default (no attenuation), metals unaffected (the F0 lerp targets albedo).
         f32  GetSpecular() const { return m_GPUData.surfaceExt.x; }
         void SetSpecular(f32 s) { m_GPUData.surfaceExt.x = s; }
+
+        // Normal-map XY scale and occlusion-map strength (glTF semantics; surfaceExt.z / .w, 1 = map as authored).
+        f32  GetNormalScale() const { return m_GPUData.surfaceExt.z; }
+        void SetNormalScale(f32 s) { m_GPUData.surfaceExt.z = s; }
+        f32  GetOcclusionStrength() const { return m_GPUData.surfaceExt.w; }
+        void SetOcclusionStrength(f32 s) { m_GPUData.surfaceExt.w = s; }
 
         // GPU Data Access
         const GPUMaterialData& GetGPUData() const { return m_GPUData; }

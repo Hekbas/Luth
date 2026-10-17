@@ -218,6 +218,11 @@ namespace Luth
                 }
             }
             if (!found) {
+                // A user-picked metal-rough map holds the whole value: factors multiply it, so they start at 1.
+                if (entry.Type == MapType::Metalness) {
+                    matJson["metalness"] = 1.0f;
+                    matJson["roughness"] = 1.0f;
+                }
                 nlohmann::json texNode;
                 texNode["type"] = typeInt;
                 texNode["uuid"] = texUUID.ToString();

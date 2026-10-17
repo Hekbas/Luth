@@ -23,5 +23,8 @@ namespace Luth
     {
     public:
         bool Import(const std::filesystem::path& source, const std::filesystem::path& destination) override;
+
+        // Role for a texture nobody has classified, from its file name (Color when nothing matches).
+        static TextureRole InferRoleFromName(const std::filesystem::path& source);
     };
 }
