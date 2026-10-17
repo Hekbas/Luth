@@ -480,3 +480,38 @@ for name, lights in history_lights.items():
 
 write(os.path.join(FIXDIR, 'qa_contract_rois.json'), rois)
 print('rois    ', rois)
+
+# Radiance-cache gates (reference.ps1 fixtures suite).
+# qa_box_a50_mirror: the a = 0.5 sealed box with a mirror floor (non-emissive F0 0.95 conductor, roughness 0.05).
+# The floor shows the room only through traced reflections, so the image scores reflection hits against the PT.
+mirror_box = material('qa_box_a50_mirror_floor', n_mat, 0.95, 1.0, 0.05); n_mat += 1
+wall50 = uid(8, [i for i, a in enumerate(BOX_ALBEDO) if abs(a - 0.5) < 1e-6][0] + 1 + len(sphere_scenes))
+ents = [camera(n_ent, [0.0, 0.0, 0.0], [-20.0, 45.0, 0.0], 60.0)]
+n_ent += 1
+for i, (pos, rot) in enumerate(WALLS):
+    ents.append(mesh(n_ent, 'Wall', PLANE, mirror_box if i == 0 else wall50, pos, rot, [2.05, 2.05, 1.0])); n_ent += 1
+scene('qa_box_a50_mirror', n_scene, ents); n_scene += 1
+print('scene    qa_box_a50_mirror')
+
+# qa_leak_hall: a 4 x 4 x 40 m hall lit by one point light near the camera, standing 5 cm above a sunlit ground
+# plane, open at the near end behind the camera so cache paths also reach (and enter) the sunlit ground. Far down the
+# hall the cache's voxels grow past 5 cm and can hold the hall floor and the ground in one entry (same position cell,
+# same facing): a leak lights the far end, which the PT sees lit only by the lamp and faint bounce.
+hall = material('qa_leak_hall_wall', n_mat, 0.5, 0.0, 1.0); n_mat += 1
+ground = material('qa_leak_hall_ground', n_mat, 0.8, 0.0, 1.0); n_mat += 1
+HALL = [([0.0, 0.0, 0.0],   [-90.0, 0.0, 0.0],  [2.05, 20.05, 1.0]),   # floor, faces +Y
+        ([0.0, 4.0, 0.0],   [ 90.0, 0.0, 0.0],  [2.05, 20.05, 1.0]),   # ceiling
+        ([-2.0, 2.0, 0.0],  [0.0,  90.0, 0.0],  [20.05, 2.05, 1.0]),   # faces +X
+        ([ 2.0, 2.0, 0.0],  [0.0, -90.0, 0.0],  [20.05, 2.05, 1.0]),   # faces -X
+        ([0.0, 2.0, -20.0], [0.0,   0.0, 0.0],  [2.05, 2.05, 1.0])]    # far end, faces +Z (near end open)
+ents = [camera(n_ent, [0.0, 2.0, 18.0], [-4.0, 0.0, 0.0], 60.0)]
+n_ent += 1
+for pos, rot, scl in HALL:
+    ents.append(mesh(n_ent, 'Hall', PLANE, hall, pos, rot, scl)); n_ent += 1
+ents.append(mesh(n_ent, 'Ground', PLANE, ground, [0.0, -0.05, 0.0], [-90.0, 0.0, 0.0], [60.0, 60.0, 1.0])); n_ent += 1
+ents.append(light(n_ent, 'Sun', [0.0, 10.0, 0.0], [-45.0, 30.0, 0.0], 'directionalLight',
+                  {"color": [1.0, 1.0, 1.0], "intensity": 30.0, "castShadows": True, "shadowing": 1})); n_ent += 1
+ents.append(light(n_ent, 'Lamp', [0.0, 3.0, 14.0], [0.0, 0.0, 0.0], 'pointLight',
+                  {"color": [1.0, 0.9, 0.8], "intensity": 4.0, "range": 60.0})); n_ent += 1
+scene('qa_leak_hall', n_scene, ents); n_scene += 1
+print('scene    qa_leak_hall')
