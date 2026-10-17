@@ -93,6 +93,13 @@ namespace Luth
             F(boilingStrength); F(confidenceNorm);
         }
 
+        template<typename J> void Visit(J& j, RadianceCacheSettings& s)
+        {
+            F(enabled); F(roughSpecular); F(transparents); F(envSampling); F(log2Entries); F(sceneScale);
+            F(levelBias); F(updateTile); F(maxUpdatePaths); F(maxPathVertices); F(accumulationFrames); F(staleFrames); F(minSamples);
+            F(fireflyClamp);
+        }
+
         template<typename J> void Visit(J& j, SvgfSettings& s)
         {
             F(enabled); F(alphaColor); F(alphaMoments); F(historyCap);
@@ -170,6 +177,7 @@ namespace Luth
         constexpr const char* k_Transparency = "transparency";
         constexpr const char* k_Restir      = "restirDi";
         constexpr const char* k_RestirGi    = "restirGi";
+        constexpr const char* k_Cache       = "radianceCache";
         constexpr const char* k_Svgf        = "svgfDi";
         constexpr const char* k_SvgfGi      = "svgfGi";
         constexpr const char* k_SvgfSpec    = "svgfSpec";
@@ -199,6 +207,7 @@ namespace Luth
             SaveSub(j, k_Transparency, rs.GetTransparencySettings());
             SaveSub(j, k_Restir,       rs.GetRestirSettings());
             SaveSub(j, k_RestirGi,     rs.GetRestirGiSettings());
+            SaveSub(j, k_Cache,        rs.GetRadianceCacheSettings());
             SaveSub(j, k_Svgf,         rs.GetSvgfSettings());
             SaveSub(j, k_SvgfGi,       rs.GetSvgfGiSettings());
             SaveSub(j, k_SvgfSpec,     rs.GetSvgfSpecSettings());
@@ -250,6 +259,7 @@ namespace Luth
             LoadSub(j, k_Transparency, rs.GetTransparencySettings());
             LoadSub(j, k_Restir,       rs.GetRestirSettings());
             LoadSub(j, k_RestirGi,     rs.GetRestirGiSettings());
+            LoadSub(j, k_Cache,        rs.GetRadianceCacheSettings());
             LoadSub(j, k_Svgf,         rs.GetSvgfSettings());
             LoadSub(j, k_SvgfGi,       rs.GetSvgfGiSettings());
             LoadSub(j, k_SvgfSpec,     rs.GetSvgfSpecSettings());

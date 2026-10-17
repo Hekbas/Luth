@@ -276,6 +276,41 @@ namespace Luth
                 endSection();
             }
 
+            if (beginSection(Tab_Lighting, "Radiance Cache")) {
+                auto& rc = m_RS->GetRadianceCacheSettings();
+                if (UI::BeginProperties("RadianceCacheProps", k_LabelWeight)) {
+                    UI::Property("Enabled", rc.enabled);
+                    Tip("World-space irradiance cache with feedback: GI and reflection hits read it, so light\nbounces past the first hit. Scene-global; cleared on scene change.");
+                    UI::Property("Rough Specular", rc.roughSpecular);
+                    Tip("Reflections own the base specular lobe at every roughness, shading rough hits from the cache\n(needs RT reflections).");
+                    UI::Property("Transparents", rc.transparents);
+                    Tip("Transparent ambient from the cache instead of the unoccluded sky.");
+                    UI::Property("Environment Sampling", rc.envSampling);
+                    Tip("Importance-sample the sky at ray hits (MIS with the BSDF ray).");
+                    int frames = static_cast<int>(rc.accumulationFrames);
+                    if (UI::Property("Accumulation Frames", frames, 1, 255)) rc.accumulationFrames = static_cast<u32>(frames);
+                    Tip("History window in updates. Shorter reacts faster and is noisier; light changes use 2 for a while.");
+                    UI::Property("Scene Scale", rc.sceneScale, 1.0f, 1.0f, 1000.0f);
+                    Tip("Voxels per metre at the nearest level; voxels double with each doubling of camera distance.");
+                    int tile = static_cast<int>(rc.updateTile);
+                    if (UI::Property("Update Tile (px)", tile, 1, 32)) rc.updateTile = static_cast<u32>(tile);
+                    int paths = static_cast<int>(rc.maxUpdatePaths);
+                    if (UI::Property("Update Path Budget", paths, 1024, 262144)) rc.maxUpdatePaths = static_cast<u32>(paths);
+                    Tip("Most update paths per frame; past it the tile grows with resolution, so the update costs the same\nat any output size.");
+                    int verts = static_cast<int>(rc.maxPathVertices);
+                    if (UI::Property("Path Vertices", verts, 1, 6)) rc.maxPathVertices = static_cast<u32>(verts);
+                    UI::Property("Firefly Clamp", rc.fireflyClamp, 1.0f, 0.0f, 4096.0f);
+                    Tip("The cache path's one firefly control: luminance clamp on each irradiance sample, exposed units.");
+                    ClampReadout(m_RS, 4);
+                    const f64 mib = static_cast<f64>(m_RS->GetPipeline().GetRadianceCache().Bytes()) / (1024.0 * 1024.0);
+                    UI::PropertyLabel("Memory");
+                    ImGui::TextDisabled("%.0f MiB", mib);
+                    ImGui::PopItemWidth();
+                    UI::EndProperties();
+                }
+                endSection();
+            }
+
             if (beginSection(Tab_Lighting, "RT Reflections")) {
                 auto& rf = m_RS->GetReflectionsSettings();
                 if (UI::BeginProperties("ReflectionsProps", k_LabelWeight)) {

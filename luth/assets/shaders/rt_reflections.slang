@@ -12,6 +12,7 @@ import material_bindings_rt; // FetchHitSurface + RtAlphaConfirm (Set 3 material
 import hit_shading;
 import sky;                 // full-resolution environment (Set 0 b7)
 import visibility;          // TLAS (Set 0 b6)
+import radiance_cache;
 
 // Set 0 b2: prefiltered env, the transmitted tap behind glass a reflection ray hits.
 [[vk::binding(2, 0)]] SamplerCube u_PrefilteredEnv;
@@ -53,7 +54,7 @@ float3 ShadeHit(float3 xs, float3 V, HitSurface hs, inout uint seed)
 {
     SurfaceBRDF surf = HitSurfaceBRDF(hs, V);
     return hs.emission + HitDirectLighting(g_Lights, pc.geomTable, xs, V, hs, surf, seed)
-                       + HitSkyLighting(pc.geomTable, xs, V, hs, surf, seed);
+                       + HitIndirectLighting(g_Lights, pc.geomTable, xs, V, hs, surf, seed);
 }
 
 [shader("compute")]
@@ -70,7 +71,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     float depth = u_SceneDepth.Load(int3(gp, 0)).r;
     if (depth >= 1.0)               { u_Refl[uint2(pixel)] = float4(0.0); return; }
     float rough = u_SlimRoughness.Load(int3(gp, 0)).r;
-    if (rough > pc.roughnessCutoff) { u_Refl[uint2(pixel)] = float4(0.0); return; }
+    // With the cache the pass owns the base specular lobe at every roughness: past the traced band a hit is shaded
+    // from the cache instead of skipped (rough lobes then see the room, not the unoccluded sky).
+    const bool cacheRough = CacheFlag(CACHE_ROUGH_SPEC) && CacheFlag(CACHE_ON);
+    if (rough > pc.roughnessCutoff && !cacheRough) { u_Refl[uint2(pixel)] = float4(0.0); return; }
 
     float3 N        = OctDecode(u_SlimNormal.Load(int3(gp, 0)).rg);
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
@@ -79,6 +83,12 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 V        = normalize(ubo.cameraPos - worldPos);
 
     uint seed = PassSeed(uint(pixel.y) * uint(size.x) + uint(pixel.x), pc.frameSeed, 6u);
+
+    // invariant: a hit is fully shaded with probability `traced` (the old band weight) and cache-shaded otherwise;
+    // restir_shade gives emitter triangles' DI specular the complementary weight, so an emitter's glossy image is
+    // counted once: by the full shade's emission, or by DI (a cache-shaded hit adds only emission NEE cannot sample).
+    const float traced    = cacheRough ? ((rough > pc.roughnessCutoff) ? 0.0 : 1.0 - smoothstep(ubo.reflParams.y, ubo.reflParams.z, rough)) : 1.0;
+    const bool  fromCache = cacheRough && RandFromSeed(seed) >= traced;
 
     // GGX-VNDF reflection ray: sample a visible half-vector in tangent space (N = +Z), reflect V.
     float3 t, bt; BranchlessONB(N, t, bt);
@@ -93,6 +103,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         R     = reflect(-V, Ht.x * t + Ht.y * bt + Ht.z * N);
         valid = dot(N, R) > 0.0;
     }
+    // A cache-owned lobe has no IBL behind it (composite weight 1): a grazing view with no sample left takes the
+    // mirror direction instead of reading black.
+    if (!valid && cacheRough) { R = reflect(-V, N); valid = dot(N, R) > 0.0; }
     if (!valid)                     { u_Refl[uint2(pixel)] = float4(0.0); return; }   // grazing view: no lobe left
 
     // Trace to the nearest hit; origin offset grows as R grazes (slim normal != geometric -> self-hit guard).
@@ -100,7 +113,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 ro   = worldPos + N * (ubo.rtShadowParams.z * (2.0 - dot(N, R))) + R * tMin;
     RayDesc ray; ray.Origin = ro; ray.TMin = tMin; ray.Direction = R; ray.TMax = pc.maxRayDistance;
     RayQuery<RAY_FLAG_NONE> rq;
-    rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_ALL, ray);
+    // A cache-shaded ray passes glass and blends like the cache's own rays (the cache holds no glass).
+    rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, fromCache ? GT_VIS_SOLID : GT_VIS_ALL, ray);
     RtConfirmAlphaCandidates(rq, pc.geomTable);
 
     float3 Li;
@@ -111,13 +125,22 @@ void main(uint3 tid : SV_DispatchThreadID)
         Li      = SkyRadiance(R);
         hitDist = pc.maxRayDistance;
     }
+    else if (fromCache)
+    {
+        hitDist = rq.CommittedRayT();
+        Li = RadianceFromCacheRay(g_Lights, pc.geomTable, rq, ro, R, seed);
+        if (ubo.restirParams.z <= 0.0 && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))   // no DI specular to own it
+            Li += FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
+                                  rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R,
+                                  ro + R * hitDist).emission;
+    }
     else
     {
         float  tHit = rq.CommittedRayT();
         float3 xs   = ro + R * tHit;
         HitSurface hs = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                         rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R, xs);
-        Li      = ShadeHit(hs.pos, -R, hs, seed);
+        Li = ShadeHit(hs.pos, -R, hs, seed);
         // Glass seen in a reflection: Fresnel-weighted surface shading + a single straight-through env tap
         // (no bend, no geometry behind glass) -- a bounded stand-in; the PathTrace reference is the oracle.
         if (hs.transmission > 0.0)

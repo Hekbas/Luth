@@ -37,6 +37,10 @@ namespace Luth
             LH_GU(prevInvViewProjection), LH_GU(prevCameraPos), LH_GU(exposureParams),
             LH_GU(skyParams), LH_GU(sunDisk), LH_GU(sunToward),
             MaterialLayoutGuard::CppField{ "geomTable", offsetof(GlobalUniforms, geomTableLo) },
+            MaterialLayoutGuard::CppField{ "cacheTable", offsetof(GlobalUniforms, cacheKeysLo) },
+            MaterialLayoutGuard::CppField{ "cacheParams", offsetof(GlobalUniforms, cacheCapacity) },
+            LH_GU(cacheAnchor),
+            MaterialLayoutGuard::CppField{ "envTable", offsetof(GlobalUniforms, envTableLo) },
         };
         #undef LH_GU
         MaterialLayoutGuard::Validate(FileSystem::EngineAssetsPath("shaders/common/globals.slang"),
@@ -261,6 +265,15 @@ namespace Luth
             // many frames their assets took to stream, so it counts from the harness's seed reset.
             ubo.frameIndex  = Renderer::GetFrameData()->GetSeedFrameIndex();
         }
+        m_Pipeline->GetRadianceCache().FillUniforms(ubo);
+        {
+            const LightingSubsystem& lit = m_Pipeline->GetLighting();
+            const u64 env = lit.GetEnvTableAddress();
+            ubo.envTableLo = static_cast<u32>(env);
+            ubo.envTableHi = static_cast<u32>(env >> 32);
+            ubo.envTableW  = env ? lit.GetEnvTableWidth()  : 0u;
+            ubo.envTableH  = env ? lit.GetEnvTableHeight() : 0u;
+        }
 
         // Participating medium (the scene's) + froxel fog controls. The medium is active for light paths only while
         // this view renders fog, so raster, fog and the path tracer agree on whether light crosses it.
@@ -388,14 +401,14 @@ namespace Luth
         {
             auto* words = reinterpret_cast<u32*>(static_cast<u8*>(vr->clampStats.mappedPtr) + slot * ViewResources::kClampStatsSlotBytes);
             auto  u64At = [&](u32 w) { return f64((u64(words[w + 1]) << 32) | words[w]) / 256.0; };
-            for (u32 p = 0; p < 4; ++p)
+            for (u32 p = 0; p < 5; ++p)
             {
                 vr->clampLatest.seen[p]    = u64At(p * 4u);
                 vr->clampLatest.removed[p] = u64At(p * 4u + 2u);
             }
-            std::memset(words, 0, 64u);
+            std::memset(words, 0, 80u);
             m_Pipeline->SetLastClampReadout(vr->clampLatest);
-            statsBi = { vr->clampStats.buffer, vr->clampStats.offset + slot * ViewResources::kClampStatsSlotBytes, 64u };
+            statsBi = { vr->clampStats.buffer, vr->clampStats.offset + slot * ViewResources::kClampStatsSlotBytes, 80u };
         }
 
         VkWriteDescriptorSet writes[4] = {};

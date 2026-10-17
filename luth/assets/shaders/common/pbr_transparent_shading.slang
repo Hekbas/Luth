@@ -11,6 +11,10 @@ import brdf;                      // SurfaceBRDF + EvalSurfBRDFTimesNdotL
 import restir_common;            // DirectionalLightData
 import froxel;
 import visibility;
+import radiance_cache;
+import restir_common;             // PcgHash / RandFromSeed
+import restir_gi_common;          // SampleCosHemisphere
+import sky;
 
 // Set 0 b6: TLAS via visibility (RtSubsystem keeps a persistent empty TLAS bound; a static read is never null).
 // Set 6 b0: resolved volumetric in-scatter atlas (b1/b2 are the OIT heads/nodes; pbr_oit_store only).
@@ -27,6 +31,32 @@ public struct TransparentPC
 [[vk::push_constant]] public TransparentPC pc;
 
 public static const uint TRANSPARENT_FLAG_FOG = 1u;
+
+static const float TRANSPARENT_PI = 3.14159265358979;
+
+// Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus, for
+// an emitter NEE samples, its emission factor (the transparent pass samples no emitter triangles, so every emitter
+// counts here). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN (the entry is absent or untrusted).
+static const uint RAY_MISS = 0u, RAY_CACHED = 1u, RAY_UNKNOWN = 2u;
+uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L)
+{
+    L = float3(0.0);
+    RayDesc ray; ray.Origin = SurfaceRayOrigin(x, n, dir); ray.TMin = 0.0; ray.Direction = dir; ray.TMax = 1.0e30;
+    RayQuery<RAY_FLAG_NONE> rq;
+    rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_SOLID, ray);
+    RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
+    alpha.Confirm(rq);
+    if (rq.CommittedStatus() == COMMITTED_NOTHING) return RAY_MISS;
+    HitGeometry g = GatherHitGeometry(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
+                                      rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), dir);
+    if (!CacheQuery(g.pos, g.ng, L)) return RAY_UNKNOWN;
+    if (GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
+    {
+        GPUMaterialData m = GetMaterial(g.materialSlot);   // factor only: the emissive texture is not decoded here
+        L += m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
+    }
+    return RAY_CACHED;
+}
 
 // Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
 float3 TraceSunShadow(float3 worldPos, float3 N)
@@ -97,6 +127,26 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
 
     IblResult ibl = EvalIblAmbient(surf, V, mi.occlusion, ubo.iblIntensity, 1.0);
     float3 color = ibl.ambient + Lo + emission;
+
+    // The cache replaces the unoccluded sky: diffuse irradiance from one cosine ray, specular from one ray along R
+    // (prefiltered sky on a miss). A ray that finds no trusted entry keeps that term's IBL rather than going black.
+    // TAA is the only filter of the ray terms.
+    if (CacheFlag(CACHE_TRANSPARENT) && CacheFlag(CACHE_ON))
+    {
+        uint seed = PcgHash(uint(fragCoord.x) ^ PcgHash(uint(fragCoord.y) ^ (ubo.geomTable.z * 2654435761u)));
+        const float3 face = frontFacing ? normalize(N) : -normalize(N);
+        float pdf; float3 L, Ls;
+        float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
+        const uint dr = RadianceAlongRay(worldPos, face, d, L);
+        if (dr != RAY_UNKNOWN)
+            color += surf.albedo * (surf.diffuseW * surf.baseScale * mi.occlusion) * (dr == RAY_CACHED ? L : SkyRadiance(d))
+                   - ibl.diffuseIBL;
+        float3 R = reflect(-V, nrm);
+        const uint sr = RadianceAlongRay(worldPos, face, R, Ls);
+        if (sr != RAY_UNKNOWN)
+            color += (sr == RAY_CACHED ? Ls : PrefilteredSky(R, mi.roughness) * ubo.iblIntensity) * ibl.envBRDF
+                   - ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
+    }
 
     // Per-fragment froxel fog at the fragment's depth (the fullscreen composite already fogged opaque).
     if ((pc.flags & TRANSPARENT_FLAG_FOG) != 0u)

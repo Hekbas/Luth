@@ -17,6 +17,7 @@
 #include "luth/renderer/settings/VolumetricSettings.h"
 #include "luth/renderer/settings/RestirSettings.h"
 #include "luth/renderer/settings/RestirGiSettings.h"
+#include "luth/renderer/settings/RadianceCacheSettings.h"
 #include "luth/renderer/settings/SlangParitySettings.h"
 #include "luth/renderer/settings/TransparencySettings.h"
 #include "luth/renderer/settings/SvgfSettings.h"
@@ -105,6 +106,13 @@ namespace Luth
         Vec4 sunToward;
         // Geometry-table address (lo, hi) for raster rays' alpha confirm; frame index seeds coverage hashes.
         u32  geomTableLo = 0, geomTableHi = 0, frameIndex = 0, _geomPad1 = 0;
+        // World-space radiance cache (radiance_cache.slang): keys and resolved entries by address (lo, hi), 0 when
+        // off; capacity, consumer flags, level bias, trusted-sample minimum; anchor camera (xyz) and scene scale (w).
+        u32  cacheKeysLo = 0, cacheKeysHi = 0, cacheResolvedLo = 0, cacheResolvedHi = 0;
+        u32  cacheCapacity = 0, cacheFlags = 0; i32 cacheLevelBias = 0; u32 cacheMinSamples = 1;
+        Vec4 cacheAnchor{ 0.0f };
+        // Environment importance table (env_sampling.slang) address (lo, hi) and its equirect size; 0 when absent.
+        u32  envTableLo = 0, envTableHi = 0, envTableW = 0, envTableH = 0;
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the
@@ -220,6 +228,8 @@ namespace Luth
 
         RestirGiSettings& GetRestirGiSettings() { return m_RestirGiSettings; }
         const RestirGiSettings& GetRestirGiSettings() const { return m_RestirGiSettings; }
+        RadianceCacheSettings& GetRadianceCacheSettings() { return m_RadianceCacheSettings; }
+        const RadianceCacheSettings& GetRadianceCacheSettings() const { return m_RadianceCacheSettings; }
 
         SlangParitySettings& GetSlangParitySettings() { return m_SlangParitySettings; }
         const SlangParitySettings& GetSlangParitySettings() const { return m_SlangParitySettings; }
@@ -379,6 +389,7 @@ namespace Luth
         TransparencySettings m_TransparencySettings;
         RestirSettings       m_RestirSettings;
         RestirGiSettings     m_RestirGiSettings;
+        RadianceCacheSettings m_RadianceCacheSettings;
         SlangParitySettings   m_SlangParitySettings;
         // DI denoisers: no firefly clamp (it removed ~half the direct light in an enclosed scene).
         SvgfSettings         m_SvgfSettings{ .antiFireflySigma = 0.0f };

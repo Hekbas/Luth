@@ -133,6 +133,70 @@ namespace Luth
     }
 
 
+    // ---- Environment importance table ----
+
+    namespace
+    {
+        // Equirect rows run south (row 0, after the load flip) to north, as DirectionToEquirect samples them. Texel
+        // weight = mean luminance x solid angle (dphi dy, y = sin latitude), floored so every lit direction keeps a
+        // nonzero pdf; Vose's construction. see common/env_sampling.slang
+        void BuildEnvTable(const f32* rgba, u32 w, u32 h, IBLResult& out)
+        {
+            const u32 W = std::min(w, 256u), H = std::min(h, 128u);
+            const f64 pi = 3.14159265358979323846;
+            std::vector<f64> weight(size_t(W) * H);
+            f64 sum = 0.0, lumSum = 0.0;
+            for (u32 r = 0; r < H; ++r)
+            {
+                const u32 y0 = r * h / H, y1 = std::max((r + 1) * h / H, y0 + 1);
+                const f64 band = std::sin(pi * (f64(r + 1) / H - 0.5)) - std::sin(pi * (f64(r) / H - 0.5));
+                for (u32 c = 0; c < W; ++c)
+                {
+                    const u32 x0 = c * w / W, x1 = std::max((c + 1) * w / W, x0 + 1);
+                    f64 lum = 0.0;
+                    for (u32 y = y0; y < y1; ++y)
+                        for (u32 x = x0; x < x1; ++x)
+                        {
+                            const f32* p = rgba + (size_t(y) * w + x) * 4;
+                            lum += 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                        }
+                    lum /= f64((y1 - y0) * (x1 - x0));
+                    weight[size_t(r) * W + c] = std::max(lum, 0.0) * band * (2.0 * pi / W);
+                    lumSum += std::max(lum, 0.0);
+                }
+            }
+            const f64 floorLum = 1.0e-3 * lumSum / (f64(W) * H) + 1.0e-12;
+            for (u32 r = 0; r < H; ++r)
+            {
+                const f64 band = std::sin(pi * (f64(r + 1) / H - 0.5)) - std::sin(pi * (f64(r) / H - 0.5));
+                for (u32 c = 0; c < W; ++c) { weight[size_t(r) * W + c] += floorLum * band * (2.0 * pi / W); sum += weight[size_t(r) * W + c]; }
+            }
+
+            const u32 n = W * H;
+            out.envTable.assign(n, EnvAliasEntry{ 1.0f, 0u, 0.0f, 0u });
+            std::vector<f64> scaled(n);
+            std::vector<u32> small, large;
+            for (u32 i = 0; i < n; ++i)
+            {
+                out.envTable[i].prob  = static_cast<f32>(weight[i] / sum);
+                out.envTable[i].alias = i;
+                scaled[i] = weight[i] / sum * n;
+                (scaled[i] < 1.0 ? small : large).push_back(i);
+            }
+            while (!small.empty() && !large.empty())
+            {
+                const u32 s = small.back(); small.pop_back();
+                const u32 l = large.back();
+                out.envTable[s].threshold = static_cast<f32>(scaled[s]);
+                out.envTable[s].alias     = l;
+                scaled[l] -= 1.0 - scaled[s];
+                if (scaled[l] < 1.0) { large.pop_back(); small.push_back(l); }
+            }
+            out.envTableW = W;
+            out.envTableH = H;
+        }
+    }
+
     // ---- IBL::Precompute ----
 
     namespace IBL
@@ -161,6 +225,7 @@ namespace Luth
                     Image::FlipVerticalF32(hdr.pixels.data(), hdr.width, hdr.height, 4);
                     // Before any map is built: the sun leaves the radiance, irradiance and prefilter alike.
                     result.sun = SkyExtraction::Extract(hdr.pixels.data(), hdr.width, hdr.height, sunThreshold);
+                    BuildEnvTable(hdr.pixels.data(), hdr.width, hdr.height, result);
                     if (result.sun.found)
                         LH_LOG(Renderer, info, "IBL: extracted sun dir ({:.3f}, {:.3f}, {:.3f}), illuminance ({:.4g}, "
                                "{:.4g}, {:.4g}) per unit sky intensity, radius {:.3f} deg, clamped above {:.4g}",

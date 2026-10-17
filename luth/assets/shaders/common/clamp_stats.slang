@@ -10,6 +10,7 @@ public static const uint CLAMP_DI_SPEC = 0u;
 public static const uint CLAMP_GI      = 1u;
 public static const uint CLAMP_REFL    = 2u;
 public static const uint CLAMP_PT      = 3u;
+public static const uint CLAMP_CACHE   = 4u;
 
 void ClampStatsAdd64(uint offset, uint v)
 {

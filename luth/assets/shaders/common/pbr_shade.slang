@@ -8,6 +8,7 @@ import pbr_lighting;               // EvalClusteredLights / EvalIblAmbient + GI_
 import brdf;                       // SurfaceBRDF + EvalSurfBRDFTimesNdotL + the albedo table
 import restir_common;              // DirectionalLightData
 import visibility;                 // GlobalGeomTable (cutout alpha on cluster-loop shadow rays)
+import radiance_cache;             // CacheFlag: the reflection pass owns rough specular
 
 // Set 0 b4/b5: GTAO buffer + settings (b1-b3 IBL via pbr_lighting; b0 globals).
 [[vk::binding(4, 0)]] Sampler2D gtaoTex;
@@ -158,8 +159,17 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     //
     // Clamped to [0,1] because GI also carries SURFACE bounce, which can exceed the sky-only term in a
     // brightly lit corner and would otherwise amplify the specular instead of occluding it.
+    // With the cache the reflection pass traces the base lobe at every roughness, which measures the occlusion along
+    // R directly: traced radiance over the unoccluded prefiltered sky. It then occludes the coat and sheen env
+    // lobes (the base lobe is replaced outright below). The GI ratio stays the fallback without it.
+    const bool cacheRough = ubo.reflParams.x > 0.5 && CacheFlag(CACHE_ROUGH_SPEC) && CacheFlag(CACHE_ON);
     float specOcc = 1.0;
-    if (ubo.restirParams.y > 0.5)
+    if (cacheRough)
+    {
+        const float skyLum = Luminance(PrefilteredSky(reflect(-V, N), roughness)) * ubo.iblIntensity;
+        specOcc = (skyLum > 1.0e-5) ? saturate(Luminance(reflRadiance.Sample(screenUv).rgb) / skyLum) : 1.0;
+    }
+    else if (ubo.restirParams.y > 0.5)
     {
         const float giLum  = Luminance(giIrradiance.Sample(screenUv).rgb);
         const float refLum = Luminance(IblIrradiance(N)) * ubo.iblIntensity * GI_PI;
@@ -181,7 +191,7 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     // ao it was added with. The traced term itself takes no ao: its rays are already occluded.
     if (ubo.reflParams.x > 0.5)
     {
-        float  reflWeight = 1.0 - smoothstep(ubo.reflParams.y, ubo.reflParams.z, roughness);
+        float  reflWeight = cacheRough ? 1.0 : 1.0 - smoothstep(ubo.reflParams.y, ubo.reflParams.z, roughness);
         float3 reflRad    = reflRadiance.Sample(screenUv).rgb;
         color += (reflRad * ibl.envBRDF - ibl.specularIBL * ubo.iblIntensity * ao) * reflWeight;
     }

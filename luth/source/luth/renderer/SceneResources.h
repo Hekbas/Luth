@@ -48,6 +48,8 @@ namespace Luth
         // Allocates the named buffer, or grows it (old one deferred-destroyed, new one cleared). Setup window only.
         SceneBufferId Ensure(const std::string& name, u64 size);
         SceneBufferId Find(const std::string& name) const;
+        // Zero-fills the buffer before its next access (a tenant whose contents stop making sense, e.g. a re-keyed hash).
+        void RequestClear(SceneBufferId id) { if (id < m_Buffers.size()) m_Buffers[id].clearPending = true; }
         const Buffer& Get(SceneBufferId id) const { return m_Buffers[id]; }
 
         // Imports the buffer into this view's graph claiming a written state, so its first access gets an execution

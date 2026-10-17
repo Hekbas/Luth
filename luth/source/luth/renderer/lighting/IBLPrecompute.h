@@ -12,6 +12,9 @@
 
 namespace Luth
 {
+    // One texel of the environment importance table (common/env_sampling.slang EnvAliasEntry).
+    struct EnvAliasEntry { f32 threshold; u32 alias; f32 prob; u32 pad; };
+
     struct IBLResult
     {
         std::shared_ptr<Texture>        irradianceMap;
@@ -28,6 +31,10 @@ namespace Luth
         std::vector<u32>                skyboxFragSpv;
 
         ExtractedSun                    sun;   // removed from every map above; the renderer's sun if none is authored
+
+        // Walker alias table over an equirect downsample of the same (sun-extracted) sky; empty without an HDR.
+        std::vector<EnvAliasEntry>      envTable;
+        u32                             envTableW = 0, envTableH = 0;
     };
 
     namespace IBL

@@ -380,7 +380,8 @@ namespace Luth
         VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
         f2.pNext = &f12;
         vkGetPhysicalDeviceFeatures2(device, &f2);
-        if (!f12.shaderFloat16) return false;
+        // 64-bit buffer atomics: the radiance cache's hash keys are claimed with a 64-bit compare-exchange.
+        if (!f12.shaderFloat16 || !f12.shaderBufferInt64Atomics) return false;
 
         u32 famCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(device, &famCount, nullptr);
@@ -683,6 +684,7 @@ namespace Luth
         // Float16 pairs with the base shaderInt16 above; the half-packed reservoirs declare both.
         features12.shaderFloat16 = VK_TRUE;
         features12.drawIndirectCount = VK_TRUE;
+        features12.shaderBufferInt64Atomics = VK_TRUE;
 
         // Vulkan 1.3 Features (Dynamic Rendering, Synchronization2)
         VkPhysicalDeviceVulkan13Features features13{};

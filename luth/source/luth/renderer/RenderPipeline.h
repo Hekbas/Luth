@@ -28,6 +28,7 @@
 #include "luth/renderer/subsystems/RtSubsystem.h"
 #include "luth/renderer/subsystems/RtRestirSubsystem.h"
 #include "luth/renderer/subsystems/RtRestirGiSubsystem.h"
+#include "luth/renderer/subsystems/RadianceCacheSubsystem.h"
 #include "luth/renderer/subsystems/SlangParityGuard.h"
 #include "luth/renderer/subsystems/PathTraceSubsystem.h"
 #include "luth/renderer/subsystems/ReflectionsSubsystem.h"
@@ -215,7 +216,7 @@ namespace Luth
         static constexpr u32 kClampStatsSlotBytes = 256;
         Memory::GPUSubRegion clampStats{};
         u32 clampStatsTag = 0;
-        struct ClampReadout { f64 seen[4] = {}; f64 removed[4] = {}; } clampLatest;
+        struct ClampReadout { f64 seen[5] = {}; f64 removed[5] = {}; } clampLatest;   // clamp_stats.slang CLAMP_*
 
         // GPU-driven culling, owned by GeometrySubsystem (EnsureCullView / ReleaseCullView). Device-local, reserved
         // tags, view lifetime: visibility history per GPUScene slot, per-item flags, the three compacted command
@@ -616,6 +617,7 @@ namespace Luth
         RtSubsystem             m_Rt;
         RtRestirSubsystem       m_Restir;
         RtRestirGiSubsystem     m_RestirGi;
+        RadianceCacheSubsystem  m_RadianceCache;
         SlangParityGuard        m_SlangParity;   // GLSL vs Slang bindless-SPIR-V parity guard (default-OFF)
         PathTraceSubsystem      m_PathTrace;
         ReflectionsSubsystem    m_Reflections;
@@ -634,6 +636,8 @@ namespace Luth
         const RtRestirSubsystem&       GetRestir()         const { return m_Restir; }
         RtRestirGiSubsystem&           GetRestirGi()             { return m_RestirGi; }
         const RtRestirGiSubsystem&     GetRestirGi()       const { return m_RestirGi; }
+        RadianceCacheSubsystem&        GetRadianceCache()        { return m_RadianceCache; }
+        const RadianceCacheSubsystem&  GetRadianceCache()  const { return m_RadianceCache; }
         PathTraceSubsystem&            GetPathTrace()            { return m_PathTrace; }
         const PathTraceSubsystem&      GetPathTrace()      const { return m_PathTrace; }
         ReflectionsSubsystem&          GetReflections()          { return m_Reflections; }
