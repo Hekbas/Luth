@@ -37,6 +37,11 @@ namespace Luth
         vkDeviceWaitIdle(VulkanContext::Get().GetDevice());
     }
 
+    void Renderer::WaitForSubmittedFrames()
+    {
+        static_cast<VulkanBackend*>(s_Backend.get())->WaitForSubmitted();
+    }
+
     void Renderer::FlushDeletionQueues()
     {
         VulkanContext::Get().FlushAllDeletionQueues();

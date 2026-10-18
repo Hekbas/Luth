@@ -139,6 +139,9 @@ public struct IblResult { public float3 ambient; public float3 envBRDF; public f
 // quantity and recover a per-pixel sky visibility. see pbr_shade.slang
 public float3 IblIrradiance(float3 N) { return u_IrradianceMap.Sample(SkyDir(N)).rgb; }
 
+// The unoccluded prefiltered sky along R at a roughness (the split-sum radiance, before envBRDF and intensity).
+public float3 PrefilteredSky(float3 R, float roughness) { return u_PrefilteredMap.SampleLevel(SkyDir(R), roughness * 4.0).rgb; }
+
 // specOcc scales the environment SPECULAR lobes (base spec, sheen env, coat env). They are otherwise
 // applied with no occlusion at all beyond screen-space GTAO, which cannot know a point sits inside an
 // arcade: measured against a path-traced reference that additive leak was ~0.05 radiance, larger than

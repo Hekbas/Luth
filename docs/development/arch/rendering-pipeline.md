@@ -442,7 +442,8 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   weight 0 when the chain started at a reflection (an NEE vertex saw it), and NEE weight 1 when such a surface lies
   between. Light slots key on (entity, type).
 - **Hit shading** (`common/hit_shading.slang`). GI and reflection hits: full BSDF toward the vertex that sees them,
-  one light sample, the sun, and the sky only through one BSDF-sampled escape ray (`sky.slang`, Set 0 b7).
+  one light sample, the sun, and indirect light from the environment sample plus one BSDF ray that reads the sky
+  on a miss and the radiance cache on a hit (see "World-space lighting").
 - **Surface authority.** `FinishShadingNormal` (material.slang) is the one normal finish (a non-finite tangent falls
   back to the vertex normal); the slim G-buffer runs the
   graph decode, vertex colour and `SpecularAA` (Tokuyoshi in alpha^2, 2x kernel, 0.18 cap) and writes `SurfaceF0`
@@ -506,10 +507,11 @@ that outlive views and frames and are shared by every view. Allocation is `Alloc
 - **Scene change.** `Scene::ClearPreservingAssets` bumps the scene's content epoch (load, new scene, play stop);
   the render snapshot carries it. A new epoch marks every scene-global buffer for clearing; the first `Import` of
   the frame records a zero fill (`SceneClear:<name>`) ahead of any reader.
-- **Queue.** Scene-global buffers are accessed from AsyncCompute passes only. That queue's per-view submits are
+- **Queue.** Scene-global buffers are written from AsyncCompute passes only. That queue's per-view submits are
   ordered across views and frames (each view's compute waits its graphics-A, which completes after the previous
-  view's graphics-B, which waits the previous view's compute); graphics-A reads would not be, because the
-  inter-view wait sits at EARLY_FRAGMENT_TESTS.
+  view's graphics-B, which waits the previous view's compute). Graphics-B may read them (it waits its view's compute,
+  and a semaphore signal covers every earlier submission on its queue); graphics-A reads would not be ordered,
+  because the inter-view wait sits at EARLY_FRAGMENT_TESTS.
 - **Barriers.** `Import` claims `StorageBufferWrite`, so the first access in every graph gets its own barrier; the
   render graph has no buffer final state and needs none (buffers carry no layout, and semaphores carry memory
   dependencies across submits).
@@ -717,6 +719,59 @@ Code: `lighting/IBLPrecompute.cpp`, `lighting/SkyExtraction.{h,cpp}`, `lighting/
   pipeline, rewrites every cached view's Set 0, and bumps the sky generation that restarts the path-tracer
   accumulation.
 
+### World-space lighting
+
+Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/development/quality/world-space-lighting.md`.
+
+- **Radiance cache** (`RadianceCacheSubsystem`, `common/radiance_cache.slang`): a SHaRC-style spatial hash in three
+  scene-global buffers (64-bit keys claimed by 64-bit CAS, uint4 fixed-point accumulation, uint4 resolved entries;
+  40 B per entry, 2^22 entries = 160 MiB). An entry is the radiance leaving one face of a voxel's surfaces, as fully
+  rough surfaces: emission NEE does not sample plus `FullyRoughAlbedo x E / pi` (diffuse, specular with multiscatter
+  and coat albedos): beyond the first ray-traced vertex surfaces are energy-exact and lobe-blind, so an entry carries
+  no view-dependent glint. Key = position quantized at `2^level / sceneScale`, `level = log2(distance to anchor) +
+  bias`, plus the dominant axis and sign of the geometric normal, so the two sides of a wall never share an entry. A
+  query needs only the hit's position and geometric normal (no material decode). Absolute units; queries return the
+  view's exposed units.
+- **Update** (primary view only, once per frame, AsyncCompute): one camera path per 5x5 pixels, at most
+  `maxUpdatePaths` (32k) per frame (the tile grows with resolution past it), through cache rays
+  (SOLID mask: transmissive and blended surfaces pass, like shadow rays, so the cache never holds glass). Each vertex
+  estimates its irradiance: direct (one light sample, sun, environment sample) plus pi x the radiance its
+  cosine-sampled continuation returns, and records its outgoing radiance; from the second vertex a trusted entry ends
+  the path (half the time at the first), which is the feedback that adds one bounce per update. One firefly clamp per sample (`radianceCache.fireflyClamp`, stats
+  path `CLAMP_CACHE`); stochastic rounding into the fixed point.
+- **Resolve:** running mean over sample counts, history capped at `accumulationFrames` updates (10), counted per
+  update whether sampled or not, so a sparsely sampled entry ages (with feedback the converged value is reached with
+  time constant about window / (1 - albedo)); a lighting change (hash of the gathered light records, area lights
+  included, the emissive-triangle list's epoch, count and power, sky, harness isolation) restarts every entry for two
+  updates (no path ends on an entry then, and unsampled entries turn untrusted; two because material emission reaches
+  the GPU a frame after the light list), then runs a window of 2 for one window's worth of updates; entries without
+  samples for `staleFrames` updates are evicted. An instance move or a model reload runs the window of 2 without the
+  restart (an animated scene must still converge); an emission edit on an emitter NEE does not sample is not in the
+  hash. Its trailing barrier orders later compute readers in the same command buffer (readers address the cache
+  through `ubo.cacheTable`, not render-graph handles).
+- **Anchor:** the primary view's camera at the previous update keys every view of a frame, so a second view (Game
+  panel) neither owns the update nor re-keys the cache.
+- **Emitter partition:** a ray returns emission only from emitters NEE does not sample (`UnsampledEmission`, the
+  geometry-table emitter bit); NEE emitters reach hits through the light sample. The transparent pass samples no
+  emitter triangles, so its rays return every emitter.
+- **Consumers.** ReSTIR GI's secondary vertex and reflection hits keep full-BSDF direct light and replace the escape
+  ray (`HitIndirectLighting`: environment sample + one BSDF ray, sky on a miss, the cache on a hit). A hit closer than
+  its voxel or with no trusted entry estimates its irradiance on the spot (direct + one cosine bounce into the cache).
+  The update and every query run from the primary view's anchor; queries in other views read the same keys.
+  The reflection pass owns the base specular lobe at every roughness: past the traced band a hit is cache-shaded
+  with probability `smoothstep(fadeStart, fadeEnd, rough)` (restir_shade's emitter-specular complement keeps an
+  emitter's glossy image counted once), and the composite replaces IBL specular at weight 1. Coat and sheen env lobes
+  keep IBL, occluded by traced radiance over the prefiltered sky along R. Transparents take diffuse ambient from one
+  cosine ray and specular from one ray along R, both read from the cache. Fog is not a consumer yet.
+- **Environment importance sampling** (`common/env_sampling.slang`): a Walker alias table over a <= 256 x 128
+  equirect downsample of the baked sun-extracted sky (`IBLPrecompute` BuildEnvTable), weight = luminance x solid
+  angle, uniform in (phi, sin latitude) inside a texel so `EnvPdf` is exact. Used with power-heuristic MIS at ray hits
+  and in the cache paths; the primary GI bounce and the path tracer are unchanged.
+- **Gates** (`reference.ps1 -Suites fixtures,cache,scenes`): sealed boxes against 1/(1-A) with a cache-off control
+  that must fail and a DI-off partition case, lights-off/on decay bounds, a mirror floor in the lit box and a sealed
+  hall over sunlit ground against the PT, cost on Sponza/Bistro. The history suite runs with the cache off: it is
+  scene-global and warmed differently by the two runs by design.
+
 ### Cross-pass numerical contracts
 
 Pass splits where one pass precomputes a value the next pass integrates must publish their numerical contract somewhere both shaders reference. RG state tracking only catches *layout* drift; it does nothing about *math* drift (units, missing factors, double-application). The pattern that bit us:
@@ -742,6 +797,7 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
 | OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |
 | ReSTIR DI/GI reservoirs | device-local Garlic scratch + spatial/history (DI reservoir 36 B/px, GI reservoir 64 B/px), per view |
+| Radiance cache | 40 B x 2^22 entries = 160 MiB, scene-global (shared by every view) |
 | SVGF history | color/moments/geom + à-trous ping-pong RGBA16F, ×4 channels (DI, DI specular, GI, reflections), per view |
 | Path-tracer images | `ptAccum` RGBA32F 33 MB + `ptColor` RGBA16F 16.6 MB, per view (allocated in every mode) |
 | RT sun mask | RGBA8 8.3 MB, per view |

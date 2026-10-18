@@ -137,6 +137,12 @@ namespace Luth
         return true;
     }
 
+    void VulkanBackend::WaitForSubmitted()
+    {
+        if (m_LastSubmittedGraphicsValue > 0) m_FrameTimeline.Wait(m_LastSubmittedGraphicsValue);
+        if (m_LastSubmittedComputeValue  > 0) m_ComputeTimeline.Wait(m_LastSubmittedComputeValue);
+    }
+
     void VulkanBackend::SubmitView(u64 frameIndex, u32 viewSlot, QueueRecorders recorders,
                                    bool hasComputeWork, bool isLastView)
     {

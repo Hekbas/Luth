@@ -45,6 +45,135 @@ namespace Luth
         };
     }
 
+    // 3D Worley-FBM noise for the inject pass (b0). Runs first in Init so no later early return can leave the binding
+    // unwritten while the density pipeline exists.
+    void VolumetricSubsystem::BakeNoiseVolume(VkDevice device)
+    {
+        constexpr u32 k_NoiseDim = 128;
+        m_NoiseTexture = std::make_shared<VKTexture>(
+            k_NoiseDim, k_NoiseDim, k_NoiseDim, TextureFormat::RGBA8, VK_IMAGE_USAGE_STORAGE_BIT);
+
+        // Tileable noise needs REPEAT; m_Sampler is CLAMP_TO_EDGE, so the subsystem owns a dedicated one.
+        VkSamplerCreateInfo nsCI{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        nsCI.magFilter    = VK_FILTER_LINEAR;
+        nsCI.minFilter    = VK_FILTER_LINEAR;
+        nsCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        nsCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        nsCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        nsCI.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        vkCreateSampler(device, &nsCI, nullptr, &m_NoiseSampler);
+
+        // Bake pipeline + descriptor: ephemeral, destroyed at end of this block.
+        std::vector<u32> bakeSpv;
+        if (auto sh = ShaderLibrary::LoadEngine("shaders/volumetric_noise_bake.slang"))
+            bakeSpv = sh->GetSpirV();
+        if (bakeSpv.empty())
+        {
+            // Keep the binding a valid, defined image: the inject pass binds it unconditionally.
+            LH_LOG(Renderer, error, "VolumetricSubsystem: failed to load volumetric_noise_bake.slang!");
+            VkImage img = std::static_pointer_cast<VKTexture>(m_NoiseTexture)->GetImage();
+            VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd)
+            {
+                VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+                b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &b);
+                const VkClearColorValue white{ { 1.0f, 1.0f, 1.0f, 1.0f } };
+                vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &white, 1, &b.subresourceRange);
+                b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &b);
+            });
+            return;
+        }
+
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding         = 0;
+        binding.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        binding.descriptorCount = 1;
+        binding.stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        VkDescriptorSetLayoutCreateInfo bakeLayoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        bakeLayoutCI.bindingCount = 1;
+        bakeLayoutCI.pBindings    = &binding;
+        VkDescriptorSetLayout bakeLayout = VK_NULL_HANDLE;
+        vkCreateDescriptorSetLayout(device, &bakeLayoutCI, nullptr, &bakeLayout);
+
+        VkDescriptorPoolSize bakePoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 };
+        VkDescriptorPoolCreateInfo bakePoolCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        bakePoolCI.maxSets       = 1;
+        bakePoolCI.poolSizeCount = 1;
+        bakePoolCI.pPoolSizes    = &bakePoolSize;
+        VkDescriptorPool bakePool = VK_NULL_HANDLE;
+        vkCreateDescriptorPool(device, &bakePoolCI, nullptr, &bakePool);
+
+        VkDescriptorSet bakeSet = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo bakeAI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        bakeAI.descriptorPool     = bakePool;
+        bakeAI.descriptorSetCount = 1;
+        bakeAI.pSetLayouts        = &bakeLayout;
+        vkAllocateDescriptorSets(device, &bakeAI, &bakeSet);
+
+        VkPushConstantRange bakePC{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32) };
+        auto bakePipeline = std::make_unique<VKComputePipeline>(
+            bakeSpv,
+            std::vector<VkDescriptorSetLayout>{ bakeLayout },
+            std::vector<VkPushConstantRange>{ bakePC });
+
+        auto vkNoise = std::static_pointer_cast<VKTexture>(m_NoiseTexture);
+        VkDescriptorImageInfo noiseStoreInfo{};
+        noiseStoreInfo.imageView   = vkNoise->GetImageView();
+        noiseStoreInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkWriteDescriptorSet bakeWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        bakeWrite.dstSet          = bakeSet;
+        bakeWrite.dstBinding      = 0;
+        bakeWrite.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bakeWrite.descriptorCount = 1;
+        bakeWrite.pImageInfo      = &noiseStoreInfo;
+        vkUpdateDescriptorSets(device, 1, &bakeWrite, 0, nullptr);
+
+        VkImage noiseImg = vkNoise->GetImage();
+        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd)
+        {
+            VkImageMemoryBarrier toGen{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            toGen.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+            toGen.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
+            toGen.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toGen.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toGen.image               = noiseImg;
+            toGen.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            toGen.srcAccessMask       = 0;
+            toGen.dstAccessMask       = VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &toGen);
+
+            bakePipeline->Bind(cmd);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                bakePipeline->GetLayout(), 0, 1, &bakeSet, 0, nullptr);
+            u32 dim = k_NoiseDim;
+            vkCmdPushConstants(cmd, bakePipeline->GetLayout(),
+                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32), &dim);
+            const u32 groups = (k_NoiseDim + 3) / 4;
+            vkCmdDispatch(cmd, groups, groups, groups);
+
+            VkImageMemoryBarrier toShader = toGen;
+            toShader.oldLayout     = VK_IMAGE_LAYOUT_GENERAL;
+            toShader.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            toShader.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &toShader);
+        });
+
+        bakePipeline.reset();
+        vkDestroyDescriptorPool(device, bakePool, nullptr);
+        vkDestroyDescriptorSetLayout(device, bakeLayout, nullptr);
+    }
+
     void VolumetricSubsystem::Init(RenderPipeline& pipeline)
     {
         LH_PROFILE_FUNCTION();
@@ -63,6 +192,8 @@ namespace Luth
         sampCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sampCI.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         vkCreateSampler(device, &sampCI, nullptr, &m_Sampler);
+
+        BakeNoiseVolume(device);
 
         // Inject layout (Set 1): b0 3D noise sampler, b1 volInScatter storage (write), b2-b4 SSBOs (Light,
         // ClusterGrid, LightIndex), b5 FogVolume SSBO, b6 scene depth. b0/b1/b6 stable per-view; b2-b5 per-frame.
@@ -311,116 +442,6 @@ namespace Luth
                 m_VizPipeline = std::make_unique<VKPipeline>(
                     cfg, m_FullscreenVertSpv, m_VizFragSpv, vizLayouts);
             }
-        }
-
-        // 3D Worley-FBM noise bake (one-shot at init). Pool/layout/pipeline are scoped; the
-        // texture outlives Init and is sampled by the inject's b0.
-        {
-            constexpr u32 k_NoiseDim = 128;
-            m_NoiseTexture = std::make_shared<VKTexture>(
-                k_NoiseDim, k_NoiseDim, k_NoiseDim, TextureFormat::RGBA8, VK_IMAGE_USAGE_STORAGE_BIT);
-
-            // Tileable noise needs REPEAT; m_Sampler is CLAMP_TO_EDGE, so the subsystem owns a dedicated one.
-            VkSamplerCreateInfo nsCI{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-            nsCI.magFilter    = VK_FILTER_LINEAR;
-            nsCI.minFilter    = VK_FILTER_LINEAR;
-            nsCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-            nsCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-            nsCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-            nsCI.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-            vkCreateSampler(device, &nsCI, nullptr, &m_NoiseSampler);
-
-            // Bake pipeline + descriptor: ephemeral, destroyed at end of this block.
-            std::vector<u32> bakeSpv;
-            if (auto sh = ShaderLibrary::LoadEngine("shaders/volumetric_noise_bake.slang"))
-                bakeSpv = sh->GetSpirV();
-            if (bakeSpv.empty())
-            {
-                LH_LOG(Renderer, error, "VolumetricSubsystem: failed to load volumetric_noise_bake.slang!");
-                return;
-            }
-
-            VkDescriptorSetLayoutBinding binding{};
-            binding.binding         = 0;
-            binding.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            binding.descriptorCount = 1;
-            binding.stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-
-            VkDescriptorSetLayoutCreateInfo bakeLayoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            bakeLayoutCI.bindingCount = 1;
-            bakeLayoutCI.pBindings    = &binding;
-            VkDescriptorSetLayout bakeLayout = VK_NULL_HANDLE;
-            vkCreateDescriptorSetLayout(device, &bakeLayoutCI, nullptr, &bakeLayout);
-
-            VkDescriptorPoolSize bakePoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 };
-            VkDescriptorPoolCreateInfo bakePoolCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-            bakePoolCI.maxSets       = 1;
-            bakePoolCI.poolSizeCount = 1;
-            bakePoolCI.pPoolSizes    = &bakePoolSize;
-            VkDescriptorPool bakePool = VK_NULL_HANDLE;
-            vkCreateDescriptorPool(device, &bakePoolCI, nullptr, &bakePool);
-
-            VkDescriptorSet bakeSet = VK_NULL_HANDLE;
-            VkDescriptorSetAllocateInfo bakeAI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-            bakeAI.descriptorPool     = bakePool;
-            bakeAI.descriptorSetCount = 1;
-            bakeAI.pSetLayouts        = &bakeLayout;
-            vkAllocateDescriptorSets(device, &bakeAI, &bakeSet);
-
-            VkPushConstantRange bakePC{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32) };
-            auto bakePipeline = std::make_unique<VKComputePipeline>(
-                bakeSpv,
-                std::vector<VkDescriptorSetLayout>{ bakeLayout },
-                std::vector<VkPushConstantRange>{ bakePC });
-
-            auto vkNoise = std::static_pointer_cast<VKTexture>(m_NoiseTexture);
-            VkDescriptorImageInfo noiseStoreInfo{};
-            noiseStoreInfo.imageView   = vkNoise->GetImageView();
-            noiseStoreInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            VkWriteDescriptorSet bakeWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-            bakeWrite.dstSet          = bakeSet;
-            bakeWrite.dstBinding      = 0;
-            bakeWrite.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            bakeWrite.descriptorCount = 1;
-            bakeWrite.pImageInfo      = &noiseStoreInfo;
-            vkUpdateDescriptorSets(device, 1, &bakeWrite, 0, nullptr);
-
-            VkImage noiseImg = vkNoise->GetImage();
-            VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd)
-            {
-                VkImageMemoryBarrier toGen{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-                toGen.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-                toGen.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
-                toGen.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toGen.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toGen.image               = noiseImg;
-                toGen.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-                toGen.srcAccessMask       = 0;
-                toGen.dstAccessMask       = VK_ACCESS_SHADER_WRITE_BIT;
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                     0, 0, nullptr, 0, nullptr, 1, &toGen);
-
-                bakePipeline->Bind(cmd);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                    bakePipeline->GetLayout(), 0, 1, &bakeSet, 0, nullptr);
-                u32 dim = k_NoiseDim;
-                vkCmdPushConstants(cmd, bakePipeline->GetLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32), &dim);
-                const u32 groups = (k_NoiseDim + 3) / 4;
-                vkCmdDispatch(cmd, groups, groups, groups);
-
-                VkImageMemoryBarrier toShader = toGen;
-                toShader.oldLayout     = VK_IMAGE_LAYOUT_GENERAL;
-                toShader.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                toShader.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                     0, 0, nullptr, 0, nullptr, 1, &toShader);
-            });
-
-            bakePipeline.reset();
-            vkDestroyDescriptorPool(device, bakePool, nullptr);
-            vkDestroyDescriptorSetLayout(device, bakeLayout, nullptr);
         }
 
         // 2D blue-noise dither bake (Roberts R2 quasi-random). Rationale in the header next to

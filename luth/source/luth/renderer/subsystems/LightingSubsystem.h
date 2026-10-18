@@ -18,8 +18,11 @@
 #include <string>
 #include <vector>
 
+struct VmaAllocation_T;
+
 namespace Luth
 {
+    struct EnvAliasEntry;
     class RenderPipeline;
     namespace fs = std::filesystem;
 
@@ -112,10 +115,21 @@ namespace Luth
         VkSampler                       GetIBLSampler()     const { return m_IBLSampler; }
         bool IsIBLReady() const { return m_IrradianceMap && m_PrefilteredMap && m_EnvironmentMap && m_BRDFLut && m_IBLSampler; }
 
+        // Environment importance table (env_sampling.slang): device address and equirect size, 0 when absent.
+        u64 GetEnvTableAddress() const { return m_EnvTableAddress; }
+        u32 GetEnvTableWidth()   const { return m_EnvTableW; }
+        u32 GetEnvTableHeight()  const { return m_EnvTableH; }
+
     private:
         void CreateLightSetResources(VkDevice device);
         void LoadIBL(const fs::path& hdrPath, f32 sunThreshold = 0.0f);
         ExtractedSun m_SkySun;
+        void UploadEnvTable(const std::vector<EnvAliasEntry>& table, u32 w, u32 h);
+        void ReleaseEnvTable();
+        VkBuffer      m_EnvTableBuffer = VK_NULL_HANDLE;
+        VmaAllocation_T* m_EnvTableAlloc = nullptr;
+        u64           m_EnvTableAddress = 0;
+        u32           m_EnvTableW = 0, m_EnvTableH = 0;
         u32 m_SkyGeneration = 0;
         void BuildSkyboxPipeline(const std::vector<VkDescriptorSetLayout>& geoLayouts);
 

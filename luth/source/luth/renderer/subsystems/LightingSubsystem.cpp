@@ -19,6 +19,8 @@
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/UploadContext.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
+#include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include <vma/vk_mem_alloc.h>
 #include "luth/core/FrameData.h"
 #include "luth/core/RenderSnapshot.h"
 #include "luth/jobs/JobSystem.h"
@@ -246,6 +248,7 @@ namespace Luth
         m_EnvironmentMap.reset();
         m_BRDFLut.reset();
         m_LtcTable.reset();
+        ReleaseEnvTable();
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
 
         if (m_SunShadowMaskSampler) { vkDestroySampler(device, m_SunShadowMaskSampler, nullptr); m_SunShadowMaskSampler = VK_NULL_HANDLE; }
@@ -651,7 +654,38 @@ namespace Luth
         m_SkyboxVB       = ibl.skyboxVB;
         m_SkyboxVertSpv  = std::move(ibl.skyboxVertSpv);
         m_SkyboxFragSpv  = std::move(ibl.skyboxFragSpv);
+        UploadEnvTable(ibl.envTable, ibl.envTableW, ibl.envTableH);
         // Per-view set rewrite is the orchestrator's job (RenderPipeline iterates m_ViewResources).
+    }
+
+    // Host-visible and read by address only; a re-bake defers the old table past every frame that can still read it.
+    void LightingSubsystem::UploadEnvTable(const std::vector<EnvAliasEntry>& table, u32 w, u32 h)
+    {
+        ReleaseEnvTable();
+        if (table.empty() || w == 0 || h == 0) return;
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size  = table.size() * sizeof(EnvAliasEntry);
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        VulkanContext::Get().ApplyConcurrentSharing(bi);
+        m_EnvTableAlloc = VulkanAllocator::AllocateBuffer(bi, VMA_MEMORY_USAGE_CPU_TO_GPU, m_EnvTableBuffer);
+        if (!m_EnvTableBuffer) return;
+        void* p = VulkanAllocator::Map(m_EnvTableAlloc);
+        std::memcpy(p, table.data(), bi.size);
+        VulkanAllocator::FlushSlice(m_EnvTableAlloc, 0, bi.size);
+        VulkanAllocator::Unmap(m_EnvTableAlloc);
+        VkBufferDeviceAddressInfo ai{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+        ai.buffer = m_EnvTableBuffer;
+        m_EnvTableAddress = vkGetBufferDeviceAddress(VulkanContext::Get().GetDevice(), &ai);
+        m_EnvTableW = w;
+        m_EnvTableH = h;
+    }
+
+    void LightingSubsystem::ReleaseEnvTable()
+    {
+        if (m_EnvTableBuffer)
+            VulkanContext::Get().PushDeletion([b = m_EnvTableBuffer, a = m_EnvTableAlloc]() { VulkanAllocator::FreeBuffer(b, a); });
+        m_EnvTableBuffer = VK_NULL_HANDLE; m_EnvTableAlloc = nullptr;
+        m_EnvTableAddress = 0; m_EnvTableW = m_EnvTableH = 0;
     }
 
     // ---- Internal: build the skybox pipeline ----

@@ -24,6 +24,8 @@ namespace Luth
 
         // Call before destroying any GPU resources outside the render loop
         static void WaitForGPU();
+        // Waits every frame submitted so far on the frame timelines (touches no queue, unlike WaitForGPU).
+        static void WaitForSubmittedFrames();
         static void FlushDeletionQueues();
 
         // Frame management. Renderer uses FrameData owned by App.

@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | temporal | scenes | geometry | materials
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | temporal | scenes | geometry | materials
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'cache', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -170,32 +170,56 @@ if ($Suites -contains 'fixtures') {
         Add-Row 'sealed-box' "$name.albedo" 'measured wall albedo A' ([math]::Round($wallA, 4)) ("record (a = {0:N2})" -f ($a / 100.0)) (Status-For $cAlb $haveA)
         $expect = if ($haveA) { $depthMean[3] + ($depthMean[3] - $depthMean[2]) * $wallA / (1.0 - $wallA) } else { 1.0 / (1.0 - $wallA) }
         $base  = $sceneArgs + @('--expect', "$expect")
+        # Raster boxes run at the scene resolution: the cache's update paths scale with pixels (one per 5x5), and
+        # 320x240 starves it. 240 frames: with feedback the cache converges with time constant window / (1 - A).
+        $rBase = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '960', '--height', '540',
+                   '--set', 'harness.sky=0', '--expect', "$expect")
         foreach ($mode in 'raster', 'pt') {
             $tag  = "$name.$mode"
-            $argv = $base + @('--metrics', "$Out\$tag.json", '--hdr', "$Out\$tag.hdr")
-            if ($mode -eq 'pt') { $argv += @('--reference', '--frames', '4', '--spp', "$Spp") }
-            else                { $argv += @('--frames', '48') }
+            if ($mode -eq 'pt') { $argv = $base + @('--metrics', "$Out\$tag.json", '--hdr', "$Out\$tag.hdr", '--reference', '--frames', '4', '--spp', "$Spp") }
+            else                { $argv = $rBase + @('--metrics', "$Out\$tag.json", '--hdr', "$Out\$tag.hdr", '--frames', '240') }
             $code = Invoke-Shot $argv "$Out\$tag.log"
             $j = Read-Json "$Out\$tag.json"
             $abs = if ($j) { $j.absolute } else { $null }
             $err = if ($abs) { [math]::Round($abs.meanRelErr, 4) } else { $null }
-            $tol = if ($mode -eq 'pt') { 0.02 } else { 0.05 }
+            # a = 0.8 at default settings keeps the GI firefly clamp's share (logged; this fixture is bright in
+            # exposed units); its estimator is gated clamp-free below.
+            $tol = if ($mode -eq 'pt') { 0.02 } elseif ($a -eq 80) { 0.10 } else { 0.05 }
             Add-Row 'sealed-box' $tag ("meanRelErr vs {0:N4}" -f $expect) $err "+/-$tol" (Status-For $code ($abs -and [math]::Abs($abs.meanRelErr) -le $tol))
+        }
+        # Controls: without the radiance cache the raster must fall back to one bounce and fail; with ReSTIR DI off
+        # the emitter partition takes its other branch (the cluster loop owns the walls' direct light) and must hold.
+        # At a = 0.3 one bounce is already within 5%, so the control could not fail there.
+        $ctl = @()
+        if ($a -ge 50) { $ctl += @{ Tag = 'cache-off (control)'; Set = @('--set', 'radianceCache.enabled=0', '--frames', '240'); MustFail = $true; Tol = 0.05 } }
+        if ($a -eq 50) { $ctl += @{ Tag = 'DI off'; Set = @('--set', 'restirDi.enabled=0', '--frames', '240'); MustFail = $false; Tol = 0.05 } }
+        if ($a -eq 80) { $ctl += @{ Tag = 'estimator (clamps off, 600 frames)'; MustFail = $false; Tol = 0.02
+                                    Set = @('--set', 'restirGi.maxIndirect=1e6', '--set', 'radianceCache.fireflyClamp=1e6', '--frames', '600') } }
+        foreach ($c in $ctl) {
+            $tag  = "$name.raster.$(($c.Tag -replace '[^a-zA-Z0-9]', '_'))"
+            $code = Invoke-Shot ($rBase + @('--metrics', "$Out\$tag.json") + $c.Set) "$Out\$tag.log"
+            $j = Read-Json "$Out\$tag.json"
+            $abs = if ($j) { $j.absolute } else { $null }
+            $err = if ($abs) { [math]::Round($abs.meanRelErr, 4) } else { $null }
+            $within = $abs -and [math]::Abs($abs.meanRelErr) -le $c.Tol
+            $ok = if ($c.MustFail) { $abs -and -not $within } else { $within }
+            Add-Row 'sealed-box' "$name.raster $($c.Tag)" ("meanRelErr vs {0:N4}" -f $expect) $err ($(if ($c.MustFail) { "outside +/-$($c.Tol)" } else { "+/-$($c.Tol)" })) (Status-For $code $ok)
         }
     }
 
     # Lights-off decay and light-on step in the brightest box: how long history keeps energy that is gone.
     $name = 'qa_box_a80'
     $code = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
-                          '--set', 'harness.sky=0', '--frames', '48',
-                          '--sequence', "$Out\$name.seq.json", '--seq-frames', '120',
-                          '--seq-event', '30:lights-off', '--seq-event', '75:lights-on') "$Out\$name.seq.log"
+                          '--set', 'harness.sky=0', '--frames', '240',
+                          '--sequence', "$Out\$name.seq.json", '--seq-frames', '220',
+                          '--seq-event', '30:lights-off', '--seq-event', '120:lights-on') "$Out\$name.seq.log"
     $seq = Read-Json "$Out\$name.seq.json"
     if ($seq) {
         $off = $seq.events | Where-Object { $_.kind -eq 'lights-off' }
         $on  = $seq.events | Where-Object { $_.kind -eq 'lights-on' }
-        Add-Row 'decay' $name 'frames to <1% after lights-off' $off.framesTo1pctOfStart 'record' (Status-For $code $true) ("settled {0:N4}" -f $off.settled)
-        Add-Row 'decay' $name 'frames to 90% after lights-on' $on.framesTo90pct 'record' (Status-For $code $true)
+        # The cache's lighting-change window (2 updates, feedback time constant ~2 / (1 - A)) bounds both.
+        Add-Row 'decay' $name 'frames to <1% after lights-off' $off.framesTo1pctOfStart '<=60' (Status-For $code ($off.framesTo1pctOfStart -ge 0 -and $off.framesTo1pctOfStart -le 60)) ("settled {0:N4}" -f $off.settled)
+        Add-Row 'decay' $name 'frames to 90% after lights-on' $on.framesTo90pct '<=60' (Status-For $code ($on.framesTo90pct -ge 0 -and $on.framesTo90pct -le 60))
     }
 }
 
@@ -494,6 +518,7 @@ if ($Suites -contains 'history') {
         New-Item -ItemType Directory -Force $dir | Out-Null
         $argv = @($Project, '--scene', $scene, '--width', "$w", '--height', "$h", '--frames', '32', '--seq-frames', '22',
                   '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '8', '--set', 'renderMode=0',
+                  '--set', 'radianceCache.enabled=0',   # scene-global: warmed differently by the two runs by design
                   '--sequence', "$dir\seq.json") + $extra
         $code = Invoke-Shot $argv "$dir\run.log"
         return @{ code = $code; dir = $dir; seq = (Read-Json "$dir\seq.json") }
@@ -1137,6 +1162,74 @@ if ($Suites -contains 'geometry') {
     }
 }
 
+# ---- Radiance cache: reflections of the room, leaks, cost ----
+if ($Suites -contains 'cache') {
+    # Mirror floor in the lit a = 0.5 box: the floor shows the room only through reflection hits, which read the cache;
+    # without the cache the image must fall outside the gate (control). Leak hall: a hall 5 cm above sunlit ground,
+    # open behind the camera; far down it a cache voxel spans both floors, so its far end (ROI) is where a leak shows.
+    $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
+    $cases = @(
+        @{ Name = 'qa_box_a50_mirror'; Gate = 0.10; Roi = $null },
+        @{ Name = 'qa_leak_hall';      Gate = 0.25; Roi = '0.5,0.55,0.06' }
+    )
+    foreach ($c in $cases) {
+        $scene = Join-Path $sceneDir "$($c.Name).luth"
+        $base  = @($Project, '--scene', $scene, '--width', '640', '--height', '360', '--set', 'harness.sky=0')
+        $ref   = "$Out\$($c.Name).pt.hdr"; $refF = "$Out\$($c.Name).pt.pfm"
+        $c1 = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $ref)) "$Out\$($c.Name).pt.log"
+        if ($c.Roi) { $null = Invoke-Shot ($base + @('--reference', '--frames', '4', '--spp', "$Spp", '--hdr', $refF)) "$Out\$($c.Name).ptf.log" }
+        foreach ($v in @(@{ Tag = 'cache'; Set = @() }, @{ Tag = 'cache-off'; Set = @('--set', 'radianceCache.enabled=0') })) {
+            $tag = "$($c.Name).$($v.Tag)"
+            $c2 = Invoke-Shot ($base + $v.Set + @('--frames', '240', '--hdr', "$Out\$tag.pfm", '--metrics', "$Out\$tag.json",
+                                                   '--shot', "$Out\$tag.png")) "$Out\$tag.log"
+            $null = Invoke-Shot ($base + $v.Set + @('--frames', '240', '--hdr', "$Out\$tag.hdr", '--compare', $ref,
+                                                    '--metrics', "$Out\$tag.json")) "$Out\$tag.cmp.log"
+            $m = Read-Json "$Out\$tag.json"
+            $ratio = if ($m) { $m.meanLumRatio } else { $null }
+            $metric = 'raster/PT mean lum'
+            if ($c.Roi) {
+                $rt = (& python $hdrStats "$Out\$tag.pfm" $c.Roi | ConvertFrom-Json).rois
+                $rp = (& python $hdrStats $refF $c.Roi | ConvertFrom-Json).rois
+                $ratio = if ($rt -and $rp -and $rp[0].meanLum -gt 0) { $rt[0].meanLum / $rp[0].meanLum } else { $null }
+                $metric = "raster/PT far-end ROI lum"
+            }
+            $within = ($ratio -ne $null) -and [math]::Abs($ratio - 1) -le $c.Gate
+            # The mirror's control must fail; the leak's control only records (a missing bounce darkens it).
+            $ok     = if ($v.Tag -eq 'cache') { $within } elseif ($c.Roi) { $ratio -ne $null } else { ($ratio -ne $null) -and -not $within }
+            $target = if ($v.Tag -eq 'cache') { "1+/-$($c.Gate)" } elseif ($c.Roi) { 'record' } else { "outside 1+/-$($c.Gate)" }
+            Add-Row 'cache' "$($c.Name) $($v.Tag)" $metric ($(if ($ratio -ne $null) { [math]::Round($ratio, 4) } else { $null })) $target (Status-For ([math]::Max($c1, $c2)) $ok) ("relMSE {0:N4}" -f $m.relMSE)
+        }
+    }
+
+    # Cost on the test scenes: GPU span with and without the cache (build per -Config; record) and the cache's own passes.
+    if (Test-Path $TestProject) {
+        $tScenes = Join-Path (Split-Path -Parent $TestProject) 'assets\scenes'
+        foreach ($sc in 'Sponza.luth', 'Bistro.luth') {
+            $nm = [IO.Path]::GetFileNameWithoutExtension($sc)
+            $spans = @{}
+            $code = 0
+            foreach ($v in @(@{ Tag = 'on'; Set = @() }, @{ Tag = 'off'; Set = @('--set', 'radianceCache.enabled=0') })) {
+                $tag = "$nm.cost-$($v.Tag)"
+                $code = [math]::Max($code, (Invoke-Shot (@($TestProject, '--scene', (Join-Path $tScenes $sc), '--width', '1920', '--height', '1080',
+                                       '--set', 'renderMode=0', '--frames', '96', '--timing', "$Out\$tag.json",
+                                       '--shot', "$Out\$tag.png") + $v.Set) "$Out\$tag.log"))
+                $t = Read-Json "$Out\$tag.json"
+                if ($t) { $spans[$v.Tag] = $t }
+            }
+            $codeOn = 0
+            if (-not ($spans.on -and $spans.off)) {
+                Add-Row 'cache' "$nm 1080p" "update + resolve GPU ms ($Config)" $null '<=1.0' 'VOID(no timing)'
+            }
+            else {
+                $cachePasses = 0.0
+                foreach ($p in @($spans.on.passes)) { if ($p.name -like 'RadianceCache*') { $cachePasses += $p.meanMs } }
+                Add-Row 'cache' "$nm 1080p" "update + resolve GPU ms ($Config)" ([math]::Round($cachePasses, 3)) '<=1.0' (Status-For $code ($cachePasses -le 1.0))
+                Add-Row 'cache' "$nm 1080p" "GPU span on - off ms ($Config)" ([math]::Round($spans.on.frames.gpuSpanMs.mean - $spans.off.frames.gpuSpanMs.mean, 2)) 'record' (Status-For $code $true) ("on {0:N2} off {1:N2}" -f $spans.on.frames.gpuSpanMs.mean, $spans.off.frames.gpuSpanMs.mean)
+            }
+        }
+    }
+}
+
 if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
         $tag = "$($s.Name).temporal"
@@ -1156,7 +1249,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
         $ref   = "$Out\$($s.Name).pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref,
                                      '--shot', "$Out\$($s.Name).pt.png")) "$Out\$($s.Name).pt.log"
-        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
+        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '160', '--hdr', "$Out\$($s.Name).raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$($s.Name).json", '--error-map', "$Out\$($s.Name).err.png",
                                      '--shot', "$Out\$($s.Name).raster.png", '--timing', "$Out\$($s.Name).timing.json")) "$Out\$($s.Name).raster.log"
         $m = Read-Json "$Out\$($s.Name).json"
@@ -1186,7 +1279,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
         $base = @($TestProject, '--scene', $scene, '--width', "$SceneWidth", '--height', "$SceneHeight") + $sets + $sceneCommon
         $ref  = "$Out\$tag.pt.pfm"
         $c1 = Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$SceneSpp", '--hdr', $ref)) "$Out\$tag.pt.log"
-        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '64', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
+        $c2 = Invoke-Shot ($base + $rasterOnly + @('--frames', '160', '--hdr', "$Out\$tag.raster.hdr", '--compare', $ref,
                                      '--metrics', "$Out\$tag.json")) "$Out\$tag.raster.log"
         $m = Read-Json "$Out\$tag.json"
         if ($m -and $m.refMeanLum -lt 1e-3 -and $m.testMeanLum -lt 1e-3) {

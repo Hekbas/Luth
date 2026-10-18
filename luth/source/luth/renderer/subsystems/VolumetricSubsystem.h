@@ -114,6 +114,7 @@ namespace Luth
         VkDescriptorSetLayout       GetVizLayout()            const { return m_VizDescLayout; }
 
     private:
+        void BakeNoiseVolume(VkDevice device);
         RenderPipeline*      m_Pipeline = nullptr;
         VkSampler            m_Sampler  = VK_NULL_HANDLE;
         Memory::GPUSubRegion m_LastFogVolumeRegion{};

@@ -106,6 +106,7 @@ namespace Luth
         m_Rt.Init(*this);
         m_Restir.Init(*this);
         m_RestirGi.Init(*this);
+        m_RadianceCache.Init(*this);
         m_SlangParity.Init(*this);
         m_PathTrace.Init(*this);
         m_Reflections.Init(*this);
@@ -155,6 +156,7 @@ namespace Luth
                               || m_Rt.OnShaderReloaded(name, spv)
                               || m_Restir.OnShaderReloaded(name, spv)
                               || m_RestirGi.OnShaderReloaded(name, spv)
+                              || m_RadianceCache.OnShaderReloaded(name, spv)
                               || m_PathTrace.OnShaderReloaded(name, spv)
                               || m_Reflections.OnShaderReloaded(name, spv)
                               || m_Denoise->OnShaderReloaded(name, spv)
@@ -242,6 +244,7 @@ namespace Luth
         m_PathTrace.Shutdown();
         m_SlangParity.Shutdown();
         m_RestirGi.Shutdown();
+        m_RadianceCache.Shutdown();
         m_Restir.Shutdown();
         m_Rt.Shutdown();
         m_DebugDraw.Shutdown();
@@ -375,6 +378,11 @@ namespace Luth
         if (NeedsTlas(view, m_Global.GetShadowParams()))
             m_Rt.AddTlasBuildPass(rg);
         AddSceneProbePass(rg);
+        // Before every ray-traced consumer of this graph: GI, reflections (same queue, ordered by the resolve's
+        // trailing barrier) and the transparent pass (graphics-B, ordered by the queue semaphores).
+        if (!ptEnabled && m_CurrentViewResources)
+            m_RadianceCache.AddPasses(rg, m_CurrentViewResources->width, m_CurrentViewResources->height,
+                                      view.viewIndex == 0, view.camera.position, m_CurrentViewResources->exposure.preExposure);
 
         // Volumetric chain: inject (raw per-froxel sample) -> resolve (temporal filter) -> integrate (written over
         // the inject atlas). Composite, transparents and viz read the integrated atlas.
@@ -1094,6 +1102,7 @@ namespace Luth
         m_SceneResources.BeginFrame(Renderer::GetFrameData()->GetRenderFrameIndex(), snapshot.sceneEpoch);
         if (HarnessRenderSettings::Get().sceneProbe)
             m_ProbeBuffer = m_SceneResources.Ensure("HarnessProbe", k_SceneProbeWords * sizeof(u32));
+        m_RadianceCache.BeginFrame(m_SceneResources, m_System.GetRadianceCacheSettings(), snapshot);
         m_SceneResources.EndFrameSetup();
     }
 
@@ -1110,6 +1119,7 @@ namespace Luth
         mix(s.GetPostProcessSettings().taaEnabled);
         mix(s.GetRestirSettings().enabled);   mix(s.GetRestirSettings().halfResolution);   mix(s.GetRestirSettings().specular);
         mix(s.GetRestirGiSettings().enabled); mix(s.GetRestirGiSettings().halfResolution);
+        mix(s.GetRadianceCacheSettings().enabled);
         mix(s.GetReflectionsSettings().enabled); mix(s.GetReflectionsSettings().halfResolution);
         mix(s.GetSvgfSettings().enabled);     mix(s.GetSvgfGiSettings().enabled);
         mix(s.GetSvgfSpecSettings().enabled); mix(s.GetSvgfDiSpecSettings().enabled);

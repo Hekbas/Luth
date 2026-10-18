@@ -120,8 +120,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Secondary surface: the geometric normal drives ray offsets and the normal stored in the reservoir (the
     // reconnection Jacobian wants the stable one); the shading normal drives the BSDF, as in the path tracer.
     // L_o toward x_v: emission unless x_s is a DI-owned emissive light (ReSTIR DI owns that emitter->x_v transport,
-    // the MIS-free partition), plus the shared hit lighting with the surface's full BSDF at V = -d. 1-bounce GI has
-    // no competing BSDF continuation at x_s, so its light sample needs no MIS. see arch/rendering-pipeline.md
+    // the MIS-free partition), plus the shared hit lighting with the surface's full BSDF at V = -d. Its continuation
+    // ray takes emitters' emission only when NEE cannot sample them, so the light sample needs no MIS; the rest of
+    // the path beyond x_s comes from the radiance cache. see arch/rendering-pipeline.md
     float3 ns;
     float3 Lo;
     if (GI_USE_SCAFFOLD_LO)
@@ -139,7 +140,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         bool hitIsEmitter = GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]);
         Lo = (hitIsEmitter ? float3(0.0) : hs.emission)
            + HitDirectLighting(g_Lights, pc.geomTable, xs, -d, hs, surf, seed)
-           + HitSkyLighting(pc.geomTable, xs, -d, hs, surf, seed);
+           + HitIndirectLighting(g_Lights, pc.geomTable, xs, -d, hs, surf, seed);
     }
 
     // The path's one firefly control, on the secondary radiance before it enters spatiotemporal reuse (the

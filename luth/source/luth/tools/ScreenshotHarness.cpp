@@ -529,7 +529,7 @@ namespace Luth
         const auto& cs = rs->GetPipeline().GetLastClampReadout();
         auto frac = [&](u32 p) { return cs.seen[p] > 0.0 ? 100.0 * cs.removed[p] / cs.seen[p] : 0.0; };
         LH_CORE_INFO("ScreenshotHarness: clamped energy DI-spec {:.4f}% GI {:.4f}% reflections {:.4f}% PT {:.4f}% "
-                     "(EV100 {:.2f}, pre-exposure {:.4g})", frac(0), frac(1), frac(2), frac(3),
+                     "cache {:.4f}% (EV100 {:.2f}, pre-exposure {:.4g})", frac(0), frac(1), frac(2), frac(3), frac(4),
                      vr ? vr->exposure.ev100 : 0.0f, m_HdrPreExposure);
 
         // Captures are absolute (nits) unless --hdr-exposed asks for what the display transform receives (the

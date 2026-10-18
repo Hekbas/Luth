@@ -374,7 +374,15 @@ namespace Luth::Control
             const bool editing = PlayModeController::GetState() == PlayState::Editing && !CommandHistory::IsBlocked();
             auto editState = [&]() { return ref.object ? ref.type->Save(ref.object, Reflect::ComponentInfo::k_EditState) : json{}; };
             const json old = editState();
-            if (!Reflect::SetProperty(ref, r.params["value"], err)) Fail(err);
+            // MCP clients may stringify a JSON literal ("0.0" for 0.0); a value the field rejects as text is retried
+            // as the literal it spells. Scene files keep the strict codec.
+            if (!Reflect::SetProperty(ref, r.params["value"], err))
+            {
+                const json& v = r.params["value"];
+                const json lit = v.is_string() ? json::parse(v.get<std::string>(), nullptr, false) : json{};
+                std::string err2;
+                if (lit.is_discarded() || lit.is_null() || lit.is_string() || !Reflect::SetProperty(ref, lit, err2)) Fail(err);
+            }
             if (editing && ref.object)
             {
                 std::unique_ptr<ICommand> cmd;

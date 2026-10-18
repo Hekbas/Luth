@@ -59,7 +59,18 @@ public void GIReservoirMerge(inout GIReservoir c, float3 xs, float3 Lo, float2 n
 
 public void GIReservoirFinalize(inout GIReservoir r, float targetPdfAtSurface)
 {
-    r.W = (targetPdfAtSurface > 0.0 && r.M > 0u) ? (r.wSum / (float(r.M) * targetPdfAtSurface)) : 0.0;
+    r.W = (targetPdfAtSurface > 0.0 && r.M > 0u) ? GiFiniteW((r.wSum / targetPdfAtSurface) / float(r.M)) : 0.0;
+}
+
+// invariant: a reservoir's W is finite. A non-finite W is absorbing under reuse (0 x inf = NaN spreads through every
+// temporal and spatial merge, and the shade pass zeroes NaN pixels), so it is clamped to zero where it is made.
+public float GiFiniteW(float w) { return (isnan(w) || isinf(w)) ? 0.0 : w; }
+
+// RTXDI BASIC finalize W = wSum selPi / (selTgt piSum), divided in two steps: selTgt and piSum are each > 0 but their
+// product underflows for faint grazing samples, which turned W into inf/NaN.
+public float GiBasicW(float wSum, float selPi, float selTgt, float piSum)
+{
+    return GiFiniteW((wSum / selTgt) * (selPi / piSum));
 }
 
 // GI target, albedo-free (matches the demodulated output). 1/dist^2 + cos at x_s ride in the Jacobian.

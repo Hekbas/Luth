@@ -41,6 +41,10 @@ public struct GlobalUniforms
     public float4   sunDisk;                   // xyz = pre-exposed sun disk radiance (camera rays only), w = 1 if a sun exists
     public float4   sunToward;                 // xyz = unit direction toward the sun
     public uint4    geomTable;                 // xy = RT geometry-table address (lo, hi; 0 before a TLAS); z = seed frame
+    public uint4    cacheTable;                // radiance cache: xy = keys, zw = resolved entries (addresses lo, hi)
+    public uint4    cacheParams;               // x = capacity (0 = off), y = CACHE_* flags, z = level bias (int), w = min samples
+    public float4   cacheAnchor;               // xyz = anchor camera of the frame's update, w = scene scale (voxels per metre)
+    public uint4    envTable;                  // xy = environment importance table address, zw = its equirect size
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;
