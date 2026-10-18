@@ -251,6 +251,12 @@ namespace Luth
                 return false;
         }
 
+        if (m_Spec.accumulate > 0 && m_AccN < m_Spec.accumulate)
+        {
+            if (!StepAccumulate()) { m_Failed = true; return true; }
+            if (m_AccN < m_Spec.accumulate) return false;
+        }
+
         if (m_Spec.WantsSequence() && !m_SeqDone)
         {
             if (!StepSequence()) { m_Failed = true; return true; }
@@ -522,6 +528,8 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (!ReadHdrTarget(m_HdrLinear, m_HdrW, m_HdrH, m_HdrPreExposure, m_Spec.seqPostTaa)) return false;
+        if (m_Spec.accumulate > 0 && m_AccN >= m_Spec.accumulate && m_AccSum.size() == m_HdrLinear.size())
+            for (size_t i = 0; i < m_HdrLinear.size(); ++i) m_HdrLinear[i] = f32(m_AccSum[i] / f64(m_AccN));
 
         // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -583,6 +591,18 @@ namespace Luth
         // Both buffers hold pre-exposed radiance; callers divide by preExposure for absolute nits.
         const ViewResources* vr = rs->GetPipeline().GetCurrentViewResources();
         preExposure = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
+        return true;
+    }
+
+    bool ScreenshotHarness::StepAccumulate()
+    {
+        LH_PROFILE_FUNCTION();
+        std::vector<f32> frame; u32 w = 0, h = 0; f32 pre = 1.0f;
+        if (!ReadHdrTarget(frame, w, h, pre, false)) return false;
+        if (m_AccSum.empty()) m_AccSum.assign(frame.size(), 0.0);
+        if (m_AccSum.size() != frame.size()) { LH_CORE_ERROR("ScreenshotHarness: --accumulate size changed"); return false; }
+        for (size_t i = 0; i < frame.size(); ++i) m_AccSum[i] += frame[i];
+        if (++m_AccN == m_Spec.accumulate) LH_CORE_INFO("ScreenshotHarness: accumulated {} jittered frames", m_AccN);
         return true;
     }
 
@@ -850,26 +870,35 @@ namespace Luth
             auto tex = rs->GetNamedTexture(name);
             if (!tex) { LH_CORE_ERROR("ScreenshotHarness: no named texture '{}'", name); ok = false; continue; }
             const TextureFormat fmt = tex->GetFormat();
-            if (fmt != TextureFormat::RGBA16F && fmt != TextureFormat::RGBA32F)
+            const bool rg16 = (fmt == TextureFormat::RG16F);
+            if (fmt != TextureFormat::RGBA16F && fmt != TextureFormat::RGBA32F && !rg16)
             {
-                LH_CORE_ERROR("ScreenshotHarness: --dump '{}' is not RGBA16F/RGBA32F", name);
+                LH_CORE_ERROR("ScreenshotHarness: --dump '{}' is not RGBA16F/RGBA32F/RG16F", name);
                 ok = false; continue;
             }
-            // Dumpable targets are compute storage images, which end the frame in GENERAL.
-            const u32 bpp = (fmt == TextureFormat::RGBA16F) ? 8u : 16u;
+            // Compute storage images end the frame in GENERAL; the RG16F G-buffer motion is a sampled attachment.
+            const u32 bpp = rg16 ? 4u : (fmt == TextureFormat::RGBA16F) ? 8u : 16u;
+            const VkImageLayout layout = rg16 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
             std::vector<u8> raw; u32 w = 0, h = 0;
-            if (!Readback(tex, bpp, VK_IMAGE_LAYOUT_GENERAL, raw, w, h)) { ok = false; continue; }
+            if (!Readback(tex, bpp, layout, raw, w, h)) { ok = false; continue; }
 
             const size_t comps = size_t(w) * h * 4;
-            std::vector<f32> px(comps);
-            if (bpp == 8) { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < comps; ++i) px[i] = HalfToFloat(s[i]); }
-            else          std::memcpy(px.data(), raw.data(), raw.size());
+            std::vector<f32> px(comps, 0.0f);
+            if (rg16)          { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < size_t(w) * h; ++i) { px[i * 4] = HalfToFloat(s[i * 2]); px[i * 4 + 1] = HalfToFloat(s[i * 2 + 1]); } }
+            else if (bpp == 8) { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < comps; ++i) px[i] = HalfToFloat(s[i]); }
+            else               std::memcpy(px.data(), raw.data(), raw.size());
 
-            f64 mean[4] = {};
-            for (size_t i = 0; i < comps; ++i) mean[i & 3u] += px[i];
+            f64 mean[4] = {}, maxAbs[4] = {};
+            for (size_t i = 0; i < comps; ++i)
+            {
+                mean[i & 3u] += px[i];
+                // NaN must not hide behind max(): count it as infinite so a zero-motion gate fails on it.
+                const f64 a = std::isfinite(px[i]) ? std::abs(f64(px[i])) : 1.0e30;
+                maxAbs[i & 3u] = std::max(maxAbs[i & 3u], a);
+            }
             for (f64& m : mean) m /= f64(size_t(w) * h);
-            LH_CORE_INFO("ScreenshotHarness: dump '{}' {}x{} mean ({:.4f}, {:.4f}, {:.4f}, {:.4f})",
-                         name, w, h, mean[0], mean[1], mean[2], mean[3]);
+            LH_CORE_INFO("ScreenshotHarness: dump '{}' {}x{} mean ({:.4f}, {:.4f}, {:.4f}, {:.4f}) maxAbs ({:.4g}, {:.4g}, {:.4g}, {:.4g})",
+                         name, w, h, mean[0], mean[1], mean[2], mean[3], maxAbs[0], maxAbs[1], maxAbs[2], maxAbs[3]);
 
             if (!path.empty())
             {

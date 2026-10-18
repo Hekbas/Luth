@@ -14,6 +14,8 @@
 #include "luth/core/diagnostics/Log.h"
 #include "luth/jobs/SpinLock.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
+#include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include "luth/scene/systems/PickingSystem.h"
 #include "luth/renderer/rendergraph/RenderGraphSnapshot.h"
 #include "luth/renderer/shader/ShaderLibrary.h"
 #include "luth/resources/AssetDatabase.h"
@@ -517,6 +519,35 @@ namespace Luth::Control
                        { "frameMs", 1000.0f / std::max(ImGui::GetIO().Framerate, 0.001f) }, { "passes", passes } });
         }
 
+        void Vram(const Request& r)
+        {
+            const VulkanAllocator::HeapBudget b = VulkanAllocator::GetDeviceLocalBudget();
+            constexpr f64 k_MiB = 1024.0 * 1024.0;
+            Reply(r, { { "usageMB", f64(b.usage) / k_MiB }, { "budgetMB", f64(b.budget) / k_MiB },
+                       { "allocatedMB", f64(b.allocated) / k_MiB } });
+        }
+
+        // A viewport click at scene-panel pixel (x, y): the PickingSystem reads EntityID and the scene panel selects,
+        // exactly as a mouse click would (hierarchy-aware). Replies with the selection once the pick resolved.
+        void Pick(const Request& r)
+        {
+            auto* ps = SystemRegistry::GetSystem<PickingSystem>();
+            if (!ps) Fail("no picking system", -32000);
+            EditorSelection::ClearSelection();
+            ps->RequestPick(r.params.value("x", 0), r.params.value("y", 0));
+            auto tries = std::make_shared<int>(0);
+            Defer(r, Phase::Editor, 2, [tries](const Request& req) {
+                const auto& sel = EditorSelection::GetSelectedEntities();
+                if (sel.empty() && ++*tries < 30) return false;
+                json picked = json::array();
+                for (const Entity& e : sel)
+                    if (e.IsValid()) picked.push_back({ { "uuid", e.GetComponent<Component::ID>().Value.ToString() },
+                                                        { "name", e.GetComponent<Component::Tag>().Value } });
+                Reply(req, { { "picked", picked } });
+                return true;
+            });
+        }
+
         // Runs where captures do: the render stage is idle, so pipelines can be rebuilt.
         void ShadersReload(const Request& r)
         {
@@ -705,6 +736,7 @@ namespace Luth::Control
                 { "camera.get", CameraGet }, { "camera.set", CameraSet },
                 { "capture", Capture },
                 { "log.read", LogRead }, { "validation.count", ValidationCount }, { "gpu.timers", GpuTimers },
+                { "vram", Vram }, { "pick", Pick },
                 { "shaders.reload", ShadersReload },
                 { "editor.state", EditorState }, { "editor.layout", EditorLayout },
                 { "editor.quit", EditorQuit }, { "editor.undo", EditorUndo }, { "editor.redo", EditorRedo }, { "editor.select", EditorSelect },

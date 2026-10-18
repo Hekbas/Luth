@@ -30,6 +30,18 @@ namespace Luth::TAA
         return k_HaltonJitter[frameAbs % k_HaltonJitter.size()];
     }
 
+    // N-phase Halton(2,3) for reference accumulation (--accumulate); N = 8 reproduces k_HaltonJitter.
+    inline Vec2 SampleHaltonN(u64 frameAbs, u32 phases)
+    {
+        auto radicalInverse = [](u32 base, u32 i) {
+            f32 inv = 1.0f / static_cast<f32>(base), f = inv, r = 0.0f;
+            for (; i > 0; i /= base, f *= inv) r += f * static_cast<f32>(i % base);
+            return r;
+        };
+        const u32 i = static_cast<u32>(frameAbs % phases) + 1u;
+        return Vec2(radicalInverse(2u, i) - 0.5f, radicalInverse(3u, i) - 0.5f);
+    }
+
     // Sub-pixel jitter on the projection matrix: shifts NDC by +/-jitter/halfViewport. Karis recipe: rendered
     // pixels land at non-grid positions; motion vectors naturally absorb the jitter delta; the resolve pass
     // reads jittered current + reprojected history and integrates.

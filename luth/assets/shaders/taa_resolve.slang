@@ -14,6 +14,7 @@ struct PC
     float    temporalAlpha;
     float    historyScale;   // preExposure / last frame's: the history is stored pre-exposed
     uint     historyValid;   // 0: the view reset this render (ViewHistory); no history to blend
+    uint     noClip;         // harness negative control: blend the history unclamped (it must ghost)
 };
 [[vk::push_constant]] PC taa;
 
@@ -82,7 +83,8 @@ float4 main(FIn i) : SV_Target
     float3 historyYCC = RGB_YCoCg(SampleHistoryCatmullRom(historyPrev, prevUv, invSize) * taa.historyScale);
     if (any(isnan(historyYCC)) || any(isinf(historyYCC))) historyYCC = currentBH;
     float4 aabbCenter = float4(0.5 * (aabbMin + aabbMax), 1.0);
-    float4 clipped    = clip_aabb(aabbMin, aabbMax, float4(historyYCC, 1.0), aabbCenter);
+    float4 clipped    = taa.noClip != 0u ? float4(historyYCC, 1.0)
+                                         : clip_aabb(aabbMin, aabbMax, float4(historyYCC, 1.0), aabbCenter);
 
     // 7. Luma-distance feedback weight (Karis anti-flicker).
     float lumCurr   = currentBH.x;

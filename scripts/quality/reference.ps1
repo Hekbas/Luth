@@ -15,7 +15,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'cache', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'cache', 'temporal', 'reconstruct', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -1230,16 +1230,82 @@ if ($Suites -contains 'cache') {
     }
 }
 
+# Static temporal noise, two views of it: post-TAA (what reaches bloom and the display) and pre-TAA with jitter off
+# (denoiser noise alone, without the jitter's edge aliasing that TAA is meant to integrate).
 if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
     foreach ($s in $scenes) {
-        $tag = "$($s.Name).temporal"
-        $code = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth",
-                              '--height', "$SceneHeight", '--frames', '48', '--sequence', "$Out\$tag.json",
-                              '--seq-frames', '60') + $sceneCommon + $rasterOnly) "$Out\$tag.log"
-        $j = Read-Json "$Out\$tag.json"
-        $v = if ($j) { [math]::Round($j.temporalCoV.mean, 4) } else { $null }
-        Add-Row 'temporal' $tag 'static per-pixel CoV (mean)' $v 'record' (Status-For $code ($j -ne $null)) ("p95 {0:N4}" -f $j.temporalCoV.p95)
+        foreach ($v in @(@{ Tag = 'post';     Args = @('--seq-post-taa');              Metric = 'post-TAA per-pixel CoV (mean)' },
+                         @{ Tag = 'nojitter'; Args = @('--set', 'harness.jitter=0');   Metric = 'pre-TAA jitter-off CoV (mean)' })) {
+            $tag = "$($s.Name).temporal.$($v.Tag)"
+            $code = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth",
+                                  '--height', "$SceneHeight", '--frames', '48', '--sequence', "$Out\$tag.json",
+                                  '--seq-frames', '60') + $v.Args + $sceneCommon + $rasterOnly) "$Out\$tag.log"
+            $j = Read-Json "$Out\$tag.json"
+            $val = if ($j) { [math]::Round($j.temporalCoV.mean, 4) } else { $null }
+            Add-Row 'temporal' $tag $v.Metric $val 'record' (Status-For $code ($j -ne $null)) ("p95 {0:N4}" -f $j.temporalCoV.p95)
+        }
     }
+}
+
+# ---- Reconstruction: the measurements the extent split, the upscalers and NRD are gated on ----
+# Zero motion: a static view's motion vectors must be zero at every jitter phase (de-jittered at the source); the
+# control keeps the previous jitter in them and must fail. Frozen accumulation (--accumulate) must be reproducible.
+# Ghost frames (ghost.py): a camera move without a reset scored against the frame-aligned run that resets at the
+# destination; a self-comparison scores 0 and a control blending TAA history unclamped must score >= 8.
+if ($Suites -contains 'reconstruct') {
+    $rDir = Join-Path $Out 'reconstruct'
+    New-Item -ItemType Directory -Force $rDir | Out-Null
+    $helmet = Join-Path $sceneDir 'smoke_helmet.luth'
+    $rw = 320; $rh = 240
+
+    function Mv-MaxPx([string] $tag, [string[]] $extra) {
+        $log = "$rDir\$tag.log"
+        $c = Invoke-Shot (@($Project, '--scene', $helmet, '--width', "$rw", '--height', "$rh", '--frames', '40',
+                            '--set', 'renderMode=0', '--hdr', "$rDir\$tag.pfm", '--dump', "SlimMotion=$rDir\$tag.mv.hdr") + $extra) $log
+        $m = Select-String -Path $log -Pattern "dump 'SlimMotion'.*maxAbs \(([^,]+), ([^,]+)," | Select-Object -Last 1
+        $v = if ($m) { [math]::Max([double]$m.Matches[0].Groups[1].Value * $rw / 2, [double]$m.Matches[0].Groups[2].Value * $rh / 2) } else { $null }
+        return @{ code = $c; px = $v }
+    }
+    $mv = Mv-MaxPx 'zero_motion' @()
+    $mvc = Mv-MaxPx 'zero_motion.control' @('--set', 'harness.jitterMvControl=1')
+    Add-Row 'reconstruct' 'zero motion, static view' 'max |mv| px' $mv.px '<1e-3' (Status-For $mv.code ($null -ne $mv.px -and $mv.px -lt 1e-3))
+    Add-Row 'reconstruct' 'zero motion control: jitter kept in MV' 'max |mv| px' $mvc.px '>0.05' (Status-For $mvc.code ($null -ne $mvc.px -and $mvc.px -gt 0.05))
+
+    $acc = @($Project, '--scene', $helmet, '--width', "$rw", '--height', "$rh", '--frames', '16', '--set', 'renderMode=0',
+             '--hdr-exposed', '--accumulate', '64')
+    $ca = Invoke-Shot ($acc + @('--hdr', "$rDir\accum_a.pfm")) "$rDir\accum_a.log"
+    $cb = Invoke-Shot ($acc + @('--hdr', "$rDir\accum_b.pfm", '--compare', "$rDir\accum_a.pfm", '--metrics', "$rDir\accum_b.json")) "$rDir\accum_b.log"
+    $am = Read-Json "$rDir\accum_b.json"
+    Add-Row 'reconstruct' 'accumulate 64: two runs' 'relMSE' $(if ($am) { $am.relMSE }) '<=1e-6' (Status-For ([math]::Max($ca, $cb)) ($am -and $am.relMSE -le 1e-6))
+
+    $ghostPy = Join-Path $PSScriptRoot 'ghost.py'
+    $gScene  = Join-Path $sceneDir 'qa_history_a.luth'
+    $gCam    = '2.6,1.4,3.2,-1.0,0.6,-1.5,55'
+    function Run-Ghost([string] $tag, [string[]] $extra) {
+        $dir = Join-Path $rDir $tag
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $c = Invoke-Shot (@($Project, '--scene', $gScene, '--width', "$rw", '--height', "$rh", '--frames', '32', '--seq-frames', '40',
+                            '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '8', '--set', 'renderMode=0',
+                            '--set', 'radianceCache.enabled=0', '--sequence', "$dir\seq.json") + $extra) "$dir\run.log"
+        return @{ code = $c; dir = $dir }
+    }
+    function Ghost-Frames($run, $ref) {
+        $j = (& python $ghostPy $run.dir $ref.dir 10) | ConvertFrom-Json
+        return $j.ghostFrames
+    }
+    $gRef  = Run-Ghost 'ghost.ref'  @('--seq-event', "10:cut:$gCam")
+    $gRun  = Run-Ghost 'ghost.move' @('--seq-event', "10:move:$gCam")
+    $slow  = @('--set', 'harness.taaNoClip=1')
+    $gCtl  = Run-Ghost 'ghost.ctl'     (@('--seq-event', "10:move:$gCam") + $slow)
+    $gCtlR = Run-Ghost 'ghost.ctl.ref' (@('--seq-event', "10:cut:$gCam") + $slow)
+    $gCode = [math]::Max([math]::Max($gRef.code, $gRun.code), [math]::Max($gCtl.code, $gCtlR.code))
+    $gSelf = Ghost-Frames $gRef $gRef
+    Add-Row 'reconstruct' 'ghost metric: self' 'ghost frames' $gSelf '0' (Status-For $gCode ($gSelf -eq 0))
+    $gMove = Ghost-Frames $gRun $gRef
+    Add-Row 'reconstruct' 'ghost: camera move, TAA' 'ghost frames' $gMove 'record' (Status-For $gCode ($null -ne $gMove))
+    $gC = Ghost-Frames $gCtl $gCtlR
+    Add-Row 'reconstruct' 'ghost control: TAA history unclamped' 'ghost frames' $gC '>=8' (Status-For $gCode ($gC -ge 8))
 }
 
 if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {

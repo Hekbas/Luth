@@ -55,6 +55,7 @@ namespace Luth
         bool WriteLdrMetrics();
         bool ReadHdr();
         bool WriteHdr();
+        bool StepAccumulate();    // one --accumulate frame; done once m_AccN == accumulate
         bool StepSequence();      // one sequence frame; sets m_SeqDone once seqFrames are scored
         bool WriteSequence();
         void ApplySequenceEvent(const std::string& kind);
@@ -110,6 +111,9 @@ namespace Luth
         i32  ReadSceneProbeRun();
         static bool ReadbackBuffer(VkBuffer buffer, u64 offset, u64 size, std::vector<u8>& out);
         bool m_SeqDone  = false;
+        // --accumulate: running sum of pre-exposed scene colour, and frames summed.
+        std::vector<f64> m_AccSum;
+        u32  m_AccN     = 0;
 
 
         HarnessSpec m_Spec;

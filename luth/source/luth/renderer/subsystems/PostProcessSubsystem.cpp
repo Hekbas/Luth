@@ -28,8 +28,9 @@ namespace Luth
         f32  temporalAlpha;
         f32  historyScale;   // preExposure / last frame's (the history is stored pre-exposed)
         u32  historyValid;   // 0: the view reset this render (ViewHistory); output the current frame
+        u32  noClip;         // harness.taaNoClip: history unclamped, the ghost metric's negative control
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 76,
+    static_assert(sizeof(TaaResolvePushConstants) == 80,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -992,6 +993,7 @@ namespace Luth
                 pc.historyScale  = (vr->exposure.prevPreExposure > 0.0f)
                                  ? vr->exposure.preExposure / vr->exposure.prevPreExposure : 1.0f;
                 pc.historyValid  = historyValid;
+                pc.noClip        = HarnessRenderSettings::Get().taaNoClip ? 1u : 0u;
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

@@ -139,6 +139,10 @@ namespace Luth
             return assignment.substr(0, assignment.find('=')).find(':') != std::string::npos;
         }
 
+        // --accumulate N: the frozen jittered reference. TAA off, an N-phase Halton jitter, and the capture is the mean
+        // of N consecutive frames of scene colour: a supersampled image of the same signal, at the capture's resolution.
+        u32 accumulate = 0;
+
         bool WantsCapture()   const { return !shotPath.empty() || !hdrPath.empty() || !ldrMetricsPath.empty()
                                           || !sequencePath.empty() || WantsMetrics(); }
         bool WantsSequence()  const { return !sequencePath.empty(); }

@@ -49,6 +49,14 @@ namespace Luth
         // multi-seed estimator gates average over salts instead of trusting one draw. 0 = the default stream.
         u32  seedSalt      = 0;
 
+        // Sub-pixel jitter for the temporal gates. jitter 0 renders un-jittered (denoiser noise without TAA edge
+        // aliasing); jitterPhases > 0 cycles an N-phase Halton(2,3) even with TAA off (--accumulate); jitterMvControl
+        // drops the previous jitter from the de-jitter so motion vectors keep it: the zero-motion gate's negative control.
+        i32  jitter          = 1;
+        u32  jitterPhases    = 0;
+        bool jitterMvControl = false;
+        bool taaNoClip       = false;   // TAA blends history unclamped: the ghost metric's negative control
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }

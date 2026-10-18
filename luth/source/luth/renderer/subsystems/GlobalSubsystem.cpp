@@ -185,9 +185,10 @@ namespace Luth
         // accumulation every frame (it feeds the PT reset hash via m_CachedViewProj).
         const bool ptMode = m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace;
         Vec2 thisFrameJitter{ 0.0f, 0.0f };
-        if (vr && pps.taaEnabled && !ptMode && vr->width > 0 && vr->height > 0)
+        if (vr && (pps.taaEnabled || iso.jitterPhases > 0) && iso.jitter != 0 && !ptMode && vr->width > 0 && vr->height > 0)
         {
-            thisFrameJitter    = TAA::SampleHalton(Renderer::GetFrameData()->GetSeedFrameIndex());
+            const u64 seedFrame = Renderer::GetFrameData()->GetSeedFrameIndex();
+            thisFrameJitter    = iso.jitterPhases > 0 ? TAA::SampleHaltonN(seedFrame, iso.jitterPhases) : TAA::SampleHalton(seedFrame);
             ubo.projection     = TAA::ApplyJitter(ubo.projection, thisFrameJitter, vr->width, vr->height);
         }
         ubo.viewProjection    = ubo.projection * ubo.view;
@@ -219,7 +220,7 @@ namespace Luth
             // and the ReSTIR passes' prev-surface DejitterReconUV; the resolve carries no jitter PC.
             vr->prevJitter    = vr->currentJitter;
             vr->currentJitter = thisFrameJitter;
-            ubo.prevJitter    = Vec4(vr->prevJitter, 0.0f, 0.0f);
+            ubo.prevJitter    = iso.jitterMvControl ? Vec4(0.0f) : Vec4(vr->prevJitter, 0.0f, 0.0f);
         } else {
             ubo.prevViewProjection = ubo.viewProjection;  // no view yet -> zero motion
             ubo.prevInvViewProjection = ubo.invViewProjection;
