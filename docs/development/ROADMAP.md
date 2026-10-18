@@ -168,6 +168,7 @@
 | v3.29.1 | `audit-findings` | Fixes from the pre-push audit of the fidelity merges: closed-glass shadow absorption summed once per chord, fog history jitter sign, idle job-worker wake ping-pong and IOThread shutdown hang, camera-switch history cuts, overlay display transfer, control-channel guards, gated .meta role writes. Closes #200 | 2026-12-11 |
 | v3.29.2 | `gate-trust` | Harness gates made trustworthy: headless crashes exit 4 without modal dialogs, per-pass barrier arrays, bindless slots released with the view, Debug TLAS check against destroyed BLASes with a negative-control probe, float PFM references, warm-up history reset, 8-seed DI gate, VOID rows for lost or skipped runs. Closes #201 | 2026-12-11 |
 | v3.29.3 | `material-import-contract` | glTF materials reach the renderer per spec: metal/rough factors multiply texels, normal scale and occlusion strength, IOR/transmission/clearcoat/specular import, per-texture samplers, no glTF name auto-bind, wider role inference, spec-gloss only when declared, `.mat` v3 migration, LuthShot engine-root lookup, Khronos `materials` gate suite. Closes #202 | 2026-12-11 |
+| v3.30.0 | `world-space-lighting` | Fidelity Phase 4: SHaRC-style spatial-hash radiance cache (scene-global, 64-bit CAS keys, fully rough radiance per face) with feedback feeds GI and reflection hits, rough specular and transparents; environment importance sampling with MIS at hits; ReSTIR GI NaN weights fixed. Gates: sealed boxes +1.0/+0.7/-5.1% (were -8/-23/-63), mirror 0.97, Dimitrescu 1.23 (cache off 1.44), cache 0.44 ms at 1080p. Closes #187 | 2026-12-11 |
 
 ---
 
@@ -185,7 +186,7 @@ Order and exit criteria come from the 17-area fidelity review (`reviews/fidelity
 | 2 | `signal-correctness` ✅ | [#182](https://github.com/Hekbas/Luth/issues/182) | L | v3.16.0: sRGB decode by role, photometric units + pre-exposed EV100, one clamp per path, one AgX display transform, scene sky with one sun |
 | 3 | `single-path-contracts` ✅ | [#183](https://github.com/Hekbas/Luth/issues/183) | XL | v3.19.0: one BSDF with multiscatter on every path, one light record and visibility entry, stochastic ray coverage, finished surface + F0 in the slim G-buffer, unbiased DI |
 | 4 | `persistence-slice` ✅ | [#186](https://github.com/Hekbas/Luth/issues/186) | M | v3.20.0: scene-global resources, per-view history reset event, history validity per consumer |
-| 5 | `world-space-lighting` | NEW | XL | Radiance cache with feedback, environment importance sampling, rough-specular from the cache |
+| 5 | `world-space-lighting` ✅ | [#187](https://github.com/Hekbas/Luth/issues/187) | XL | v3.30.0: SHaRC-style radiance cache with feedback (multi-bounce GI, cache-lit reflection hits, rough specular, transparents), environment importance sampling, finite ReSTIR GI weights |
 | 6 | `denoise-reconstruct` | NEW | XL | Internal/output extents, NRD, temporal upscaler, auto exposure |
 | 7 | `volumetrics` ✅ | [#188](https://github.com/Hekbas/Luth/issues/188) | L | v3.21.0: scene height medium shared with the PT, ray-queried froxel fog, raster CSM deleted |
 | 8 | `geometry-scale` ✅ | [#189](https://github.com/Hekbas/Luth/issues/189) | XL | v3.26.0: geometry cook + LODs shared by raster and the TLAS, two-pass HZB culling, pooled geometry, VRAM budget |
