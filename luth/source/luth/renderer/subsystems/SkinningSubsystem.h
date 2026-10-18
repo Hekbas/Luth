@@ -41,6 +41,12 @@ namespace Luth
         // see arch/multi-queue.md
         void AddDeformPass(RG::RenderGraph& rg);
 
+        // Settles each wind-deformable BLAS's DeformPlan once per render frame, before any pass records, and
+        // keeps the resolved rows for the dispatch. Idempotent within a frame.
+        void PlanDeform(const RenderSnapshot& snapshot, const WindSettings& wind, u64 frameAbs);
+        // This frame's plan moves some BLAS (skinned, deforming or unplanned): the TLAS cannot be reused.
+        bool DeformChanging() const { return m_DeformChanging; }
+
     private:
         // Dispatch loop: binds the compute pipeline + Set 0 (BoneMatrixBuffer SSBO) once, then iterates
         // snapshot.meshes filtering on isSkinned + non-null skinned BLAS, pushes per-mesh constants, and
@@ -55,6 +61,17 @@ namespace Luth
                                    const WindSettings& wind, f32 time) const;
 
         RenderPipeline* m_Pipeline = nullptr;
+        u64             m_LastPlanFrame = ~0ull;
+        u32             m_DeformEpoch = 0;          // bumped by a deform.slang reload; resets settled poses
+        bool            m_DeformChanging = true;
+        // This frame's dispatchable wind-deformable rows, resolved once by PlanDeform (one asset lookup per
+        // row per frame). The mesh is held so a reload between plan and record cannot free it.
+        struct DeformRow
+        {
+            u32                   row;      // index into the snapshot's meshes
+            std::shared_ptr<Mesh> mesh;
+        };
+        std::vector<DeformRow> m_DeformRows;   // capacity kept across frames
 
         std::unique_ptr<VKComputePipeline> m_ComputePipeline;   // skinning.slang
         std::vector<u32> m_Spv;

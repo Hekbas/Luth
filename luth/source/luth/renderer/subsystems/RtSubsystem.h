@@ -42,7 +42,7 @@ namespace Luth
 
         // CPU half of the frame's TLAS, once per frame, before any view writes Set 0 or captures the geometry
         // table address: the handle those bind must be the one this frame's TLAS pass builds, not last frame's.
-        void PrepareTlas(const RenderSnapshot& snapshot, u64 frameAbs, bool markEmitters);
+        void PrepareTlas(const RenderSnapshot& snapshot, u64 frameAbs, bool markEmitters, bool deformChanging);
 
         // Registers the RT sun-shadow compute pass on AsyncCompute. Imports the per-view sunShadowMask
         // + reads SceneDepth + SlimNormal; the shader reads TLAS via static descriptor binding

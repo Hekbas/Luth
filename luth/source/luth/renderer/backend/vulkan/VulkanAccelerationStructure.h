@@ -2,6 +2,7 @@
 
 #include "luth/core/types/LuthTypes.h"
 #include "VulkanAllocator.h"
+#include "luth/renderer/DeformPlan.h"
 
 #include <memory>
 #include <vulkan/vulkan.h>
@@ -41,6 +42,8 @@ namespace Luth
             { return m_DeformedBda + static_cast<VkDeviceAddress>(frameAbs & 1u) * m_DeformedRegionBytes; }
         VkDeviceAddress GetDeformedBdaPrev(u32 frameAbs) const
             { return m_DeformedBda + static_cast<VkDeviceAddress>(~frameAbs & 1u) * m_DeformedRegionBytes; }
+        DeformPlan&       GetDeformPlan()       { return m_DeformPlan; }   // wind-deformable only
+        const DeformPlan& GetDeformPlan() const { return m_DeformPlan; }
         u32             GetVertexCount()     const { return m_VertexCount; }
         u64             GetUpdateScratchSize() const { return m_UpdateScratchSize; }
 
@@ -103,6 +106,7 @@ namespace Luth
         u32             m_PrimitiveCount   = 0;
         u64             m_UpdateScratchSize = 0;
         bool            m_IsDeformable     = false;
+        DeformPlan      m_DeformPlan;
 
         // Deferred initial build. The object is created up-front; RecordBuild replays this recipe onto a
         // command buffer later (the async-compute AS pass), so no Mesh / VB shared_ptr is retained.

@@ -200,7 +200,10 @@ namespace Luth
     {
         if (!NeedsTlas(view, shadowParams)) return;
         const bool markEmitters = m_System.GetEmissiveLightSettings().enabled && m_System.GetRestirSettings().enabled;
-        m_Rt.PrepareTlas(m_System.GetActiveSnapshot(), Renderer::GetFrameData()->GetRenderFrameIndex(), markEmitters);
+        const u64 frameAbs = Renderer::GetFrameData()->GetRenderFrameIndex();
+        // The TLAS hash-skip reads this frame's deform plan.
+        m_Skinning.PlanDeform(m_System.GetActiveSnapshot(), m_System.GetWindSettings(), frameAbs);
+        m_Rt.PrepareTlas(m_System.GetActiveSnapshot(), frameAbs, markEmitters, m_Skinning.DeformChanging());
     }
 
     GPUTimerPool& RenderPipeline::ViewTimers()

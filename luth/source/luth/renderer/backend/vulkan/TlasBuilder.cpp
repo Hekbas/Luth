@@ -81,6 +81,9 @@ namespace Luth
                 }
                 h ^= static_cast<u64>(inst.meshIndex);
                 h *= 0x100000001b3ull;
+                // A model swap keeps the generation (both 0) and meshIndex but changes the BLAS.
+                h ^= inst.modelUUID.GetHalf0(); h *= 0x100000001b3ull;
+                h ^= inst.modelUUID.GetHalf1(); h *= 0x100000001b3ull;
                 // A model reload swaps the instance's BLAS (the previous one goes with the retired model).
                 h ^= static_cast<u64>(inst.modelGeneration);
                 h *= 0x100000001b3ull;
@@ -89,6 +92,7 @@ namespace Luth
                 h *= 0x100000001b3ull;
                 h ^= inst.materialUUID.GetHalf0(); h *= 0x100000001b3ull;
                 h ^= inst.materialUUID.GetHalf1(); h *= 0x100000001b3ull;
+                h ^= static_cast<u64>(inst.materialSlot); h *= 0x100000001b3ull;   // the geometry table carries it
                 // Fold RenderMode so an in-place opaque<->cutout edit (same UUID) forces a rebuild;
                 // the per-instance TLAS opaque flag depends on it.
                 if (inst.materialUUID.IsValid())
@@ -198,6 +202,8 @@ namespace Luth
             // A BLAS first-built this frame already reflects this frame's deform; skip a redundant same-frame
             // MODE_UPDATE over the identical CURR region.
             if (!firstBuild && r.blas->GetBuildFrameAbs() == frameAbs) continue;
+            // A settled wind pose is already in the BLAS. see DeformPlan
+            if (!firstBuild && !inst.isSkinned && !r.blas->GetDeformPlan().Deforms(frameAbs)) continue;
 
             const u64 sz = AlignUp(firstBuild ? r.blas->GetBuildScratchSize()
                                               : r.blas->GetUpdateScratchSize(), scratchAlign);
@@ -297,15 +303,13 @@ namespace Luth
                                            u64 blasReadyGen,
                                            bool markEmitters,
                                            std::span<const u32> emitters,
-                                           const GPUScene* scene)
+                                           const GPUScene* scene,
+                                           bool deformChanging)
     {
         const u64 hash = HashInstances(instances, markEmitters, emitters, scene);
         // A newly first-built BLAS changes the ready-generation but not the instance hash; force one rebuild
         // when the generation advances so the now-ready BLAS is gathered, then hash-reuse resumes.
-        bool anyDeformable = false;
-        for (const auto& inst : instances)
-            if (inst.isSkinned || inst.isDeformable) { anyDeformable = true; break; }
-        if (!anyDeformable && prev.tlas != VK_NULL_HANDLE && hash == prev.instanceHash
+        if (!deformChanging && prev.tlas != VK_NULL_HANDLE && hash == prev.instanceHash
             && blasReadyGen == prev.blasReadyGen && !g_StaleBlasProbe.Armed())
         {
             TlasBuildResult r = prev;

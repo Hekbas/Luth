@@ -254,8 +254,8 @@
 > **Correctness baseline.** Contracts that later notes in this file predate:
 > - **TLAS binding order.** `RtSubsystem::PrepareTlas` builds the frame's instance list, geometry table and TLAS
 >   handle on the CPU before any view writes Set 0 b6 or captures the geometry-table BDA; the `TlasBuild` pass only
->   records the build. A frame with any deformable instance never hash-reuses the TLAS (its BLASes are refit in
->   place), and the refit batch lists each BLAS once.
+>   records the build. A frame in which any BLAS deforms never hash-reuses the TLAS (its BLASes are refit in place),
+>   and the refit batch lists each BLAS once. A settled wind pose deforms nothing (see "Settled wind pose").
 > - **Emitter ownership.** The TLAS emitter bit follows `GatheredLights::emitterEntities` (instances that actually
 >   produced triangle lights), not the material predicate; triangle radiance is factor x strength x the emissive
 >   texture's mean, decoded off-thread from the source image.
@@ -613,17 +613,24 @@ Code: `subsystems/RtSubsystem.cpp`, `backend/vulkan/TlasBuilder.{h,cpp}`,
   buffer (curr/prev regions, 72 B `Vertex` layout) that the deform pass writes. The first `RefitSkinnedBLASes` builds
   it (`ALLOW_UPDATE | PREFER_FAST_TRACE`) over the current region; later frames refit it in place (`MODE_UPDATE`).
   All deformables go in one `vkCmdBuildAccelerationStructuresKHR` call with per-mesh scratch slices.
+- **Settled wind pose.** `SkinningSubsystem::PlanDeform` runs once per render frame before any pass records. Each
+  wind-deformable row whose BLAS and source VB are ready votes on its BLAS's `DeformPlan`: static when its effective
+  strength (the value `deform.slang` receives) is 0, which writes the bind pose at any time. A BLAS is static only if
+  every instance votes static. Once both deformed regions hold the static pose, the deform dispatch, the refit and
+  the TLAS rebuild skip it until a vote changes or `deform.slang` reloads (an epoch resets the plan). A BLAS the plan
+  did not reach this frame deforms, and any skinned, deforming or unplanned row sets `DeformChanging`, which blocks
+  TLAS reuse. The plan keeps the resolved rows, so the dispatch does no second asset lookup.
 - **CPU and GPU halves.** `RtSubsystem::PrepareTlas` runs `TlasBuilder::BuildTlas` once per render frame, in the first
   view's record before its Set 0 write: instance buffer, geometry table (one 24 B `GtGeomEntry` per instance: vertex
   and index BDAs, material slot, stride with the emitter flag in bit 31; `instanceCustomIndex` indexes it), storage
   and handle. Set 0 b6 and the geometry-table address (`ubo.geomTable`, RT push constants) therefore always name the
   frame's own TLAS. The `TlasBuild` pass (AsyncCompute, once per frame) records the deferred static builds, the
   deformable refits and first builds, a build-to-build barrier, then `TlasBuilder::RecordBuild`.
-- **Reuse.** The instance hash folds each instance's entity, world matrix, mesh index, model generation, TLAS LOD,
-  material UUID, render mode, transmission flag and emitter bit. A matching hash with an unchanged BLAS-ready
-  generation (bumped when a deferred BLAS first builds) reuses last frame's TLAS, storage and geometry table. A frame
-  with any deformable instance never reuses (Vulkan requires a rebuild after a referenced BLAS changes). Replaced
-  resources retire through `PushDeletion`.
+- **Reuse.** The instance hash folds each instance's entity, world matrix, mesh index, model UUID and generation,
+  TLAS LOD, material UUID and slot, render mode, transmission flag and emitter bit. A matching hash with an unchanged
+  BLAS-ready generation (bumped when a deferred BLAS first builds) reuses last frame's TLAS, storage and geometry
+  table. A frame whose deform plan changes a BLAS never reuses (Vulkan requires a rebuild after a referenced BLAS
+  changes). Replaced resources retire through `PushDeletion`.
 - **Always built.** `NeedsTlas` is true: forward and transparent shadow rays trace with every RT feature off. A
   persistent empty TLAS keeps Set 0 b6 valid before the first build. Raster passes that trace read the `TlasReady`
   render-graph token (`RtSubsystem::GetTlasToken`).

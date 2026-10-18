@@ -59,6 +59,13 @@ namespace Luth
         static_assert(sizeof(DeformPC) == 72, "DeformPC must cover deform.slang's push range");
 
         constexpr u32 LOCAL_SIZE_X = 64;
+
+        // The strength deform.slang receives. invariant: 0 writes the bind pose at any time (both bends scale by
+        // it), which is what PlanDeform settles on.
+        f32 EffectiveWindStrength(const WindSettings& wind, const MeshDrawSnapshot& inst)
+        {
+            return (wind.enabled && inst.windRespond) ? wind.strength * inst.windStrengthMul : 0.0f;
+        }
     }
 
     void SkinningSubsystem::Init(RenderPipeline& pipeline)
@@ -101,6 +108,7 @@ namespace Luth
         m_Spv.clear();
         m_DeformPipeline.reset();
         m_DeformSpv.clear();
+        m_DeformRows.clear();
         m_Pipeline = nullptr;
     }
 
@@ -124,6 +132,7 @@ namespace Luth
             VkPushConstantRange dpc{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DeformPC) };
             m_DeformPipeline = std::make_unique<VKComputePipeline>(
                 m_DeformSpv, std::vector<VkDescriptorSetLayout>{}, std::vector<VkPushConstantRange>{ dpc });
+            ++m_DeformEpoch;   // a settled pose came from the old shader
             LH_LOG(Renderer, info, "SkinningSubsystem: deform.slang rebuilt after shader reload");
             return true;
         }
@@ -189,6 +198,43 @@ namespace Luth
         }
     }
 
+    void SkinningSubsystem::PlanDeform(const RenderSnapshot& snapshot, const WindSettings& wind, u64 frameAbs)
+    {
+        LH_PROFILE_FUNCTION();
+        if (m_LastPlanFrame == frameAbs) return;
+        m_LastPlanFrame = frameAbs;
+        const u32 frame = static_cast<u32>(frameAbs);
+
+        // Gated like the dispatch, so a settled region was really written. A deformable row that misses a gate
+        // is unplanned: its BLAS (if any) keeps deforming and the TLAS rebuilds.
+        m_DeformRows.clear();
+        m_DeformChanging = false;
+        for (u32 i = 0; i < static_cast<u32>(snapshot.meshes.size()); ++i)
+        {
+            const MeshDrawSnapshot& inst = snapshot.meshes[i];
+            if (inst.isSkinned) { m_DeformChanging = true; continue; }
+            if (!inst.isDeformable) continue;
+            auto model = ResolveRowModel(inst);
+            auto mesh  = model ? model->GetMesh(inst.meshIndex) : nullptr;
+            auto* blas = mesh ? mesh->GetBlas().get() : nullptr;
+            auto vb    = mesh ? std::dynamic_pointer_cast<VKVertexBuffer>(mesh->GetVertexBuffer()) : nullptr;
+            if (!blas || !blas->IsDeformable() || blas->GetDeformedBdaCurr(frame) == 0
+                || !vb || !UploadContext::Get().IsComplete(vb->GetUploadFence()))
+            {
+                m_DeformChanging = true;
+                continue;
+            }
+            blas->GetDeformPlan().Vote(frame, EffectiveWindStrength(wind, inst) == 0.0f);
+            m_DeformRows.push_back({ i, std::move(mesh) });
+        }
+        for (const DeformRow& r : m_DeformRows)
+        {
+            DeformPlan& plan = r.mesh->GetBlas()->GetDeformPlan();
+            plan.Settle(frame, m_DeformEpoch);
+            m_DeformChanging = m_DeformChanging || plan.Deforms(frame);
+        }
+    }
+
     void SkinningSubsystem::DispatchAllDeformable(VkCommandBuffer cmd, const RenderSnapshot& snapshot,
                                                   const WindSettings& wind, f32 time) const
     {
@@ -201,21 +247,16 @@ namespace Luth
         // bend (detail still applies). Per-entity response (Component::Wind) folds in below.
         const f32  wlen      = Math::Length(wind.direction);
         const Vec3 worldDir  = (wlen > 1e-5f) ? wind.direction * (1.0f / wlen) : Vec3(0.0f);
-        const f32  gStrength = wind.enabled ? wind.strength : 0.0f;
 
+        // PlanDeform resolved and gated these rows this frame; skinned rows deform via skinning.slang.
         bool boundPipeline = false;
-        for (const auto& inst : snapshot.meshes)
+        for (const DeformRow& row : m_DeformRows)
         {
-            if (!inst.isDeformable || inst.isSkinned) continue;   // skinned deforms via skinning.slang
-            auto model = ResolveRowModel(inst);
-            if (!model) continue;
-            auto mesh = model->GetMesh(inst.meshIndex);
-            if (!mesh) continue;
-            const auto& blas = mesh->GetBlas();
-            if (!blas || !blas->IsDeformable() || blas->GetDeformedBdaCurr(frameAbs) == 0) continue;
-            auto vb = std::dynamic_pointer_cast<VKVertexBuffer>(mesh->GetVertexBuffer());
-            if (!vb) continue;
-            if (!UploadContext::Get().IsComplete(vb->GetUploadFence())) continue;   // source VB not resident yet
+            if (row.row >= snapshot.meshes.size()) continue;
+            const MeshDrawSnapshot& inst = snapshot.meshes[row.row];
+            const auto& blas = row.mesh->GetBlas();
+            if (!blas->GetDeformPlan().Deforms(frameAbs)) continue;   // settled static pose
+            auto vb = std::dynamic_pointer_cast<VKVertexBuffer>(row.mesh->GetVertexBuffer());
 
             // Lazy bind; no descriptor set (deform.slang has no Set 0). A snapshot with zero deformable
             // meshes records zero commands.
@@ -235,7 +276,7 @@ namespace Luth
             objDir = (olen > 1e-5f && olen < 1e18f) ? objDir * (1.0f / olen) : Vec3(0.0f);
 
             // Per-entity response folds into the global field; windRespond == false -> bind pose.
-            const f32 strength = inst.windRespond ? (gStrength * inst.windStrengthMul) : 0.0f;
+            const f32 strength = EffectiveWindStrength(wind, inst);
 
             DeformPC pc{};
             pc.inputBda      = vb->GetDeviceAddress();             // source Vertex VB (52 B)
@@ -265,6 +306,9 @@ namespace Luth
     void SkinningSubsystem::AddDeformPass(RG::RenderGraph& rg)
     {
         LH_PROFILE_FUNCTION();
+        if (auto* rsPlan = SystemRegistry::GetSystem<RenderingSystem>())
+            PlanDeform(rsPlan->GetActiveSnapshot(), rsPlan->GetWindSettings(),
+                       Renderer::GetFrameData()->GetRenderFrameIndex());
         struct DeformData {};
         rg.AddComputePass<DeformData>(
             "Deform",
