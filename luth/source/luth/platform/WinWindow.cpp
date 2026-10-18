@@ -8,6 +8,7 @@
 #include "luth/resources/FileSystem.h"
 
 #include <backends/imgui_impl_glfw.h>
+#include <imgui.h>
 #include <stb/stb_image.h>
 
 #ifdef _WIN32
@@ -18,6 +19,14 @@
 
 namespace Luth
 {
+    namespace
+    {
+        // invariant: only forward to the ImGui GLFW backend once it is initialised. A runtime without the editor
+        // (LuthShot) has no ImGui context, and a monitor change is broadcast to every process at once: forwarding it
+        // dereferenced the backend's null data.
+        bool ImGuiBackendLive() { return ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData; }
+    }
+
     static void GLFW_ErrorCallback(int error, const char* description) {
         LH_CORE_ERROR("GLFW Error ({0}): {1}", error, description);
     }
@@ -99,7 +108,7 @@ namespace Luth
         // ---- Centralized Input Callbacks ----
 
         glfwSetKeyCallback(m_GLFWwindow, [](GLFWwindow* window, int key, int scancode, int action, int mods) {
-            ImGui_ImplGlfw_KeyCallback(window, key, scancode, action, mods);
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_KeyCallback(window, key, scancode, action, mods);
 
             // Dispatch to the engine even when ImGui captures: global hotkeys (F11, Alt+F4) must be able to
             // override UI. Handlers filter with ImGui::GetIO().WantCaptureKeyboard where needed.
@@ -112,7 +121,7 @@ namespace Luth
         });
 
         glfwSetMouseButtonCallback(m_GLFWwindow, [](GLFWwindow* window, int button, int action, int mods) {
-            ImGui_ImplGlfw_MouseButtonCallback(window, button, action, mods);
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_MouseButtonCallback(window, button, action, mods);
             
             switch (action) {
                 case GLFW_PRESS:    EventBus::Enqueue<MouseButtonPressedEvent>(BusType::MainThread, button); break;
@@ -121,24 +130,30 @@ namespace Luth
         });
 
         glfwSetScrollCallback(m_GLFWwindow, [](GLFWwindow* window, double xOffset, double yOffset) {
-            ImGui_ImplGlfw_ScrollCallback(window, xOffset, yOffset);
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_ScrollCallback(window, xOffset, yOffset);
             EventBus::Enqueue<MouseScrolledEvent>(BusType::MainThread, (float)xOffset, (float)yOffset);
         });
 
         glfwSetCursorPosCallback(m_GLFWwindow, [](GLFWwindow* window, double xPos, double yPos) {
-            ImGui_ImplGlfw_CursorPosCallback(window, xPos, yPos);
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_CursorPosCallback(window, xPos, yPos);
             EventBus::Enqueue<MouseMovedEvent>(BusType::MainThread, (float)xPos, (float)yPos);
         });
 
         glfwSetCharCallback(m_GLFWwindow, [](GLFWwindow* window, unsigned int keycode) {
-            ImGui_ImplGlfw_CharCallback(window, keycode);
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_CharCallback(window, keycode);
             EventBus::Enqueue<KeyTypedEvent>(BusType::MainThread, keycode);
         });
 
         // Forward other necessary callbacks to ImGui
-        glfwSetWindowFocusCallback(m_GLFWwindow, ImGui_ImplGlfw_WindowFocusCallback);
-        glfwSetCursorEnterCallback(m_GLFWwindow, ImGui_ImplGlfw_CursorEnterCallback);
-        glfwSetMonitorCallback(ImGui_ImplGlfw_MonitorCallback);
+        glfwSetWindowFocusCallback(m_GLFWwindow, [](GLFWwindow* window, int focused) {
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_WindowFocusCallback(window, focused);
+        });
+        glfwSetCursorEnterCallback(m_GLFWwindow, [](GLFWwindow* window, int entered) {
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_CursorEnterCallback(window, entered);
+        });
+        glfwSetMonitorCallback([](GLFWmonitor* monitor, int event) {
+            if (ImGuiBackendLive()) ImGui_ImplGlfw_MonitorCallback(monitor, event);
+        });
 
         LH_CORE_INFO("Created window '{0}' ({1}x{2})", spec.Title, spec.Width, spec.Height);
     }
