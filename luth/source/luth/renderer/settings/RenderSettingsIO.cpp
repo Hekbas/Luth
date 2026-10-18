@@ -44,7 +44,7 @@ namespace Luth
         template<typename J> void Visit(J& j, GTAOSettings& s)
         {
             F(enabled); F(halfRes); F(visualize); F(intensity); F(radius);
-            F(falloff); F(power); F(sliceCount); F(stepsPerSlice);
+            F(falloff); F(power); F(sliceCount); F(stepsPerSlice); F(temporal);
         }
 
         template<typename J> void Visit(J& j, PostProcessSettings& s)
@@ -150,6 +150,7 @@ namespace Luth
         {
             F(sun); F(local); F(emissive); F(sky); F(scale); F(evOffset); F(inject); F(denseLightSlots); F(slotQuarantine);
             F(historyReset); F(historyIgnore); F(sceneProbe); F(seedSalt); F(jitter); F(jitterPhases); F(jitterMvControl); F(taaNoClip);
+            F(injectNonFinite); F(noScrub);
         }
 
 #undef F

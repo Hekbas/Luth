@@ -10,6 +10,7 @@ namespace Luth
         bool  enabled        = true;
         bool  halfRes        = true;   // Output AO at half-res (XeGTAO default)
         bool  visualize      = false;  // Show raw AO buffer instead of lit color
+        bool  temporal       = true;   // Accumulate AO over renders (gtao_temporal); off = spatial filter only
 
         float intensity      = 1.0f;   // Overall AO strength multiplier (0 = off)
         float radius         = 0.5f;   // World-space sample radius (meters)

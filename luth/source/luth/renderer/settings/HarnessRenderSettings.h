@@ -57,6 +57,12 @@ namespace Luth
         bool jitterMvControl = false;
         bool taaNoClip       = false;   // TAA blends history unclamped: the ghost metric's negative control
 
+        // Finite-scrub gate. injectNonFinite writes a 4x4 block at the view centre into scene colour (the path
+        // tracer's sample in PT mode) every frame: 1 NaN, 2 +Inf, 3 finite zeros (the run a scrubbed NaN must
+        // equal). noScrub turns every scrub off: the negative control, NaN then spreads through TAA and bloom.
+        i32  injectNonFinite = 0;
+        bool noScrub         = false;
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }

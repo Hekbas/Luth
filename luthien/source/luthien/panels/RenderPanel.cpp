@@ -186,6 +186,7 @@ namespace Luth
                         gtao.sliceCount = values[sliceIdx];
                     }
                     UI::Property("Steps / Slice", gtao.stepsPerSlice, 1, 6);
+                    UI::Property("Temporal", gtao.temporal);
                     UI::Property("Visualize AO", gtao.visualize);
                     UI::EndProperties();
                 }

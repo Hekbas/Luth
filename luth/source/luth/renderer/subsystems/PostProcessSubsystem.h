@@ -56,6 +56,9 @@ namespace Luth
         // history-curr. Returned handle is what downstream bloom + grid + composite consume.
         RG::ResourceHandle AddTaaResolvePass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor,
                                              RG::ResourceHandle motion, RG::ResourceHandle sceneDepth);
+        // Harness finite-scrub gate: copies a 4x4 block of NaN, +Inf or zeros (harness.injectNonFinite) into scene
+        // colour at the view centre, ahead of the upscaler input. Returns the input handle when the inject is off.
+        RG::ResourceHandle AddNonFiniteInjectPass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor);
         // Live slim G-buffer viz; bypasses tonemap. Mode = SlimNormal/Roughness/Motion/MaterialID,
         // scale is motion magnification (unused for other modes). Runs after composite, writes LDR.
         // slimGB carries the producer-side RG handles from SlimGBufferPass; re-importing the same
@@ -77,6 +80,10 @@ namespace Luth
                                  const void* pc, u32 pcSize, u32 dstW, u32 dstH, const char* label, const char* shader);
 
         RenderPipeline* m_Pipeline = nullptr;
+
+        // The finite-scrub gate's source blocks (NaN, +Inf, zero; 4x4 RGBA16F each), created on first use.
+        VkBuffer                m_NonFiniteBuf   = VK_NULL_HANDLE;
+        struct VmaAllocation_T* m_NonFiniteAlloc = nullptr;
 
         VkSampler             m_Sampler                 = VK_NULL_HANDLE;
         VkSampler             m_NearestSampler          = VK_NULL_HANDLE; // for integer slim matID binding

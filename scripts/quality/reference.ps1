@@ -545,6 +545,7 @@ if ($Suites -contains 'history') {
         @{ Name = 'camera cut';   A = @($sceneA, @('--seq-event', "10:cut:$camY"));            B = @($sceneA, @('--camera', $camY, '--seq-event', '10:reset')) },
         @{ Name = 'relight';      A = @($sceneA, $relight);                                     B = $null },
         @{ Name = 'scene switch'; A = @($sceneA, @('--seq-event', "10:scene:$sceneB"));         B = @($sceneB, @('--seq-event', "10:scene:$sceneB")) },
+        @{ Name = 'camera switch'; A = @($sceneA, @('--seq-event', '10:camera:Camera2'));       B = @($sceneA, @('--seq-event', '0:camera:Camera2', '--seq-event', '10:reset-scene')) },
         @{ Name = 'GI half-res toggle (in-place realloc)'; A = @($sceneA, @('--set', 'restirGi.halfResolution=1', '--seq-event', '10:set:restirGi.halfResolution=0'));
            B = @($sceneA, @('--set', 'restirGi.halfResolution=0', '--seq-event', '10:reset')) },
         @{ Name = 'fog relight';  A = @($sceneA, ($relight + @('--fog', 'on')));                B = @($sceneB, @('--seq-event', '10:reset-scene', '--fog', 'on')) }
@@ -565,6 +566,92 @@ if ($Suites -contains 'history') {
         $ctlName = if ($c.Name -eq 'fog relight') { 'negative control (fog keeps history)' } else { 'negative control (no reset)' }
         Add-Row 'history' "$($c.Name): $ctlName" 'max relMSE after reset' $cv (">={0:E0} (fails)" -f $ctlGate) (Status-For $code ($cv -ne $null -and $cv -ge $ctlGate))
     }
+
+    # GTAO through the camera cut, scored in the AO shade mode with TAA off: AO is lighting-independent (the relight
+    # cannot show it) and modulates only the IBL ambient, too little to read in the lit image.
+    $aoMode = @('--shade', '17', '--set', 'postProcess.taaEnabled=0')
+    $gtA = Run-History 'cut.gtao.A'   $sceneA (@('--seq-event', "10:cut:$camY") + $aoMode)
+    $gtB = Run-History 'cut.gtao.B'   $sceneA (@('--camera', $camY, '--seq-event', '10:reset') + $aoMode)
+    $gtC = Run-History 'cut.gtao.ctl' $sceneA (@('--seq-event', "10:cut:$camY", '--set', 'harness.historyIgnore=512') + $aoMode)
+    $fg = First-Reset $gtA
+    $gtCode = [math]::Max([math]::Max($gtA.code, $gtB.code), $gtC.code)
+    $eq = if ($fg -ge 0) { Max-RelMse $gtA $gtB $fg } else { $null }
+    $cv = if ($fg -ge 0) { Max-RelMse $gtC $gtB $fg } else { $null }
+    Add-Row 'history' 'camera cut, AO view: transition == reset at destination' 'max relMSE after reset' $eq ("<={0:E0}" -f $eqGate) (Status-For $gtCode ($eq -ne $null -and $eq -le $eqGate))
+    Add-Row 'history' 'camera cut, AO view: control, GTAO keeps history' 'max relMSE after reset' $cv (">={0:E0} (fails)" -f $ctlGate) (Status-For $gtCode ($cv -ne $null -and $cv -ge $ctlGate))
+
+    # Finite scrub: a NaN (or Inf) block injected into scene colour every frame must give exactly the image a black
+    # block gives, after TAA (HDR) and on screen (LDR); with every scrub off the NaN spreads (control). TAA off scores
+    # the LDR (the post input is then raw scene colour); PT mode injects into the path tracer's samples.
+    $scrubModes = @(@{ Tag = 'taa'; Extra = @(); Hdr = $true }, @{ Tag = 'notaa'; Extra = @('--set', 'postProcess.taaEnabled=0'); Hdr = $false },
+                    @{ Tag = 'pt'; Extra = @('--set', 'renderMode=1'); Hdr = $true })
+    foreach ($m in $scrubModes) {
+        $runs = @{}
+        foreach ($k in @(@{ N = 'zero'; S = @('--set', 'harness.injectNonFinite=3') }, @{ N = 'nan'; S = @('--set', 'harness.injectNonFinite=1') },
+                         @{ N = 'inf'; S = @('--set', 'harness.injectNonFinite=2') },
+                         @{ N = 'ctl'; S = @('--set', 'harness.injectNonFinite=1', '--set', 'harness.noScrub=1') })) {
+            $tag = "scrub.$($m.Tag).$($k.N)"
+            $runs[$k.N] = Run-History $tag $sceneA ($m.Extra + $k.S + @('--shot', (Join-Path (Join-Path $hDir $tag) 'shot.png')))
+        }
+        $code = ($runs.Values | ForEach-Object { $_.code } | Measure-Object -Maximum).Maximum
+        foreach ($k in @('nan', 'inf', 'ctl')) {
+            $ldr = (& python $hdrStats --compare (Join-Path $runs[$k].dir 'shot.png') (Join-Path $runs.zero.dir 'shot.png')) | ConvertFrom-Json
+            $hdr = if ($m.Hdr) { Max-RelMse $runs[$k] $runs.zero 8 } else { $null }
+            $worst = if ($null -ne $hdr) { [math]::Max($ldr.relMSE, $hdr) } else { $ldr.relMSE }
+            $note = "LDR {0:E2}{1}, non-finite {2}" -f $ldr.relMSE, $(if ($null -ne $hdr) { (", HDR {0:E2}" -f $hdr) } else { '' }), $ldr.nonFinite
+            if ($k -eq 'ctl') {
+                Add-Row 'history' "finite scrub ($($m.Tag)): control, scrub off" 'relMSE vs zero block' $worst (">={0:E0} (fails)" -f $ctlGate) (Status-For $code ($worst -ge $ctlGate)) $note
+            } else {
+                Add-Row 'history' "finite scrub ($($m.Tag)): $k block == zero block" 'max relMSE (LDR, post-TAA HDR)' $worst ("<={0:E0}" -f $eqGate) (Status-For $code ($worst -le $eqGate)) $note
+            }
+        }
+    }
+
+    # Teleport: the Gloss cube jumps to the same depth beside the warm key light. Marked (Scene::MarkTeleported), its
+    # pixels take zero motion and every history restarts there; unmarked (warp), the denoisers reproject its old
+    # lighting. Ghost frames are scored on the cube's new pixels against a run whose scene-carried reset lands on the
+    # jump's own render (reset-scene; a camera reset would land a render apart from the edit). The
+    # motion rows read the jump frame itself: a scene edit made after frame N is scored at N + 2, so the event at 9
+    # lands on the last sequence frame, which the dump also reads (the control proves it is the jump frame).
+    $ghostPy = Join-Path $PSScriptRoot 'ghost.py'
+    $tpPos = 'Gloss,-1.4,0.5,0.4'; $tpRoi = '0.3407,0.5096,0.03'
+    $tpRef = Run-History 'teleport.ref'  $sceneA @('--seq-event', "10:warp:$tpPos", '--seq-event', '10:reset-scene')
+    $tpRun = Run-History 'teleport.flag' $sceneA @('--seq-event', "10:teleport:$tpPos")
+    $tpCtl = Run-History 'teleport.ctl'  $sceneA @('--seq-event', "10:warp:$tpPos")
+    $tpCode = [math]::Max([math]::Max($tpRef.code, $tpRun.code), $tpCtl.code)
+    $gF = ((& python $ghostPy $tpRun.dir $tpRef.dir 10 $tpRoi) | ConvertFrom-Json).ghostFrames
+    $gC = ((& python $ghostPy $tpCtl.dir $tpRef.dir 10 $tpRoi) | ConvertFrom-Json).ghostFrames
+    Add-Row 'history' 'teleport: ghost frames on the moved object' 'ghost frames' $gF '<=1' (Status-For $tpCode ($null -ne $gF -and $gF -le 1))
+    Add-Row 'history' 'teleport: control, unmarked jump' 'ghost frames' $gC '>=3 (fails)' (Status-For $tpCode ($null -ne $gC -and $gC -ge 3))
+    $tpMv = foreach ($t in @(@{ N = 'flag'; K = 'teleport' }, @{ N = 'ctl'; K = 'warp' })) {
+        $dir = Join-Path $hDir "teleport.mv.$($t.N)"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $c = Invoke-Shot @($Project, '--scene', $sceneA, '--width', '320', '--height', '240', '--frames', '32', '--seq-frames', '12',
+                          '--set', 'renderMode=0', '--sequence', "$dir\seq.json", '--seq-event', "9:$($t.K):$tpPos",
+                          '--dump', "SlimMotion=$dir\mv.hdr") "$dir\run.log"
+        $mm = Select-String -Path "$dir\run.log" -Pattern "dump 'SlimMotion'.*maxAbs \(([^,]+), ([^,]+)," | Select-Object -Last 1
+        @{ code = $c; px = $(if ($mm) { [math]::Max([double]$mm.Matches[0].Groups[1].Value * 160, [double]$mm.Matches[0].Groups[2].Value * 120) } else { $null }) }
+    }
+    # Marked: the static-view floor (RG16F motion, de-jitter rounding; ~5e-5 px here), the zero-motion gate's bound.
+    Add-Row 'history' 'teleport: jump-frame motion, marked' 'max |mv| px' $tpMv[0].px '<1e-3' (Status-For $tpMv[0].code ($null -ne $tpMv[0].px -and $tpMv[0].px -lt 1e-3))
+    Add-Row 'history' 'teleport: jump-frame motion, unmarked (control)' 'max |mv| px' $tpMv[1].px '>0.1' (Status-For $tpMv[1].code ($null -ne $tpMv[1].px -and $tpMv[1].px -gt 0.1))
+
+    # GTAO temporal: the AO shade mode (17) with TAA off, a static view. Accumulation must cut the per-pixel noise at
+    # least in half and keep the spatial-only mean (no darkening from the reprojection).
+    $ao = foreach ($t in @(@{ N = 'temporal'; S = @() }, @{ N = 'spatial'; S = @('--set', 'gtao.temporal=0') })) {
+        $dir = Join-Path $hDir "gtao.$($t.N)"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $c = Invoke-Shot (@($Project, '--scene', $sceneA, '--width', '320', '--height', '240', '--frames', '32', '--seq-frames', '64',
+                            '--set', 'renderMode=0', '--set', 'postProcess.taaEnabled=0', '--shade', '17',
+                            '--sequence', "$dir\seq.json") + $t.S) "$dir\run.log"
+        $j = Read-Json "$dir\seq.json"
+        @{ code = $c; cov = $(if ($j) { $j.temporalCoV.mean }); mean = $(if ($j) { ($j.frames | Measure-Object -Average).Average }) }
+    }
+    $aoCode = [math]::Max($ao[0].code, $ao[1].code)
+    $drop = if ($ao[0].cov -gt 0) { $ao[1].cov / $ao[0].cov } else { $null }
+    $meanErr = if ($ao[1].mean -gt 0) { [math]::Abs($ao[0].mean / $ao[1].mean - 1) } else { $null }
+    Add-Row 'history' 'GTAO temporal: AO noise, spatial / temporal CoV' 'ratio' $drop '>=2' (Status-For $aoCode ($null -ne $drop -and $drop -ge 2)) ("CoV {0:N4} -> {1:N4}" -f $ao[1].cov, $ao[0].cov)
+    Add-Row 'history' 'GTAO temporal: 64-frame mean AO vs spatial only' 'relative error' $meanErr '<=0.01' (Status-For $aoCode ($null -ne $meanErr -and $meanErr -le 0.01))
 
     # One control per channel on the relight: that channel alone keeps its history through the reset.
     foreach ($ch in @(@('TAA', 1), @('ReSTIR DI', 4), @('ReSTIR GI', 8), @('SVGF DI', 16), @('SVGF DI specular', 32), @('SVGF GI', 64), @('SVGF reflections', 128))) {

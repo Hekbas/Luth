@@ -73,7 +73,8 @@ namespace Luth
         u32   frameIndex;           // 52  dither + grain sequence
         u32   viewportSize[2];      // 56
         i32   transfer;             // 64  DisplayTransfer
-        float _pad1[3];             // 68
+        u32   noScrub;              // 68  harness finite-scrub negative control
+        float _pad1[2];             // 72
         // Total: 80 bytes
     };
 }

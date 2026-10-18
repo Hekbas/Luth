@@ -115,8 +115,9 @@ namespace Luth
         // GTAO half-res storage textures.
         std::shared_ptr<Texture> gtaoLinearDepth;
         std::shared_ptr<Texture> gtaoRawAO;
-        std::shared_ptr<Texture> gtaoEdges;
+        std::shared_ptr<Texture> gtaoSpatial;                  // gtao_denoise output, gtao_temporal input
         std::shared_ptr<Texture> gtaoFinal;
+        std::array<std::shared_ptr<Texture>, 2> gtaoHistory;   // RGBA16F (ao, view depth, n, 0), by render parity
 
         // Volumetric fog atlases (RGBA16F), view-aligned over the fog-owned grid. Allocated via the 3D VKTexture
         // ctor (STORAGE + SAMPLED, null internal sampler; VolumetricSubsystem owns the linear-clamp sampler). Dims
@@ -142,6 +143,7 @@ namespace Luth
         VkDescriptorSet gtaoPrefilterDescSet = VK_NULL_HANDLE;
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> gtaoMainDescSet{};
         VkDescriptorSet gtaoDenoiseDescSet   = VK_NULL_HANDLE;
+        std::array<VkDescriptorSet, 2> gtaoTemporalDescSet{};   // [p] reads gtaoHistory[p ^ 1], writes [p]
 
         // Editor overlays: allocated for every view, bound only by the scene view
         // (game view's subgraph skips both passes via flags).

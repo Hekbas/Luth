@@ -508,7 +508,8 @@ namespace Luth
         {
             RG::ResourceHandle gtaoLinearDepth = m_GTAO.AddPrefilterPass(rg, prepassDepth);
             RG::ResourceHandle gtaoRawAO       = m_GTAO.AddMainPass(rg, gtaoLinearDepth);
-            gtaoFinalAO                        = m_GTAO.AddDenoisePass(rg, gtaoRawAO, gtaoLinearDepth);
+            RG::ResourceHandle gtaoSpatialAO   = m_GTAO.AddDenoisePass(rg, gtaoRawAO, gtaoLinearDepth);
+            gtaoFinalAO                        = m_GTAO.AddTemporalPass(rg, gtaoSpatialAO, gtaoLinearDepth, slimGB.motion);
         }
 
         // Real-time lit chain (geometry -> skybox -> fog composite -> transparent -> TAA). Skipped in PT; the
@@ -576,6 +577,7 @@ namespace Luth
                 transparentColor = m_Transparency.AddPasses(rg, fogColor, geoOutput.entityID, geoOutput.depth,
                     volumetricEnabled ? volResolvedHandle : RG::ResourceHandle{}, backdropHandle, hIndirectBuf);
             }
+            transparentColor = m_PostProcess.AddNonFiniteInjectPass(rg, transparentColor);
             // TAA Resolve: Karis14 YCoCg-clip, HDR-domain, after the fog composite + before bloom/grid.
             // WriteTaaResolvePerFrame rebinds the parity-picked history-prev; the resolve writes history-curr.
             const PostProcessSettings& pps = m_System.GetPostProcessSettings();

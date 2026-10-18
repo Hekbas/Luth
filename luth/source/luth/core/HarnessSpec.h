@@ -55,7 +55,8 @@ namespace Luth
         // so the measured response includes the engine's own Game/Render pipelining latency. History events:
         // cut:<ex,ey,ez,tx,ty,tz[,fov]> (camera jump with a cut), move:<...> (jump without one), reset (cut in place),
         // reset-scene (Scene::RequestHistoryReset), resize:<W>x<H>, scene:<path>, set:<render key or scene address>=<value>,
-        // trim (force-evict unreferenced assets), stream-ok (allow streaming from here on: lifetime stress only).
+        // trim (force-evict unreferenced assets), stream-ok (allow streaming from here on: lifetime stress only),
+        // teleport:<tag>,x,y,z (Scene::MarkTeleported), warp:<tag>,x,y,z (same jump, unmarked), camera:<tag> (switch).
         // Asset streaming during a sequence is an error.
         std::filesystem::path sequencePath;
         u32 seqFrames = 60;

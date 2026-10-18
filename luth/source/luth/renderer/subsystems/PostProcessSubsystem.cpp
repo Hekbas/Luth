@@ -10,6 +10,8 @@
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
+#include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include <vma/vk_mem_alloc.h>
 #include "luth/renderer/settings/PostProcessSettings.h"
 #include "luth/core/FrameData.h"
 #include "luth/core/time/Time.h"
@@ -29,8 +31,9 @@ namespace Luth
         f32  historyScale;   // preExposure / last frame's (the history is stored pre-exposed)
         u32  historyValid;   // 0: the view reset this render (ViewHistory); output the current frame
         u32  noClip;         // harness.taaNoClip: history unclamped, the ghost metric's negative control
+        u32  noScrub;        // harness.noScrub: current taps keep NaN/Inf, the finite-scrub negative control
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 80,
+    static_assert(sizeof(TaaResolvePushConstants) == 84,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -43,8 +46,9 @@ namespace Luth
         f32   knee;       // 20
         u32   prefilter;  // 24
         i32   inject;     // 28
+        u32   noScrub;    // 32: harness.noScrub, the prefilter keeps NaN/Inf
     };
-    static_assert(sizeof(BloomDownPC) == 32, "BloomDownPC must match bloom_downsample.slang");
+    static_assert(sizeof(BloomDownPC) == 36, "BloomDownPC must match bloom_downsample.slang");
 
     // Mirrors bloom_upsample.slang's push_constant. radius scales the tent spread (scatter).
     struct BloomUpPC
@@ -288,6 +292,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         VkDevice device = VulkanContext::Get().GetDevice();
         m_TaaResolvePipeline.reset();
+        if (m_NonFiniteBuf) { VulkanAllocator::FreeBuffer(m_NonFiniteBuf, m_NonFiniteAlloc); m_NonFiniteBuf = VK_NULL_HANDLE; }
         m_SlimVizPipeline.reset();
         m_PostProcessPipeline.reset();
         m_BloomUpPipeline.reset();
@@ -360,6 +365,7 @@ namespace Luth
         ubo.chromaticAberration = s.chromaticAberration;
         ubo.time                = Time::GetTime();
         ubo.injectMode          = HarnessRenderSettings::Get().inject;
+        ubo.noScrub             = HarnessRenderSettings::Get().noScrub ? 1u : 0u;
         ubo.frameIndex          = Renderer::GetFrameData()->GetSeedFrameIndex();
         ubo.viewportSize[0]     = vr->width;
         ubo.viewportSize[1]     = vr->height;
@@ -596,6 +602,7 @@ namespace Luth
                 pc.knee      = 0.5f;
                 pc.prefilter = 1u;
                 pc.inject    = HarnessRenderSettings::Get().inject;
+                pc.noScrub   = HarnessRenderSettings::Get().noScrub ? 1u : 0u;
                 RecordBloomDispatch(ctx, m_BloomDownPipeline.get(), vr->bloomPrefilterDescSet[slot],
                                     &pc, sizeof(pc), dstW, dstH, "BloomPrefilter", "bloom_downsample");
             });
@@ -923,6 +930,57 @@ namespace Luth
         vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 1, &write, 0, nullptr);
     }
 
+    RG::ResourceHandle PostProcessSubsystem::AddNonFiniteInjectPass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor)
+    {
+        const i32 mode = HarnessRenderSettings::Get().injectNonFinite;
+        if (mode < 1 || mode > 3 || !sceneColor.IsValid()) return sceneColor;
+
+        constexpr u32 k_BlockBytes = 16 * 4 * sizeof(u16);
+        if (!m_NonFiniteBuf)
+        {
+            VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bi.size  = 3 * k_BlockBytes;
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            m_NonFiniteAlloc = VulkanAllocator::AllocateBuffer(bi, VMA_MEMORY_USAGE_CPU_TO_GPU, m_NonFiniteBuf);
+            if (!m_NonFiniteBuf) return sceneColor;
+            u16* p = static_cast<u16*>(VulkanAllocator::Map(m_NonFiniteAlloc));
+            const u16 rgb[3] = { 0x7E00, 0x7C00, 0x0000 };   // half NaN, +Inf, zero; alpha 1
+            for (u32 m = 0; m < 3; ++m)
+                for (u32 t = 0; t < 16; ++t)
+                {
+                    u16* px = p + (m * 16 + t) * 4;
+                    px[0] = px[1] = px[2] = rgb[m];
+                    px[3] = 0x3C00;
+                }
+            VulkanAllocator::FlushSlice(m_NonFiniteAlloc, 0, bi.size);
+            VulkanAllocator::Unmap(m_NonFiniteAlloc);
+        }
+
+        struct InjectData { RG::ResourceHandle dst; };
+        RG::ResourceHandle out = sceneColor;
+        const VkBuffer buf = m_NonFiniteBuf;
+        rg.AddComputePass<InjectData>("HarnessNonFiniteInject",
+            [&](InjectData& data, RG::RenderPassBuilder& builder)
+            {
+                data.dst = builder.WriteTransfer(sceneColor);
+                out = data.dst;
+            },
+            [buf, mode](InjectData& data, RG::RenderPassContext& ctx)
+            {
+                auto* dst = (RG::RenderGraph::ResourceNode*)ctx.GetResource(data.dst);
+                const i32 w = static_cast<i32>(dst->desc.width), h = static_cast<i32>(dst->desc.height);
+                if (w < 4 || h < 4) return;
+                // Same block as common/harness_inject.slang HarnessNonFiniteBlock (the path tracer's inject).
+                VkBufferImageCopy region{};
+                region.bufferOffset     = VkDeviceSize(mode - 1) * k_BlockBytes;
+                region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                region.imageOffset      = { w / 2 - 2, h / 2 - 2, 0 };
+                region.imageExtent      = { 4, 4, 1 };
+                vkCmdCopyBufferToImage(ctx.commandBuffer, buf, dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            });
+        return out;
+    }
+
     RG::ResourceHandle PostProcessSubsystem::AddTaaResolvePass(
         RG::RenderGraph& rg, RG::ResourceHandle sceneColor,
         RG::ResourceHandle motion, RG::ResourceHandle sceneDepth)
@@ -994,6 +1052,7 @@ namespace Luth
                                  ? vr->exposure.preExposure / vr->exposure.prevPreExposure : 1.0f;
                 pc.historyValid  = historyValid;
                 pc.noClip        = HarnessRenderSettings::Get().taaNoClip ? 1u : 0u;
+                pc.noScrub       = HarnessRenderSettings::Get().noScrub ? 1u : 0u;
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

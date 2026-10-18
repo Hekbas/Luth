@@ -2,6 +2,7 @@
 // motion (matrix-reprojected sky fallback) -> off-screen reject -> Catmull-Rom history + NaN sanitize ->
 // clip_aabb -> luma feedback -> Karis 1/(1+luma)-weighted HDR blend. see arch/rendering-pipeline.md
 import taa;
+import finite;
 
 [[vk::binding(0, 0)]] Sampler2D currentColor;
 [[vk::binding(1, 0)]] Sampler2D motionVectors;
@@ -15,6 +16,7 @@ struct PC
     float    historyScale;   // preExposure / last frame's: the history is stored pre-exposed
     uint     historyValid;   // 0: the view reset this render (ViewHistory); no history to blend
     uint     noClip;         // harness negative control: blend the history unclamped (it must ghost)
+    uint     noScrub;        // harness negative control: current taps keep NaN/Inf
 };
 [[vk::push_constant]] PC taa;
 
@@ -47,14 +49,17 @@ float4 main(FIn i) : SV_Target
         if (pC.w > 0.0) prevUv = (pC.xy / pC.w) * 0.5 + 0.5;
     }
 
-    // 2. 3x3 current neighbourhood in YCoCg + Blackman-Harris reconstructed center.
+    // 2. 3x3 current neighbourhood in YCoCg + Blackman-Harris reconstructed center. Texel loads, each scrubbed
+    //    finite: this is the upscaler input, so nothing non-finite reaches the history or bloom.
+    const int2 pixel = int2(i.uv * float2(w, h));
     float3 ycc[9];
     float3 currentBH = float3(0.0);
     int idx = 0;
     for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x)
     {
-        float3 rgb = currentColor.Sample(i.uv + float2(x, y) * invSize).rgb;
+        float3 rgb = currentColor.Load(int3(clamp(pixel + int2(x, y), int2(0), int2(w, h) - 1), 0)).rgb;
+        if (taa.noScrub == 0u) rgb = Finite(rgb);
         ycc[idx]   = RGB_YCoCg(rgb);
         currentBH += ycc[idx] * k_BlackmanHarris3x3[idx];
         ++idx;

@@ -13,6 +13,8 @@ import material_bindings_rt; // FetchHitSurface + RtAlphaConfirm (Set 3 material
 import sky;                 // full-resolution environment (Set 0 b7)
 import visibility;          // TLAS (Set 0 b6) + the shared shadow-ray entry
 import media;               // the scene's participating medium (closed-form, analytic free flight)
+import finite;
+import harness_inject;      // finite-scrub gate input
 
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
 [[vk::binding(0, 2)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> u_Accum;   // fp32 progressive mean
@@ -28,7 +30,7 @@ struct PC
     uint         rrStartDepth;
     uint         reset;             // 1 -> ignore the accumulator this frame
     float        fireflyClamp;      // per-bounce indirect clamp
-    float        pad0;
+    uint         harness;           // harness finite-scrub gate: injectNonFinite | noScrub << 8
     uint         envReady;          // 1 -> IBL prefiltered env bound
     uint         nee;               // 1 -> next-event estimation; 0 (debug) -> lights reached by BSDF sampling only
     GtGeomEntry* geomTable;
@@ -388,8 +390,11 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 sum = float3(0.0);
     for (uint i = 0u; i < spp; ++i)
     {
-        const float3 r = SamplePath(pixel, size, seed);
-        if (all(r == r) && all(abs(r) < 1.0e30)) sum += r;   // one NaN / inf would poison the running mean for good
+        float3 r = SamplePath(pixel, size, seed);
+        const int inject = int(pc.harness & 0xFFu);
+        if (inject != 0 && HarnessNonFiniteBlock(pixel, size)) r = HarnessNonFinite(inject);
+        // Scrubbed per sample: one NaN / inf would poison the running mean for good.
+        sum += (pc.harness >> 8) != 0u ? r : Finite(r);
     }
 
     // Unbiased running mean. Reset / first frame: this frame seeds; else blend by accumulated count.

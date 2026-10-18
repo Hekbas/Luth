@@ -632,6 +632,47 @@ namespace Luth
                     if (t.Value == tag) { Entity(e, scene).SetActive(enable); ++hits; }
             if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: sequence event '{}' matched no entity", kind);
         }
+        // teleport:<tag>,x,y,z moves the tagged entities and marks them teleported (Scene::MarkTeleported); warp:<...>
+        // makes the same jump unmarked, the teleport gate's negative control.
+        else if (kind.rfind("teleport:", 0) == 0 || kind.rfind("warp:", 0) == 0)
+        {
+            const std::string args = kind.substr(kind.find(':') + 1);
+            const size_t comma = args.find(',');
+            Vec3 p(0.0f);
+            u32 hits = 0;
+            if (comma != std::string::npos && std::sscanf(args.c_str() + comma + 1, "%f,%f,%f", &p.x, &p.y, &p.z) == 3)
+                if (Scene* scene = SystemRegistry::GetScene())
+                {
+                    const std::string tag = args.substr(0, comma);
+                    for (auto [e, t] : scene->Registry().view<Component::Tag>().each())
+                        if (auto* tr = scene->Registry().try_get<Component::Transform>(e); tr && t.Value == tag)
+                        {
+                            tr->Position = p;
+                            tr->IsDirty  = true;
+                            if (kind[0] == 't') scene->MarkTeleported(e);
+                            ++hits;
+                        }
+                }
+            if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: '{}' expects <tag>,x,y,z naming an entity with a Transform", kind);
+        }
+        // camera:<tag> makes the tagged camera the one the view resolves (every other camera inactive).
+        else if (kind.rfind("camera:", 0) == 0)
+        {
+            const std::string tag = kind.substr(7);
+            u32 hits = 0;
+            if (Scene* scene = SystemRegistry::GetScene())
+            {
+                auto& reg = scene->Registry();
+                for (auto e : reg.view<Component::Camera>())
+                {
+                    const auto* t = reg.try_get<Component::Tag>(e);
+                    const bool match = t && t->Value == tag;
+                    Entity(e, scene).SetActive(match);
+                    hits += match ? 1u : 0u;
+                }
+            }
+            if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: '{}' matched no camera", kind);
+        }
         // History events. A camera jump replaces --camera; with a cut it also flags the next frame's camera.
         else if (kind.rfind("cut:", 0) == 0 || kind.rfind("move:", 0) == 0)
         {

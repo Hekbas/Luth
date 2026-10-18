@@ -22,11 +22,11 @@ namespace Luth
     // Per-view pool: cycled sets allocate MAX_FRAMES_IN_FLIGHT instances each. Capacity bumped on
     // every subsystem addition; silent vkAllocateDescriptorSets failure on overflow returns
     // VK_NULL_HANDLE handles and skips the draw with no log. Bump generously; pool memory is cheap.
-    static constexpr u32 k_ViewPoolMaxSets              = 205;  // + DiSpecular SVGF x7 + GI upscale + DI upscale x2 + refl upscale + bloom pyramid sets
+    static constexpr u32 k_ViewPoolMaxSets              = 207;  // + DiSpecular SVGF x7 + GI upscale + DI upscale x2 + refl upscale + bloom pyramid sets + GTAO temporal x2
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
-    static constexpr u32 k_ViewPoolStorageImageCount    = 248;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips
+    static constexpr u32 k_ViewPoolStorageImageCount    = 254;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips + GTAO temporal b3-b5 x2
     static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 326;  // + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 332;  // + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -235,6 +235,8 @@ namespace Luth
         allocSingle(m_GTAO.GetPrefilterLayout(),         vr.gtaoPrefilterDescSet, "View.GTAOPrefilter");
         allocCycled(m_GTAO.GetMainLayout(),              vr.gtaoMainDescSet,      "View.GTAOMain");
         allocSingle(m_GTAO.GetDenoiseLayout(),           vr.gtaoDenoiseDescSet,   "View.GTAODenoise");
+        allocSingle(m_GTAO.GetTemporalLayout(),          vr.gtaoTemporalDescSet[0], "View.GTAOTemporal0");
+        allocSingle(m_GTAO.GetTemporalLayout(),          vr.gtaoTemporalDescSet[1], "View.GTAOTemporal1");
         allocSingle(m_EditorOverlays.GetOutlineLayout(), vr.outlineDescSet,       "View.Outline");
         allocCycled(m_EditorOverlays.GetGridLayout(),    vr.gridDescSet,          "View.Grid");
         allocSingle(m_PostProcess.GetSlimVizDescSetLayout(), vr.slimVizDescSet,   "View.SlimViz");
@@ -548,8 +550,9 @@ namespace Luth
         };
         vr.gtaoLinearDepth = makeStorage(TextureFormat::R32_Float);
         vr.gtaoRawAO       = makeStorage(TextureFormat::R8);
-        vr.gtaoEdges       = makeStorage(TextureFormat::R8);
+        vr.gtaoSpatial     = makeStorage(TextureFormat::R8);
         vr.gtaoFinal       = makeStorage(TextureFormat::R8);
+        for (auto& h : vr.gtaoHistory) h = makeStorage(TextureFormat::RGBA16F);
 
         // Volumetric fog atlas dims from current quality preset (Low / Medium / High). View-aligned
         // but dimensions are independent of viewport pixels; they don't scale with halfW/halfH.
@@ -591,8 +594,10 @@ namespace Luth
             name(vr.oitHeads, "OitHeads");
             name(vr.gtaoLinearDepth, "GtaoLinearDepth");
             name(vr.gtaoRawAO, "GtaoRawAO");
-            name(vr.gtaoEdges, "GtaoEdges");
+            name(vr.gtaoSpatial, "GtaoSpatial");
             name(vr.gtaoFinal, "GtaoFinal");
+            name(vr.gtaoHistory[0], "GtaoHistoryA");
+            name(vr.gtaoHistory[1], "GtaoHistoryB");
             name(vr.volInScatter, "VolInScatter");
             name(vr.volInScatterHistA, "VolInScatterHistA");
             name(vr.volInScatterHistB, "VolInScatterHistB");
@@ -626,7 +631,7 @@ namespace Luth
         // pixel content. The volumetric resolve samples volInScatterHist{A,B} and the SVGF reproject
         // imageLoads its prev history on frame 0; without this clear the first read is NaN-prone garbage
         // (and imageLoad needs GENERAL). One-shot submit per view-resize only.
-        VkImage clearTargets[36] = {
+        VkImage clearTargets[38] = {
             std::static_pointer_cast<VKTexture>(vr.volInScatter)->GetImage(),
             std::static_pointer_cast<VKTexture>(vr.volInScatterHistA)->GetImage(),
             std::static_pointer_cast<VKTexture>(vr.volInScatterHistB)->GetImage(),
@@ -667,8 +672,11 @@ namespace Luth
             std::static_pointer_cast<VKTexture>(vr.svgfDiSpecGeom[1])->GetImage(),
             std::static_pointer_cast<VKTexture>(vr.svgfDiSpecAtrous[0])->GetImage(),
             std::static_pointer_cast<VKTexture>(vr.svgfDiSpecAtrous[1])->GetImage(),
+            // GTAO temporal history: the prev parity is bound as a storage image (GENERAL) from frame 0.
+            std::static_pointer_cast<VKTexture>(vr.gtaoHistory[0])->GetImage(),
+            std::static_pointer_cast<VKTexture>(vr.gtaoHistory[1])->GetImage(),
         };
-        constexpr u32 kClearCount = 36;
+        constexpr u32 kClearCount = 38;
         VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
             VkImageMemoryBarrier toDst[kClearCount]{};
             for (u32 i = 0; i < kClearCount; ++i)
@@ -748,8 +756,9 @@ namespace Luth
         for (auto& mip : vr.bloomMip) mip.reset();
         vr.gtaoLinearDepth.reset();
         vr.gtaoRawAO.reset();
-        vr.gtaoEdges.reset();
+        vr.gtaoSpatial.reset();
         vr.gtaoFinal.reset();
+        for (auto& h : vr.gtaoHistory) h.reset();
         vr.volInScatter.reset();
         vr.volInScatterHistA.reset();
         vr.volInScatterHistB.reset();
