@@ -13,6 +13,9 @@
 // floats/vert, byte-identical to skinning.slang's output. Normal/tangent (incl. w sign) and color PASS
 // THROUGH (bind pose): the bend is low-frequency, shading error is second-order; recompute-from-bend-gradient
 // is a future refinement.
+//
+// invariant: strength == 0 writes the bind pose at any time (every displacement scales by it). The CPU
+// settles such a pose and stops dispatching it (DeformPlan); a displacement that ignores strength breaks that.
 
 struct PC
 {

@@ -517,7 +517,7 @@ namespace Luth
             });
     }
 
-    void RtSubsystem::PrepareTlas(const RenderSnapshot& snapshot, u64 frameAbs, bool markEmitters)
+    void RtSubsystem::PrepareTlas(const RenderSnapshot& snapshot, u64 frameAbs, bool markEmitters, bool deformChanging)
     {
         LH_PROFILE_FUNCTION();
         if (m_LastPrepareFrame == frameAbs) return;
@@ -531,7 +531,7 @@ namespace Luth
             emitters = lighting->GetLights().emitterEntities;
         TlasBuildResult fresh = TlasBuilder::BuildTlas(snapshot.meshes, static_cast<u32>(frameAbs), m_LastResult,
                                                        m_BlasReadyGeneration, markEmitters, emitters,
-                                                       &m_Pipeline->GetGeometry().GetGPUScene());
+                                                       &m_Pipeline->GetGeometry().GetGPUScene(), deformChanging);
         if (!fresh.reused && m_LastResult.tlas != VK_NULL_HANDLE)
         {
             auto old       = m_LastResult.tlas;
