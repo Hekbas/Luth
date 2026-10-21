@@ -25,6 +25,7 @@ namespace Luth
         return ts.is_object() && ts.contains("bake") && ts["bake"].is_object();
     }
 
+    std::atomic<bool> AssetDatabase::s_SourcesReadOnly{ false };
     std::unique_ptr<FileWatcher> AssetDatabase::s_FileWatcher;
     std::vector<std::pair<fs::path, FileWatcher::FileStatus>> AssetDatabase::s_PendingChanges;
     std::mutex AssetDatabase::s_PendingMutex;
@@ -214,6 +215,7 @@ namespace Luth
         // Phase 3: Delete orphaned .meta files (source asset was deleted)
         for (const auto& path : metaFiles)
         {
+            if (SourcesReadOnly()) break;
             fs::path assetPath = path;
             assetPath.replace_extension("");
             if (!fs::exists(assetPath))
@@ -354,6 +356,7 @@ namespace Luth
 
     void AssetDatabase::QueueRebake(UUID baked)
     {
+        if (SourcesReadOnly()) return;   // a bake writes a PNG beside the model
         // A job of its own, under the import gate as a source writer (it writes a PNG and a .meta), so it never
         // runs beside a model import baking the same map. Takes no database lock here: callers may hold it.
         UUID* req = new UUID(baked);
@@ -398,6 +401,8 @@ namespace Luth
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if (UUID known = GetUUID_Unlocked(path); known.IsValid()) return known;
+        // A derived id can belong to a file the user moved or renamed: that file keeps it.
+        if (auto it = s_Assets.find(minted); it != s_Assets.end() && it->second.Path != path) minted = UUID::Invalid();
         const UUID uuid = MetaFile::Create(path, type, minted);
         RegisterAsset_Unlocked(path, uuid, type);
         return uuid;
@@ -734,6 +739,12 @@ namespace Luth
         s_ChangeCallbacks.push_back(std::move(cb));
     }
 
+    void AssetDatabase::ForgetArtifactKey(UUID uuid)
+    {
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        if (s_ArtifactHashes.erase(uuid) > 0) SaveLibraryState_Unlocked();
+    }
+
     void AssetDatabase::SuppressNextReimport(const UUID& uuid)
     {
         std::lock_guard<std::mutex> lock(s_SelfWriteMutex);
@@ -763,6 +774,11 @@ namespace Luth
 
             for (auto& [path, status] : batch)
             {
+                // Replaced, not deleted (an editor or git swapping the file between two polls): dropping the sidecar
+                // here would give the same file a new identity.
+                std::error_code existsEc;
+                if (status == FileWatcher::FileStatus::Deleted && fs::exists(path, existsEc))
+                    status = FileWatcher::FileStatus::Modified;
                 if (status == FileWatcher::FileStatus::Created)
                 {
                     AssetType type = FileSystem::ClassifyFileType(path);
@@ -834,7 +850,7 @@ namespace Luth
                     if (fs::exists(artifact)) fs::remove(artifact);
 
                     fs::path metaPath = path; metaPath += ".meta";
-                    if (fs::exists(metaPath)) fs::remove(metaPath);
+                    if (!SourcesReadOnly() && fs::exists(metaPath)) fs::remove(metaPath);
 
                     UnregisterAsset_Unlocked(uuid);
                     LH_LOG(Assets, info, "AssetDatabase: Hot-removed '{}'", path.filename().string());

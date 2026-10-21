@@ -1,6 +1,7 @@
 #include "luthpch.h"
 #include "luth/resources/importers/TextureResolver.h"
 #include "luth/resources/importers/ProjectTextureIndex.h"
+#include "luth/resources/FileSystem.h"
 
 #include <algorithm>
 #include <cctype>
@@ -29,6 +30,41 @@ namespace Luth
         return depth - 1; // subtract the filename component
     }
 
+    static bool IsUnder(const fs::path& file, const fs::path& root)
+    {
+        if (root.empty()) return false;
+        std::error_code ec;
+        const fs::path f = fs::weakly_canonical(file, ec), r = fs::weakly_canonical(root, ec);
+        auto fi = f.begin();
+        for (auto ri = r.begin(); ri != r.end(); ++ri)
+        {
+            if (ri->empty()) continue;   // trailing separator
+            if (fi == f.end() || LowerAscii(fi->string()) != LowerAscii(ri->string())) return false;
+            ++fi;
+        }
+        return true;
+    }
+
+    bool IsInsideProject(const fs::path& file, const fs::path& modelDir)
+    {
+        return IsUnder(file, modelDir) || (FileSystem::HasProject() && IsUnder(file, FileSystem::AssetsPath()))
+            || IsUnder(file, FileSystem::EngineAssetsPath());
+    }
+
+    fs::path CopyIntoProject(const fs::path& file, const fs::path& destDir)
+    {
+        std::error_code ec;
+        fs::create_directories(destDir, ec);
+        fs::path dest = destDir / file.filename();
+        for (int n = 1; fs::exists(dest, ec); ++n)
+        {
+            if (fs::file_size(dest, ec) == fs::file_size(file, ec)) return dest;
+            dest = destDir / (file.stem().string() + "_" + std::to_string(n) + file.extension().string());
+        }
+        fs::copy_file(file, dest, ec);
+        return ec ? fs::path{} : dest;
+    }
+
     ResolveResult ResolveTexturePath(const fs::path& modelDir, const std::string& assimpPath,
                                      const ProjectTextureIndex* index)
     {
@@ -43,7 +79,7 @@ namespace Luth
         // Strategy 1: direct path as Assimp reported it
         {
             fs::path candidate = modelDir / assimpPath;
-            if (fs::exists(candidate))
+            if (fs::exists(candidate) && IsInsideProject(candidate, modelDir))
                 return { candidate, "direct" };
         }
 
@@ -121,6 +157,12 @@ namespace Luth
         {
             if (fs::path p = index->FindByFilename(filename, modelDir); !p.empty())
                 return { p, "index_filename" };
+        }
+        // The exact file, but outside the project: better than a guess by similarity, worse than any project copy.
+        if (std::error_code ec; fs::is_regular_file(modelDir / assimpPath, ec))
+            return { modelDir / assimpPath, "external" };
+        if (index && !index->Empty())
+        {
             if (fs::path p = index->FindByStem(assimp.stem().string(), modelDir); !p.empty())
                 return { p, "index_stem" };
             std::string matched;

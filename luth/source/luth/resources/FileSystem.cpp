@@ -1,5 +1,6 @@
 #include "luthpch.h"
 #include "luth/resources/FileSystem.h"
+#include "luth/resources/AssetDatabase.h"
 
 #include <regex>
 
@@ -214,6 +215,7 @@ namespace Luth
         if (!s_HasProject) return;
 
         for (const auto& [type, info] : GetTypeInfo()) {
+            if (AssetDatabase::SourcesReadOnly()) break;
             CreateDirectories(s_AssetsRoot / info.directory);
         }
         CreateDirectories(LogPath());

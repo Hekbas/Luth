@@ -1,5 +1,6 @@
 #include "luthpch.h"
 #include "luth/resources/MetaFile.h"
+#include "luth/resources/AssetDatabase.h"
 
 namespace Luth
 {
@@ -34,6 +35,7 @@ namespace Luth
 
             if (UUID kept = RecoverUUID(metaPath); kept.IsValid())
             {
+                if (AssetDatabase::SourcesReadOnly()) return kept;
                 MetaFile meta(kept);
                 SetDefaultTypeSettings(type, meta);
                 LH_LOG(Assets, warn, "MetaFile: '{}' was unreadable; rewrote it keeping UUID {}", metaPath, kept.ToString());
@@ -42,11 +44,12 @@ namespace Luth
             }
 
             std::error_code ec;
-            fs::rename(metaPath, metaPath + ".bad", ec);
+            if (!AssetDatabase::SourcesReadOnly()) fs::rename(metaPath, metaPath + ".bad", ec);
             LH_LOG(Assets, error, "MetaFile: '{}' has no recoverable UUID; kept as .meta.bad, minting a new one", metaPath);
         }
 
         const UUID newUuid = minted.IsValid() ? minted : UUID();
+        if (AssetDatabase::SourcesReadOnly()) return newUuid;   // lives for this run only
         MetaFile meta(newUuid);
 
         SetDefaultTypeSettings(type, meta);
@@ -142,6 +145,8 @@ namespace Luth
 
     bool MetaFile::Save(const fs::path& metaPath) const
     {
+        if (AssetDatabase::SourcesReadOnly()) return false;
+
         nlohmann::json json;
         json["version"] = FORMAT_VERSION;
 

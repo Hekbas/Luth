@@ -16,8 +16,9 @@ namespace Luth
     {
         std::string MaterialName;
         fs::path    MaterialPath;  // Path to the .mat file on disk
-        std::string OriginalPath;  // Raw path Assimp reported
+        std::string OriginalPath;  // Raw path Assimp reported, or "missing asset <id>" for a dead id
         MapType     Type = MapType::Diffuse;
+        UUID        DeadId = UUID::Invalid();   // the material names this texture id and no asset has it
 
         // Filled in by the user via the remap dialog
         fs::path    UserProvidedPath;
@@ -47,10 +48,12 @@ namespace Luth
         std::vector<UnresolvedTexture> Unresolved;
         std::vector<DegradedTexture> Degraded;
         std::vector<AutoBoundTexture> AutoBound;
+        u32 Deferred = 0;   // material writes skipped because the sources are read-only (a headless capture)
+        u32 Serial   = 0;   // one per published report: a reimport of the same model is a new report
 
         bool HasUnresolved() const { return !Unresolved.empty(); }
         bool HasDegraded()   const { return !Degraded.empty(); }
         bool HasAutoBound()  const { return !AutoBound.empty(); }
-        void Clear() { ModelPath.clear(); Unresolved.clear(); Degraded.clear(); AutoBound.clear(); }
+        void Clear() { ModelPath.clear(); Unresolved.clear(); Degraded.clear(); AutoBound.clear(); Deferred = 0; }
     };
 }
