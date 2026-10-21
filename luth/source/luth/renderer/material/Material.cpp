@@ -79,6 +79,23 @@ namespace Luth
         if (m_ThinWalled && m_GPUData.transmission > 0.0f) m_GPUData.flags |= (1u << 25);
     }
 
+    bool Material::HasDeadEmissiveMap() const
+    {
+        if (!IsUseMapEnabled(MapType::Emissive)) return false;
+        for (const MapInfo& m : m_Maps)
+            if (m.type == MapType::Emissive)
+                return m.Uuid.IsValid() && !AssetManager::GetAsset<Texture>(m.Uuid) && !AssetDatabase::Exists(m.Uuid);
+        return false;
+    }
+
+    GPUMaterialData Material::UploadData() const
+    {
+        GPUMaterialData d = m_GPUData;
+        if (d.emissive.x + d.emissive.y + d.emissive.z > 0.0f && HasDeadEmissiveMap())
+            d.emissive = Vec4(0.0f, 0.0f, 0.0f, d.emissive.w);
+        return d;
+    }
+
     // v2: colour factors are linear and the emissive strength is luminance in nits (factor x strength); graph
     // emission is a colour multiplied by that strength. see PhotometricUnits.h
     // v3: metal/rough factors multiply the metal-rough texel (glTF); earlier files had the texel replace them.

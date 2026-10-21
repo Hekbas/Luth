@@ -40,7 +40,9 @@ public struct TriLightData
     public float3 avgLe; public float _pad2;
 }
 
-// Buffer header (48 B): the sun, then counts. Layout: header | locals[localCount] | tris[triCount] | alias[N].
+// Buffer header (80 B): the sun, then counts. Layout: header | locals[localCount]. The triangles and the alias table
+// are separate allocations shared by every view (the CPU rewrites them only when they change): read them through
+// LoadTriLight and AliasSelect, which apply the view's pre-exposure.
 public struct LightBufferHeader
 {
     public DirectionalLightData dirLight;
@@ -48,15 +50,18 @@ public struct LightBufferHeader
     public uint  triCount;
     public float totalPower;   // alias-table power sum (see LightTotalPower)
     public uint  aliasCount;   // localCount + triCount when the table exists, else 0
+    public uint2 triAddress;
+    public uint2 aliasAddress;
+    public float preExposure;
+    public float _pad0, _pad1, _pad2;
 }
 
 // Unified light index: bit 31 = triangle, low 31 bits = slot in locals[] / tris[]. RESTIR_NO_LIGHT stays reserved.
 public static const uint LIGHT_TYPE_TRI   = 0x80000000u;
 public static const uint LIGHT_INDEX_MASK = 0x7FFFFFFFu;
 
-static const uint k_HeaderBytes = 48u;
+static const uint k_HeaderBytes = 80u;
 static const uint k_LocalBytes  = 64u;
-static const uint k_TriBytes    = 64u;
 
 public DirectionalLightData LoadDirLight(ByteAddressBuffer lb) { return lb.Load<DirectionalLightData>(0u); }
 public uint  LightLocalCount(ByteAddressBuffer lb) { return lb.Load(32u); }
@@ -65,11 +70,17 @@ public uint  LightTriCount(ByteAddressBuffer lb)   { return lb.Load(36u); }
 public float LightTotalPower(ByteAddressBuffer lb) { return asfloat(lb.Load(40u)); }
 public uint  LightAliasCount(ByteAddressBuffer lb) { return lb.Load(44u); }
 
-uint TrisBase(ByteAddressBuffer lb)  { return k_HeaderBytes + LightLocalCount(lb) * k_LocalBytes; }
-uint AliasBase(ByteAddressBuffer lb) { return TrisBase(lb) + LightTriCount(lb) * k_TriBytes; }
+struct LightAliasEntry { float prob; uint alias; float pmf; float _pad; }
+
+uint64_t LightTableAddress(ByteAddressBuffer lb, uint at) { uint2 a = lb.Load2(at); return (uint64_t(a.y) << 32) | uint64_t(a.x); }
 
 public LocalLightData LoadLocalLight(ByteAddressBuffer lb, uint j) { return lb.Load<LocalLightData>(k_HeaderBytes + j * k_LocalBytes); }
-public TriLightData   LoadTriLight(ByteAddressBuffer lb, uint j)   { return lb.Load<TriLightData>(TrisBase(lb) + j * k_TriBytes); }
+public TriLightData   LoadTriLight(ByteAddressBuffer lb, uint j)
+{
+    TriLightData t = ((TriLightData*)LightTableAddress(lb, 48u))[j];
+    t.avgLe *= asfloat(lb.Load(64u));
+    return t;
+}
 
 public uint LocalLightType(LocalLightData l) { return l.flags & LOCAL_LIGHT_TYPE_MASK; }
 public bool LocalLightIsPlanar(LocalLightData l)
@@ -247,11 +258,9 @@ public LightSample ReSampleLight(ByteAddressBuffer lb, uint lightIndex, uint uvP
 // Alias draw over [locals | tris]: unified index plus its pmf (power_i / total).
 public uint AliasSelect(ByteAddressBuffer lb, uint i, float u, out float pmf)
 {
-    uint  ab   = AliasBase(lb);
-    float prob = asfloat(lb.Load(ab + i * 16u + 0u));
-    uint  alt  = lb.Load(ab + i * 16u + 4u);
-    uint  sel  = (u < prob) ? i : alt;
-    pmf = asfloat(lb.Load(ab + sel * 16u + 8u));
+    LightAliasEntry* table = (LightAliasEntry*)LightTableAddress(lb, 56u);
+    uint sel = (u < table[i].prob) ? i : table[i].alias;
+    pmf = table[sel].pmf;
     return sel;
 }
 

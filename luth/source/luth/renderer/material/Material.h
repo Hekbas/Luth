@@ -340,6 +340,11 @@ namespace Luth
 
         // GPU Data Access
         const GPUMaterialData& GetGPUData() const { return m_GPUData; }
+        // True when the emissive slot samples a texture no asset in the database has. Such a surface emits nothing:
+        // the factor alone (usually white) would turn the whole mesh into a lamp.
+        bool HasDeadEmissiveMap() const;
+        // The record the GPU reads: GetGPUData with a dead emissive map's glow removed.
+        GPUMaterialData UploadData() const;
         void UpdateGPUData(); // Updates m_GPUData from internal state/maps
 
         // Dirty tracking

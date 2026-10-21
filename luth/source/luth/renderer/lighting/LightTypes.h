@@ -63,6 +63,7 @@ namespace Luth
         std::vector<LightAliasEntry>   alias;   // power table over [locals | tris]; empty when no light has power
         f32                            totalPower = 0.0f;   // sum of the alias weights; see LightBufferHeader
         u32                            triEpoch = 0;        // bumped whenever tris[] is rebuilt (indices move)
+        u32                            tableEpoch = 0;      // bumped whenever tris[] or alias[] changes content
         // Entities that contributed at least one triangle, sorted. The TLAS emitter bit follows this list,
         // not the material predicate: an instance whose triangles were all culled must keep its on-hit
         // emission in GI, or its energy reaches neither path.
@@ -81,8 +82,9 @@ namespace Luth
     inline constexpr u32 k_ClusterCount         = k_ClusterTilesX * k_ClusterTilesY * k_ClusterSlicesZ;  // 6912
     inline constexpr u32 k_MaxLightsPerCluster  = 128;
 
-    // Set 3 binding 0 layout: { LightBufferHeader; LocalLightData locals[]; TriLightData tris[];
-    //                           LightAliasEntry alias[aliasCount]; }  one tagged-heap region per view per frame.
+    // Set 3 binding 0 layout: { LightBufferHeader; LocalLightData locals[]; }  one tagged-heap region per view per
+    // frame. tris[] and alias[] live in their own region, rewritten only when tableEpoch moves: the header points at
+    // them, and carries the view's pre-exposure for their radiance.
     struct LightBufferHeader {
         DirectionalLightData dirLight;      // 32 B
         u32                  localCount;    //  4 (offset 32) slots in locals[], None slots included
@@ -90,8 +92,12 @@ namespace Luth
         // Sum of alias power weights (see lights.slang LightTotalPower); 0 when no table exists.
         f32                  totalPower;    //  4 (offset 40)
         u32                  aliasCount;    //  4 (offset 44) localCount + triCount, or 0 with no table
+        u64                  triAddress;    //  8 (offset 48) TriLightData*; avgLe NOT pre-exposed
+        u64                  aliasAddress;  //  8 (offset 56) LightAliasEntry*
+        f32                  preExposure;   //  4 (offset 64) multiplies avgLe on load
+        f32                  _pad[3];
     };
-    static_assert(sizeof(LightBufferHeader)    == 48, "LightBufferHeader std430 layout");
+    static_assert(sizeof(LightBufferHeader)    == 80, "LightBufferHeader std430 layout");
     static_assert(sizeof(DirectionalLightData) == 32, "DirectionalLightData std430 layout");
     static_assert(sizeof(LocalLightData)       == 64, "LocalLightData std430 layout");
     static_assert(sizeof(TriLightData)         == 64, "TriLightData std430 layout");
