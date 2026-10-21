@@ -261,6 +261,7 @@ namespace Luth
 
         // Must precede Renderer::Init: the swapchain reads the preference when it first creates itself.
         VulkanSwapchain::SetPreferredPresentMode(m_Harness.presentMode);
+        VulkanSwapchain::SetSyncPresent(m_Harness.presentSync);
 
         Renderer::Init(m_Window->GetNativeWindow());
         Renderer::SetFrameData(&m_FrameData);
@@ -978,6 +979,7 @@ namespace Luth
             else if (wantsValue(i, "--frames")) m_Harness.warmupFrames = toU32(argv[++i], m_Harness.warmupFrames);
             else if (wantsValue(i, "--bench-frames")) m_Harness.benchFrames = toU32(argv[++i], m_Harness.benchFrames);
             else if (wantsValue(i, "--present")) m_Harness.presentMode = toPresent(argv[++i], m_Harness.presentMode);
+            else if (std::strcmp(argv[i], "--present-sync") == 0) m_Harness.presentSync = true;
             else if (wantsValue(i, "--wind"))   m_Harness.wind = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--fog"))    m_Harness.fog  = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--time-step")) m_Harness.timeStep = toF32(argv[++i], m_Harness.timeStep);

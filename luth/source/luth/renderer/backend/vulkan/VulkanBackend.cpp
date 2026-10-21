@@ -41,6 +41,7 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
 
+        m_Swapchain->FlushPendingPresent();
         vkDeviceWaitIdle(VulkanContext::Get().GetDevice());
 
         // Heap pages are device-mapped; shut them down while the device is still alive.
@@ -125,15 +126,17 @@ namespace Luth
         // Update JobSystem Context
         JobSystem::SetGlobalCommandPool(m_CommandAllocatorPools[m_CurrentFrameIndex].get());
 
-        // Pick next imageAvailable semaphore from the ring (we don't know the image index yet)
+        // Pick next imageAvailable semaphore from the ring (the image index is not known yet)
         m_CurrentAcquireSemIndex = m_NextAcquireSemIndex;
-        m_NextAcquireSemIndex = (m_NextAcquireSemIndex + 1) % m_ImageAvailableSemCount;
 
         u32 imageIndex = m_Swapchain->AcquireNextImage(m_ImageAvailableSemaphores[m_CurrentAcquireSemIndex]);
         m_AcquiredImageIndex = imageIndex;
 
         // Same frameIndex retries next iteration (App skips before Advance), so SubmitFrame still signals frameIndex+1.
         if (imageIndex == UINT32_MAX) return false;
+        // Advance only on success: a failed acquire leaves its semaphore unsignaled, and a run of failures (minimize,
+        // restore) would wrap the ring onto a semaphore whose wait is still pending on the GPU.
+        m_NextAcquireSemIndex = (m_NextAcquireSemIndex + 1) % m_ImageAvailableSemCount;
         return true;
     }
 
@@ -180,6 +183,10 @@ namespace Luth
                 gaWaitCount = 1;
             }
         }
+
+        // The previous frame's present goes out before this frame's first submit, while the queue holds only that
+        // frame: it blocks until that frame retires, and this frame's recording has already overlapped it.
+        if (firstView) m_Swapchain->FlushPendingPresent();
 
         const u64 gaSignalValue = ++m_LastSubmittedGraphicsValue;
         VkSemaphoreSubmitInfo gaSignal{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
@@ -315,14 +322,14 @@ namespace Luth
         if (!VulkanContext::Get().SubmitGraphics2(gbInfo, VK_NULL_HANDLE))
             LH_LOG(Renderer, error, "VulkanBackend::SubmitView - graphics-B submit failed (frame {}, view {}).", frameIndex, viewSlot);
 
-        // Cache per-frame final timeline values + present on the last view. AcquireImage reads these caches when
-        // gating GPU-N-2 page reclaim (skips compute wait when the per-frame value is 0).
+        // Cache per-frame final timeline values + park the present on the last view. AcquireImage reads these
+        // caches when gating GPU-N-2 page reclaim (skips compute wait when the per-frame value is 0).
         if (isLastView)
         {
             const u32 frameSlot = (u32)(frameIndex % MAX_FRAMES_IN_FLIGHT);
             m_LastGraphicsValuePerFrame[frameSlot] = gbSignalValue;
             m_LastComputeValuePerFrame [frameSlot] = m_CurrentFrameLastComputeValue;  // 0 sentinel = no compute that frame
-            m_Swapchain->Present(m_RenderFinishedSemaphores[m_AcquiredImageIndex]);
+            m_Swapchain->QueuePresent(m_RenderFinishedSemaphores[m_AcquiredImageIndex]);
         }
     }
 

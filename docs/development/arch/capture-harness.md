@@ -32,7 +32,8 @@ iteration against a warm editor.
 - `HarnessSpec::IsActive()` = a scene plus a capture or a benchmark request. Only then does App load the scene,
   size an offscreen window and create the harness objects.
 - The window is hidden and sized to `--width` x `--height` (default 1280 x 720). `--present` picks the present mode;
-  a benchmark defaults to Immediate.
+  a benchmark defaults to Immediate. `--present-sync` presents in the submitting frame instead of one frame late
+  (an A/B control, see frame-pipeline.md "Present").
 - `--log <path>` attaches a JSON log sink before any subsystem logs (it is parsed first in `App::App`) and flushes
   it after teardown.
 
