@@ -368,7 +368,12 @@ Four RG patterns surfaced during recent renderer work, worth knowing before addi
 > (per-view, `ViewResources`) + a Garlic `AllocateLargeTaggedDeviceLocal` node pool (16 B nodes
 > `{colorRGB9E5, depth24|alpha8, entityID, next}`, reserved tags `0xFFFFC000+`, freed on
 > resize/budget/release), cleared per frame, resolved by a fullscreen K-nearest insertion sort with
-> order-independent tail merge, composited `src=ONE dst=SRC_ALPHA`. Transparent shading deliberately
+> order-independent tail merge, composited `src=ONE dst=SRC_ALPHA`. Store cost is fragments x full forward shading
+> (Sponza's dirt decal: ~1.9M fragments over half the screen at 1440p), so the shared body skips work with no
+> colour contribution: a radiance-cache ray whose lobe weight is 0 (the diffuse ray of a metal), and a fragment whose
+> alpha rounds to 0 in the node's 8 bits. The skipped fragment writes no EntityID, so a fully transparent texel is not
+> pickable and a click selects what is behind it. The sorted path skips only an exact 0, so the two modes differ for
+> alpha in (0, 0.5/255). Transparent shading deliberately
 > consumes NO opaque-depth-coupled screen-space input — sun shadow is a per-fragment alpha-tested
 > rayQuery (the `material.slang` seam), point lights via the cluster loop,
 > fog via `FogAlongRay` at the fragment's depth (`common/froxel.slang`). **RT visibility is

@@ -70,9 +70,12 @@ float3 TraceSunShadow(float3 worldPos, float3 N)
 
 // Full transparent radiance: sun + clustered point lights + IBL + emission, fogged at the fragment's
 // depth. Discards below alphaCutoff (inside the decode). Returns straight alpha.
+// A zero-alpha fragment is discarded before lighting: no colour contribution, and not pickable (no EntityID write).
+// alpha8: the caller stores alpha as 8 bits (PPLL node), so zero means rounds to 0; otherwise exactly 0. The two
+// paths therefore differ for alpha in (0, 0.5/255): the sorted path still shades, blends and picks it.
 public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, float2 uv0, float2 uv1,
                                           float3 T, float3 B, float3 N, bool frontFacing,
-                                          float3 worldPos, float4 fragCoord, float4 vertexColor)
+                                          float3 worldPos, float4 fragCoord, float4 vertexColor, bool alpha8)
 {
     // Decode through the shared variant registry so a node-graph material renders its routing here
     // exactly as the RT hit does (material_bindings_rt twin); variant 0 = stock channel decode.
@@ -108,6 +111,13 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     if (shadeMode == 14u) return float4(mi.metallic.xxx, 1.0);     // Metallic
     if (shadeMode == 15u) return float4(mi.occlusion.xxx, 1.0);    // Occlusion
 
+    // Zero-coverage early out, the same alpha the end of this function returns (glass covers by its transmission).
+    // Sponza's dirt decal spans half the screen and ~7% of its fragments land here.
+    const float cov = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
+    if (!(mi.transmission > 0.0 && mi.metallic < 1.0)
+        && (alpha8 ? (saturate(cov) * 255.0 + 0.5 < 1.0) : (cov <= 0.0)))
+        discard;
+
     float3 V  = normalize(ubo.cameraPos - worldPos);
     float3 Lo = float3(0.0);
 
@@ -133,19 +143,27 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // TAA is the only filter of the ray terms.
     if (CacheFlag(CACHE_TRANSPARENT) && CacheFlag(CACHE_ON))
     {
+        // A lobe with zero weight (the diffuse of a metal) has a zero IBL term too, so either ray outcome adds
+        // exactly nothing: skip its ray. The specular ray draws no random numbers, so the skip moves no sample.
         uint seed = PcgHash(uint(fragCoord.x) ^ PcgHash(uint(fragCoord.y) ^ (ubo.geomTable.z * 2654435761u)));
         const float3 face = frontFacing ? normalize(N) : -normalize(N);
         float pdf; float3 L, Ls;
-        float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
-        const uint dr = RadianceAlongRay(worldPos, face, d, L);
-        if (dr != RAY_UNKNOWN)
-            color += surf.albedo * (surf.diffuseW * surf.baseScale * mi.occlusion) * (dr == RAY_CACHED ? L : SkyRadiance(d))
-                   - ibl.diffuseIBL;
-        float3 R = reflect(-V, nrm);
-        const uint sr = RadianceAlongRay(worldPos, face, R, Ls);
-        if (sr != RAY_UNKNOWN)
-            color += (sr == RAY_CACHED ? Ls : PrefilteredSky(R, mi.roughness) * ubo.iblIntensity) * ibl.envBRDF
-                   - ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
+        const float3 diffW = surf.albedo * (surf.diffuseW * surf.baseScale * mi.occlusion);
+        if (any(diffW != 0.0))
+        {
+            float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
+            const uint dr = RadianceAlongRay(worldPos, face, d, L);
+            if (dr != RAY_UNKNOWN)
+                color += diffW * (dr == RAY_CACHED ? L : SkyRadiance(d)) - ibl.diffuseIBL;
+        }
+        if (any(ibl.envBRDF != 0.0))
+        {
+            float3 R = reflect(-V, nrm);
+            const uint sr = RadianceAlongRay(worldPos, face, R, Ls);
+            if (sr != RAY_UNKNOWN)
+                color += (sr == RAY_CACHED ? Ls : PrefilteredSky(R, mi.roughness) * ubo.iblIntensity) * ibl.envBRDF
+                       - ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
+        }
     }
 
     // Per-fragment froxel fog at the fragment's depth (the fullscreen composite already fogged opaque).
@@ -164,7 +182,6 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // reference is the PathTrace oracle. see arch/rendering-pipeline.md
     // Base-colour alpha is coverage only in a blended render mode (the ray side's rule); glass routed here from an
     // opaque mode covers fully.
-    const float cov = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
     float alphaOut = cov;
     if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
     {

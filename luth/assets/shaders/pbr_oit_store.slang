@@ -30,7 +30,7 @@ struct VIn   // matches pbr.vert
 void main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Position)
 {
     float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1,
-                                           i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color);
+                                           i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, true);
 
     uint idx;
     oitNodes.InterlockedAdd(0u, 1u, idx);   // atomic count++ at byte offset 0
