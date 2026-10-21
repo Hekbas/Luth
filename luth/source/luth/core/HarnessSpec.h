@@ -104,6 +104,8 @@ namespace Luth
         // Benchmarks want Immediate: Mailbox couples frame pacing to the presentation engine, which
         // shows up as acquire stall rather than as the render work we are trying to measure.
         PresentMode presentMode = PresentMode::Default;
+        // --present-sync: present in the submitting frame instead of one frame late (A/B control for the deferral).
+        bool presentSync = false;
 
         // Half-resolution overrides for the RT channels (--half). -1 leaves the built-in default alone;
         // 0/1 force it. Exists so an A/B runs against one binary under one set of machine conditions,

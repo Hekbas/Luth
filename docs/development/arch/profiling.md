@@ -138,7 +138,8 @@ accessors the Profiler panel reads with no editor attached, and writes one JSON 
 - **Report:** config (engine version, build, present mode, `--half` flags, `validationErrors`), per-column
   mean/min/max, a CPU-/GPU-bound verdict (wall vs GPU span, the Profiler panel's 1.15x rule), geometry counters,
   and a VRAM ledger captured before teardown.
-- **A/B controls:** `--present` (a benchmark defaults to Immediate so pacing does not show up as acquire stall) and
+- **A/B controls:** `--present` (a benchmark defaults to Immediate so pacing does not show up as acquire stall),
+  `--present-sync` (present in the submitting frame, the pre-deferral behaviour) and
   `--half di|gi|refl|all` (half-resolution RT channels; naming any channel switches the others off).
 - `--timing <out.json>` records per-pass GPU ms and CPU stage times over the second half of a capture's warmup,
   so a quality run reports its own cost without turning into a `--bench` run.

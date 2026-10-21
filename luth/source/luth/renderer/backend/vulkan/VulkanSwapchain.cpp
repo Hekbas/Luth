@@ -55,6 +55,10 @@ namespace Luth
     void VulkanSwapchain::Recreate(u32 width, u32 height)
     {
         LH_PROFILE_MESSAGE(("Swapchain recreate " + std::to_string(width) + "x" + std::to_string(height)).c_str());
+        // The parked image belongs to the old swapchain: present it now so its renderFinished wait is consumed
+        // (an OUT_OF_DATE present still executes its semaphore waits). Its rebuild flag is moot: the rebuild is here.
+        FlushPendingPresent();
+        m_NeedsRebuild = false;
         vkDeviceWaitIdle(VulkanContext::Get().GetDevice());
         Cleanup();
         CreateSwapchain(width, height);
@@ -64,6 +68,8 @@ namespace Luth
     // Written once from App before Renderer::Init, read on every swapchain (re)create thereafter.
     static PresentMode s_PreferredPresentMode = PresentMode::Default;
     void VulkanSwapchain::SetPreferredPresentMode(PresentMode mode) { s_PreferredPresentMode = mode; }
+    static bool s_SyncPresent = false;
+    void VulkanSwapchain::SetSyncPresent(bool sync) { s_SyncPresent = sync; }
 
     static const char* PresentModeName(VkPresentModeKHR m)
     {
@@ -156,7 +162,8 @@ namespace Luth
         // not the frame timeline, becomes the binding constraint: every image is spoken for the moment
         // the CPU tries to run a frame ahead, so vkQueuePresentKHR blocks and the render fiber stalls
         // there instead of the pipeline absorbing the frame. see arch/frame-pipeline.md
-        uint32_t imageCount = std::max(capabilities.minImageCount + 1, MAX_FRAMES_IN_FLIGHT + 1);
+        // +2 over the minimum: the deferred present holds a second acquired image (see QueuePresent).
+        uint32_t imageCount = std::max(capabilities.minImageCount + 2, MAX_FRAMES_IN_FLIGHT + 1);
         if (capabilities.maxImageCount > 0 && imageCount > capabilities.maxImageCount) {
             imageCount = capabilities.maxImageCount;
         }
@@ -186,6 +193,8 @@ namespace Luth
         vkGetSwapchainImagesKHR(device, m_Swapchain, &imageCount, nullptr);
         m_Images.resize(imageCount);
         vkGetSwapchainImagesKHR(device, m_Swapchain, &imageCount, m_Images.data());
+        m_CanDefer = !s_SyncPresent && imageCount >= capabilities.minImageCount + 2;
+        if (!m_CanDefer) LH_LOG(Renderer, info, "Swapchain: present in the submitting frame (sync or too few images)");
     }
 
     void VulkanSwapchain::CreateImageViews()
@@ -256,7 +265,23 @@ namespace Luth
         return imageIndex;
     }
 
-    VkResult VulkanSwapchain::Present(VkSemaphore waitSemaphore)
+    void VulkanSwapchain::QueuePresent(VkSemaphore waitSemaphore)
+    {
+        FlushPendingPresent();   // normally a no-op: the first SubmitView of this frame already issued it
+        if (!m_CanDefer) { PresentImage(waitSemaphore, m_CurrentFrameIndex); return; }
+        m_PendingImage     = m_CurrentFrameIndex;
+        m_PendingSemaphore = waitSemaphore;
+    }
+
+    void VulkanSwapchain::FlushPendingPresent()
+    {
+        if (m_PendingImage == UINT32_MAX) return;
+        const u32 image = m_PendingImage;
+        m_PendingImage = UINT32_MAX;
+        PresentImage(m_PendingSemaphore, image);
+    }
+
+    VkResult VulkanSwapchain::PresentImage(VkSemaphore waitSemaphore, u32 imageIndex)
     {
         LH_PROFILE_FUNCTION();
 
@@ -268,7 +293,7 @@ namespace Luth
         VkSwapchainKHR swapChains[] = { m_Swapchain };
         presentInfo.swapchainCount = 1;
         presentInfo.pSwapchains = swapChains;
-        presentInfo.pImageIndices = &m_CurrentFrameIndex;
+        presentInfo.pImageIndices = &imageIndex;
 
         const auto presStart = std::chrono::high_resolution_clock::now();
         VkResult result = VulkanContext::Get().Present(presentInfo);

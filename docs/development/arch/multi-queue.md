@@ -76,7 +76,8 @@ Frame F, N views queued (typical N = 1 or 2):
   After last view's gB:
     m_LastGraphicsValuePerFrame[F % N] = lastGBSignal
     m_LastComputeValuePerFrame [F % N] = lastComputeSignalOrZero   // 0 sentinel
-    vkQueuePresentKHR waits on renderFinished[imageIdx].
+    the present (waits on renderFinished[imageIdx]) is parked; vkQueuePresentKHR runs just before the next frame's
+    first gA submit. see frame-pipeline.md "Present"
 ```
 
 Empty gA / gB / compute primaries are valid no-op submits. Per-view 3-submit means 3·N submits per frame (typical N = 2 → 6 submits, ~60–300 µs/frame Windows submit overhead, dwarfed by intra-frame compute-overlap gains).

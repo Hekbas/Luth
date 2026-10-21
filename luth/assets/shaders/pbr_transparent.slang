@@ -29,6 +29,6 @@ FOut main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Positi
     FOut o;
     o.entityID = i.entityID;
     o.color = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1,
-                                          i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color);
+                                          i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, false);
     return o;
 }
