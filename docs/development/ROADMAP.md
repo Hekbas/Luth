@@ -170,6 +170,7 @@
 | v3.29.3 | `material-import-contract` | glTF materials reach the renderer per spec: metal/rough factors multiply texels, normal scale and occlusion strength, IOR/transmission/clearcoat/specular import, per-texture samplers, no glTF name auto-bind, wider role inference, spec-gloss only when declared, `.mat` v3 migration, LuthShot engine-root lookup, Khronos `materials` gate suite. Closes #202 | 2026-12-11 |
 | v3.30.0 | `world-space-lighting` | Fidelity Phase 4: SHaRC-style spatial-hash radiance cache (scene-global, 64-bit CAS keys, fully rough radiance per face) with feedback feeds GI and reflection hits, rough specular and transparents; environment importance sampling with MIS at hits; ReSTIR GI NaN weights fixed. Gates: sealed boxes +1.0/+0.7/-5.1% (were -8/-23/-63), mirror 0.97, Dimitrescu 1.23 (cache off 1.44), cache 0.44 ms at 1080p. Closes #187 | 2026-12-11 |
 | v3.30.1 | `settled-wind` | Wind-deformable meshes stop paying for a pose that no longer changes: per-BLAS deform plan, deform, refit and TLAS rebuild skipped once settled, reset on wind or shader change, TLAS hash covers model and material slot. Sponza 1440p GPU time down 1.7 ms. Part of #197 | 2026-12-12 |
+| v3.30.2 | `render-overlap` | CPU recording overlaps the GPU: present runs one frame late, before the next first submit, with acquire semaphores advanced only on success; OIT store skips zero-weight cache rays and invisible fragments. 1440p wall time Sponza 52 to 37 ms, Bistro 54 to 44 ms. Part of #197 | 2026-12-12 |
 
 ---
 
