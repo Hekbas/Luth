@@ -59,6 +59,9 @@ namespace Luth::RG
         AsyncCompute = 1,
     };
 
+    // Which of the view's three primaries (QueueRecorders) a pass records into; assigned by Compile.
+    enum class QueueStream : u8 { GraphicsA, Compute, GraphicsB };
+
     enum class TextureFormat
     {
         RGBA8_Unorm,
