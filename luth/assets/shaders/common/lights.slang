@@ -77,6 +77,9 @@ uint64_t LightTableAddress(ByteAddressBuffer lb, uint at) { uint2 a = lb.Load2(a
 public LocalLightData LoadLocalLight(ByteAddressBuffer lb, uint j) { return lb.Load<LocalLightData>(k_HeaderBytes + j * k_LocalBytes); }
 public TriLightData   LoadTriLight(ByteAddressBuffer lb, uint j)
 {
+    // A raw pointer has no bounds: an index no table entry backs must read as a dark triangle, not as whatever
+    // memory follows.
+    if (j >= LightTriCount(lb)) return {};
     TriLightData t = ((TriLightData*)LightTableAddress(lb, 48u))[j];
     t.avgLe *= asfloat(lb.Load(64u));
     return t;
