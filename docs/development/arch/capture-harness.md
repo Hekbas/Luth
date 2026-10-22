@@ -45,8 +45,17 @@ iteration against a warm editor.
 | 1 | Capture, benchmark write or scene load failed, or a bad `--set` key |
 | 2 | Errors were logged (needs `--log`) |
 | 3 | Vulkan validation errors (`VulkanContext::ValidationErrorCount`): the run's numbers are void |
+| 4 | The scene names assets that do not exist (see [scene-ecs.md](scene-ecs.md) "Asset links"): void, raster and path tracer miss the same surfaces |
 
-Validation errors are counted after `Close`, so teardown errors count. Code 1 wins over 3, and 3 over 2.
+Validation errors are counted after `Close`, so teardown errors count. Code 1 wins over 3, 3 over 4, and 4
+over 2.
+
+### Read-only sources
+
+A harness run never writes under `assets/` (`AssetDatabase::SetSourcesReadOnly`). Imports still cook artifacts into
+`Library/`, but no `.mat`, sidecar, baked map or extracted clip is written, refreshed or deleted. A model whose import
+owed such a write logs a warning and stays un-keyed, so the editor imports it again. `--import` lifts the restriction,
+for a project whose models were never imported.
 
 ### Settings order
 
@@ -157,7 +166,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 
 | Script | Does |
 |---|---|
-| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, temporal, scenes, geometry) |
+| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, links, temporal, scenes, geometry) |
 | `furnace.ps1` | White-furnace raster-vs-path-tracer agreement; unoccluded fixtures gate, the roofed one is reported only |
 | `bench_ab.ps1` | Interleaved A/B frame benchmark of a reference build against this checkout, waiting for an idle GPU per run |
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
@@ -173,7 +182,13 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 - Another LuthShot or Luthien on the machine competes for the GPU and voids a run; `bench_ab.ps1` waits for an idle
   GPU and discards runs that saw a foreign process start.
 - Editor-contended numbers (control channel `gpu.timers`, the Profiler panel) are for iteration, not results.
-- Exit code 3 voids a run regardless of how the image looks.
+- Exit codes 3 and 4 void a run regardless of how the image looks.
+
+### Asset-link gates (`-Suites links`)
+
+A generated project (`make_link_fixtures.py`): a dead material, model and texture id each exit 4 with one error, a
+capture with a pending reimport leaves every file under `assets/` untouched, and 180k static emissive triangles add no
+render-stage time.
 
 ### Material-import gates (`-Suites materials`)
 

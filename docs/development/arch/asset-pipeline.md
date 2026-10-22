@@ -179,7 +179,8 @@ ready.
   - **Modified**: re-keys; a self-write token (`SuppressNextReimport`) is consumed here and only refreshes the key; an
     unchanged key is ignored; otherwise the artifact is deleted, `RequestReload` is called, the asset is marked dirty,
     and every bake that used it is queued again.
-  - **Deleted**: removes the artifact and the `.meta`, unregisters the UUID.
+  - **Deleted**: removes the artifact and the `.meta`, unregisters the UUID. A file that exists again by then was
+    replaced, not deleted, and is handled as Modified.
 - `.meta`-only edits are not observed (the watcher ignores `.meta`).
 - Change callbacks (`AddChangeCallback`) fire after the batch, outside the database lock (also from `IngestFile`). The
   editor turns them into `AssetChangedSignal` on the MainThread bus; physics stages dirty UUIDs.
@@ -199,6 +200,8 @@ check instead (see Binary Artifact Format). `EnsureImported` is the one gate eve
   source-side work (a rebake) under the same gate.
 - **Source generation.** `s_SourceGeneration` counts source changes per UUID; an import overtaken by a change cooks
   again (up to 4 attempts), so a stale artifact never survives.
+- **Read-only sources.** In a headless capture nothing is written beside the sources (see arch/capture-harness.md);
+  `ImportReport::Deferred` counts what an import still owes.
 - **Exceptions.** Importer exceptions are caught inside `EnsureImported`: a throw must not unwind across a fiber switch.
 - **Quiesce.** During a project switch or shutdown (`JobSystem::Quiesce`), `DropForQuiesce` drops loads and imports of
   project assets; engine-asset work completes. A dropped import leaves the artifact absent, so the asset is dirty again
@@ -255,6 +258,12 @@ creation is main thread only.
 
 ### Model import: texture resolution, bakes, side outputs
 
+- **Material ids** derive from the model's id and the material's name, so a reimport gives the same ids even when the
+  `.mat` files and sidecars are gone. A material the user moved or renamed keeps its id (the new file gets another). A
+  `.mat` on disk counts as existing whether or not the database has registered it.
+- **Textures stay in the project.** A source can name files by absolute path (FBX does), and the author's folder may
+  still exist. Such a file is used only when the project holds no copy of it, and then it is copied into
+  `<model>_Textures/`: an id minted for an outside file dies with the session, since the project scan never sees it.
 - **Texture resolution.** `ResolveTexturePath` (`importers/TextureResolver.h`) tries nine strategies, widening from
   exact-local (direct, filename in parent, common sibling dirs, recursive, extension swap, case-insensitive) to
   project-wide (exact filename, stem, fuzzy) through `ProjectTextureIndex`. `ConventionAutoBind` binds textures to a
@@ -262,6 +271,8 @@ creation is main thread only.
 - **Auto-bind rule.** `ConventionAutoBind` never runs on glTF (its bindings are explicit); elsewhere it needs the
   material's name in the texture stem (the model's name stands in only for a single-material model), and every binding
   it makes is listed in `ImportReport::AutoBound`.
+- **Base colour factor.** glTF multiplies it with the map. FBX and Collada connect the map in the colour's place, and a
+  name-bound map was unknown to the source, so both get factor 1. An OBJ `Kd` is kept unless it is black.
 - **glTF material keys.** Factors (multiplied with their maps in the decode), `KHR_materials_ior` -> `ior`,
   `_transmission` + `_volume` -> `transmission`, `thickness`, `thinWalled` (no volume = thin), `attenuation`,
   `_clearcoat` -> `clearcoat`, `clearcoat_roughness`, `_specular` -> `specular` (factor x colour luminance),
@@ -272,7 +283,8 @@ creation is main thread only.
 - **Samplers.** A glTF sampler is stamped into the texture's `.meta` (per-axis wrap, nearest/linear filters) once
   (`sampler_imported`; a later inspector edit survives reimport). Samplers are per image, so an image the source samples
   two ways gets a copy per extra sampler (`<stem>_s<key>` in `<model>_Textures/`).
-- **Report.** `ImportReport` lists unresolved and degraded textures; the editor's remap dialog reads it and re-runs the
+- **Report.** `ImportReport` lists unresolved and degraded textures, and the texture ids any of the model's materials
+  names that no asset has (`DeadId`); the editor's remap dialog reads it and re-runs the
   import with user-picked paths.
 - **Bakes.** `TextureBaker` packs separate roughness + metalness maps into one metal-rough map, or converts
   specular-glossiness to metal-rough. Each bake writes a real PNG beside the model and its recipe (`bake`) into the

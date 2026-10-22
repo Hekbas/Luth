@@ -399,7 +399,14 @@ Every panel derives from `Panel` (`Editor.h`) and splits its frame into a worker
 - Top-right search filters rows across all sections
 - Commits trigger `SaveSettings` + `ApplyPersistence` so camera/skybox propagate live
 
+### AssetLinksDialog: Missing Assets
+- Modal when a scene opens with ids no asset has (see arch/scene-ecs.md "Asset links"); Assets > Check Scene Links
+  opens it on demand
+- "Relink Materials" gives every renderer with a dead material its model's own one (`MaterialRelinkCommand`, undoable)
+
 ### TextureRemapDialog: Asset Import Helper
-- Modal triggered by `ImportReport` when texture discovery finds ambiguous candidates
+- Modal triggered by `ImportReport` when textures stay unresolved, texture ids a kept material names but no asset has
+  included; every import publishes a new report (`Serial`), so a second import of one model shows again
+- A file picked outside the project is copied into `<model>_Textures/`
 - Per-texture combo of detected candidates + browse fallback
 - Commits write to the model's `.meta` and trigger a reimport
