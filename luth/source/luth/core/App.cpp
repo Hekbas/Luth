@@ -19,6 +19,7 @@
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetDatabase.h"
 #include "luth/scene/Scene.h"
+#include "luth/scene/AssetLinks.h"
 #include "luth/scene/ModelReload.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/scene/systems/TransformSystem.h"
@@ -248,6 +249,8 @@ namespace Luth
         Image::Init();   // sets stb's global flip flag to 0; no other site touches it
 
         // Engine root + engine assets
+        // Before the first scan: even registering an asset can write a sidecar.
+        AssetDatabase::SetSourcesReadOnly(m_Harness.IsActive() && !m_Harness.importAssets);
         FileSystem::InitEngine(engineRoot);
         AssetManager::Init();
         AssetDatabase::InitEngine(FileSystem::EngineAssetsPath());
@@ -710,6 +713,11 @@ namespace Luth
             }
         }
 
+        // The image is real but not of this scene: part of it is drawn without its materials, and a comparison with
+        // the path tracer agrees because both miss them.
+        if (m_Harness.IsActive() && m_ExitCode == 0 && (m_DeadLinks || (m_ScreenshotHarness && m_ScreenshotHarness->SawDeadLinks())))
+            m_ExitCode = 4;
+
         // After Close so teardown errors are counted; the exit code is final once Run returns.
         if (m_JsonLog)
         {
@@ -909,23 +917,7 @@ namespace Luth
             LH_CORE_INFO("--set {}", assignment);
         }
 
-        // Deserializing only records UUIDs; AssetManager::GetAsset is a pure cache lookup and never
-        // triggers a load, so without this kick nothing the scene references ever streams in. The editor
-        // does the same walk in Editor::OpenScene.
-        auto view = m_Scene->GetAllEntitiesWith<Component::MeshRenderer>();
-        for (auto entity : view) {
-            const auto& mr = view.get<Component::MeshRenderer>(entity);
-            if (mr.ModelUUID.IsValid())
-                AssetManager::LoadAsync(mr.ModelUUID);
-            if (mr.MaterialUUID.IsValid()) {
-                auto mat = std::static_pointer_cast<Material>(AssetManager::LoadImmediate(mr.MaterialUUID));
-                if (mat) {
-                    for (const auto& mapInfo : mat->GetTextures())
-                        if (mapInfo.Uuid.IsValid())
-                            AssetManager::LoadAsync(mapInfo.Uuid);
-                }
-            }
-        }
+        m_DeadLinks = AssetLinks::LoadAndCheck(*m_Scene, scenePath.filename().string()).Any();
 
         LH_CORE_INFO("Scene loaded: '{}'", scenePath.string());
         return true;
@@ -980,6 +972,7 @@ namespace Luth
             else if (wantsValue(i, "--bench-frames")) m_Harness.benchFrames = toU32(argv[++i], m_Harness.benchFrames);
             else if (wantsValue(i, "--present")) m_Harness.presentMode = toPresent(argv[++i], m_Harness.presentMode);
             else if (std::strcmp(argv[i], "--present-sync") == 0) m_Harness.presentSync = true;
+            else if (std::strcmp(argv[i], "--import") == 0) m_Harness.importAssets = true;
             else if (wantsValue(i, "--wind"))   m_Harness.wind = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--fog"))    m_Harness.fog  = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--time-step")) m_Harness.timeStep = toF32(argv[++i], m_Harness.timeStep);

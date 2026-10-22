@@ -1,0 +1,108 @@
+"""A throwaway project for the asset-link gates (reference.ps1 -Suites links).
+
+  python make_link_fixtures.py <project dir>           write the project
+  python make_link_fixtures.py --refresh <project dir> ask the next import to rewrite the model's materials
+  python make_link_fixtures.py --state <project dir>   one hash over every file under assets/ (path, time, bytes)
+
+Scenes: glow (a 180k-triangle emissive ball, every link alive), dead_material, dead_model, dead_texture (an emissive
+map no asset has: the ball must not light up).
+"""
+import hashlib
+import json
+import math
+import os
+import sys
+
+N = 300
+MODEL = 'aaaaaaaa-0000-4000-9000-000000000001'
+GLOW, DARK = 'aaaaaaaa-0000-4000-9000-000000000002', 'aaaaaaaa-0000-4000-9000-000000000003'
+GONE = 'dddddddd-0000-4000-9000-00000000dead'
+NONE = '00000000-0000-0000-0000-000000000000'
+
+
+def write(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='\n') as f:
+        json.dump(obj, f, indent=1)
+
+
+def meta(root, rel, uuid, settings=None):
+    write(f'{root}/assets/{rel}.meta', {'dependencies': [], 'type_settings': settings or {}, 'uuid': uuid, 'version': 1})
+
+
+def ball(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='\n') as f:
+        f.write('mtllib ball.mtl\nusemtl Ball\n')
+        for i in range(N + 1):
+            for j in range(N):
+                t, p = math.pi * i / N, 2 * math.pi * j / N
+                f.write(f'v {math.sin(t) * math.cos(p):.6f} {math.cos(t):.6f} {math.sin(t) * math.sin(p):.6f}\n')
+        for i in range(N):
+            for j in range(N):
+                a, b = i * N + j + 1, i * N + (j + 1) % N + 1
+                f.write(f'f {a} {b} {b + N}\nf {a} {b + N} {a + N}\n')
+    with open(os.path.dirname(path) + '/ball.mtl', 'w', newline='\n') as f:
+        f.write('newmtl Ball\nKd 0.5 0.5 0.5\n')
+
+
+def material(root, name, uuid, textures):
+    write(f'{root}/assets/materials/{name}.mat', {
+        'version': 3, 'shader': '', 'render_mode': 0, 'color': [0.5, 0.5, 0.5, 1.0], 'metalness': 0.0, 'roughness': 0.6,
+        'emissive': [1.0, 1.0, 1.0, 2000.0], 'textures': textures})
+    meta(root, f'materials/{name}.mat', uuid)
+
+
+def scene(root, name, n, model, mat):
+    def at(z):
+        return {'position': [0.0, 0.0, z], 'rotation': [0.0, 0.0, 0.0], 'scale': [1.0, 1.0, 1.0]}
+    write(f'{root}/assets/scenes/{name}.luth', {
+        'version': 2,
+        'environment': {'sky': {'hdri': NONE, 'intensity': 1.0, 'rotation': 0.0, 'sunThreshold': 0.0},
+                        'exposure': {'ev100': 10.0}},
+        'entities': [
+            {'active': True, 'parent': '', 'tag': 'Camera', 'uuid': 'aaaaaaaa-0000-4000-9000-0000000000c1',
+             'transform': at(5.0),
+             'camera': {'farClip': 100.0, 'nearClip': 0.01, 'orthographicFar': 1.0, 'orthographicNear': -1.0,
+                        'orthographicSize': 10.0, 'projection': 0, 'verticalFOV': 55.0}},
+            {'active': True, 'parent': '', 'tag': 'Ball', 'uuid': 'aaaaaaaa-0000-4000-9000-0000000000b1',
+             'transform': at(0.0),
+             'meshRenderer': {'isSkinned': False, 'meshIndex': 0, 'modelUUID': model, 'materialUUID': mat}}]})
+    meta(root, f'scenes/{name}.luth', f'aaaaaaaa-0000-4000-9000-0000000000a{n}')
+
+
+def state(root):
+    h = hashlib.sha256()
+    for d, dirs, files in sorted(os.walk(f'{root}/assets')):
+        dirs.sort()
+        h.update(d.encode())
+        for name in sorted(files):
+            p = os.path.join(d, name)
+            h.update(f'{p}|{os.stat(p).st_mtime_ns}|'.encode())
+            h.update(open(p, 'rb').read())
+    return h.hexdigest()
+
+
+def main():
+    if sys.argv[1] == '--state':
+        print(state(sys.argv[2]))
+        return
+    if sys.argv[1] == '--refresh':
+        p = f'{sys.argv[2]}/assets/models/ball.obj.meta'
+        m = json.load(open(p))
+        m['type_settings']['refresh_materials_on_reimport'] = True
+        write(p, m)
+        return
+    root = sys.argv[1].replace('\\', '/')
+    write(f'{root}/Links.luthproj', {'name': 'Links', 'version': '0'})
+    ball(f'{root}/assets/models/ball.obj')
+    meta(root, 'models/ball.obj', MODEL)
+    material(root, 'glow', GLOW, [])
+    material(root, 'dark', DARK, [{'type': 7, 'useTexture': True, 'uv': 0, 'uuid': GONE}])
+    scene(root, 'glow', 1, MODEL, GLOW)
+    scene(root, 'dead_material', 2, MODEL, GONE)
+    scene(root, 'dead_model', 3, GONE, GLOW)
+    scene(root, 'dead_texture', 4, MODEL, DARK)
+
+
+main()

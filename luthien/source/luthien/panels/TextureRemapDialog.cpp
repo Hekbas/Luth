@@ -190,11 +190,12 @@ namespace Luth
             auto& entry = s_Report.Unresolved[i];
 
             // Register texture in AssetDatabase if not already known
-            UUID texUUID = AssetDatabase::GetUUID(texPath);
-            if (!texUUID.IsValid()) {
-                texUUID = MetaFile::Create(texPath, AssetType::Texture);
-                AssetDatabase::RegisterAsset(texPath, texUUID, AssetType::Texture);
-            }
+            // A pick outside the project comes in as a copy: its id would be dead on the next launch otherwise.
+            const fs::path modelDir = s_Report.ModelPath.parent_path();
+            if (!IsInsideProject(texPath, modelDir))
+                texPath = CopyIntoProject(texPath, modelDir / (s_Report.ModelPath.stem().string() + "_Textures"));
+            if (texPath.empty()) continue;
+            const UUID texUUID = AssetDatabase::GetOrCreateUUID(texPath, AssetType::Texture);
 
             // Patch the .mat JSON on disk
             if (!fs::exists(entry.MaterialPath)) continue;

@@ -24,6 +24,7 @@
 #include "luth/renderer/lighting/LightGatherer.h"
 #include "luth/scene/systems/LightingSystem.h"
 #include "luth/scene/SceneSerializer.h"
+#include "luth/scene/AssetLinks.h"
 #include "luth/scene/reflection/PropertyAccess.h"
 #include "luth/renderer/settings/RenderSettingsIO.h"
 #include "luth/renderer/material/Material.h"
@@ -940,11 +941,7 @@ namespace Luth
             LH_CORE_ERROR("ScreenshotHarness: cannot load '{}' mid-sequence", path);
             return false;
         }
-        for (auto [e, mr] : scene->Registry().view<MeshRenderer>().each())
-        {
-            if (mr.ModelUUID.IsValid()) AssetManager::LoadAsync(mr.ModelUUID);
-            if (mr.MaterialUUID.IsValid()) AssetManager::LoadImmediate(mr.MaterialUUID);
-        }
+        if (AssetLinks::LoadAndCheck(*scene, path).Any()) m_SawDeadLinks = true;
         return true;
     }
 

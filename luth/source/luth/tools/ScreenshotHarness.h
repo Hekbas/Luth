@@ -38,6 +38,7 @@ namespace Luth
         // True once the camera resolved and the view was resized to the requested size. FrameBenchmark
         // gates its measurement window on this so it never times frames rendered at the wrong size.
         bool IsResolved() const { return m_Resolved; }
+        bool SawDeadLinks() const { return m_SawDeadLinks; }   // in a scene loaded mid-sequence
 
         // Reads of the primary view's targets, shared with the editor control channel. Call where
         // CaptureIfReady runs (render stage done). HDR is pre-exposed linear RGBA32F; divide by preExposure
@@ -107,6 +108,7 @@ namespace Luth
         std::vector<i32> m_SeqProbeRun;  // scene probe: frames in the contiguous stamp run ending at the newest
         std::vector<u32> m_SeqPtSamples;
         bool LoadSceneForSequence(const std::string& path);
+        bool m_SawDeadLinks = false;
         i32  ReadSceneProbeRun();
         static bool ReadbackBuffer(VkBuffer buffer, u64 offset, u64 size, std::vector<u8>& out);
         bool m_SeqDone  = false;
