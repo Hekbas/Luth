@@ -77,6 +77,36 @@ namespace Luth
     static void ApplyBuiltinStyle(const char* name)           { ApplyStyleFile(EditorStyle::LoadBuiltin(name)); }
     static void ApplyStyleFromFile(const fs::path& path)      { ApplyStyleFile(EditorStyle::LoadFromFile(path)); }
 
+    // ---- ImGui Vulkan entry points ----
+    // The backend submits and presents popped-out windows itself, on the engine's graphics queue. These two
+    // replacements put that work behind VulkanContext's queue mutex. Its wait-idle calls (window resize, close, shutdown) are
+    // not covered: they run in the editor frame, when no stage is submitting.
+
+    static VKAPI_ATTR VkResult VKAPI_CALL ImGuiQueueSubmit(VkQueue queue, u32 count, const VkSubmitInfo* submits, VkFence fence)
+    {
+        LH_CORE_ASSERT(queue == VulkanContext::Get().GetGraphicsQueue() && count == 1, "Unexpected ImGui submit shape");
+
+        // The backend's UNDEFINED->COLOR transition has a TOP_OF_PIPE source, which its COLOR_ATTACHMENT_OUTPUT acquire
+        // wait does not gate (fixed upstream after 1.91.8). Same rule as our own swapchain. see arch/multi-queue.md
+        const std::vector<VkPipelineStageFlags> waitStages(submits->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        VkSubmitInfo info = *submits;
+        info.pWaitDstStageMask = waitStages.data();
+        return VulkanContext::Get().Submit(info, fence) ? VK_SUCCESS : VK_ERROR_UNKNOWN;
+    }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL ImGuiQueuePresent(VkQueue queue, const VkPresentInfoKHR* info)
+    {
+        LH_CORE_ASSERT(queue == VulkanContext::Get().GetGraphicsQueue(), "Unexpected ImGui present queue");
+        return VulkanContext::Get().Present(*info);
+    }
+
+    static PFN_vkVoidFunction LoadImGuiVulkanFunction(const char* name, void* instance)
+    {
+        if (std::strcmp(name, "vkQueueSubmit") == 0)     return reinterpret_cast<PFN_vkVoidFunction>(&ImGuiQueueSubmit);
+        if (std::strcmp(name, "vkQueuePresentKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&ImGuiQueuePresent);
+        return vkGetInstanceProcAddr(static_cast<VkInstance>(instance), name);
+    }
+
     static bool PendingIsPath(const std::string& s)
     {
         return s.find('/') != std::string::npos || s.find('\\') != std::string::npos
@@ -219,6 +249,8 @@ namespace Luth
             init_info.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
             init_info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapChainFormat;
 
+            if (!ImGui_ImplVulkan_LoadFunctions(LoadImGuiVulkanFunction, ctx.GetInstance()))
+                LH_LOG(Editor, critical, "ImGui Vulkan backend: missing entry points");
             ImGui_ImplVulkan_Init(&init_info);
             ImGui_ImplVulkan_CreateFontsTexture();
         }
