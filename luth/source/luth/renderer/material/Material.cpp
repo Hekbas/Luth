@@ -79,13 +79,16 @@ namespace Luth
         if (m_ThinWalled && m_GPUData.transmission > 0.0f) m_GPUData.flags |= (1u << 25);
     }
 
-    bool Material::HasDeadEmissiveMap() const
+    void Material::RefreshDeadEmissiveMap()
     {
-        if (!IsUseMapEnabled(MapType::Emissive)) return false;
+        m_DeadEmissiveMap = false;
+        if (!IsUseMapEnabled(MapType::Emissive)) return;
         for (const MapInfo& m : m_Maps)
             if (m.type == MapType::Emissive)
-                return m.Uuid.IsValid() && !AssetManager::GetAsset<Texture>(m.Uuid) && !AssetDatabase::Exists(m.Uuid);
-        return false;
+            {
+                m_DeadEmissiveMap = m.Uuid.IsValid() && !AssetManager::GetAsset<Texture>(m.Uuid) && !AssetDatabase::Exists(m.Uuid);
+                return;
+            }
     }
 
     GPUMaterialData Material::UploadData() const
@@ -397,6 +400,7 @@ namespace Luth
                                     json.value("occlusion_strength", 1.0f));
 
         m_Maps.clear();
+        TouchMaps();
         for (const auto& texJson : json["textures"]) {
             MapInfo tex;
             tex.type = static_cast<MapType>(texJson["type"].get<int>());

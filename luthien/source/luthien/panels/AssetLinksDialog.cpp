@@ -5,7 +5,10 @@
 #include "luthien/CommandHistory.h"
 #include "luthien/commands/AssetLinkCommands.h"
 #include "luthien/widgets/Icons.h"
+#include "luth/resources/AssetManager.h"
 #include "luth/scene/Scene.h"
+
+#include <utility>
 
 namespace Luth
 {
@@ -17,8 +20,17 @@ namespace Luth
         s_Pending = true;
     }
 
+    void AssetLinksDialog::CheckWhenLoaded(const std::string& sceneName) { s_CheckScene = sceneName; }
+
     void AssetLinksDialog::Draw()
     {
+        if (!s_CheckScene.empty() && !AssetManager::AnyLoading())
+        {
+            const std::string name = std::exchange(s_CheckScene, {});
+            if (auto scene = Editor::GetActiveScene())
+                if (const AssetLinks::Report links = AssetLinks::LoadAndCheck(*scene, name); links.Any()) Open(links);
+        }
+
         if (s_Pending && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         {
             ImGui::OpenPopup(k_ModalId);
@@ -52,7 +64,8 @@ namespace Luth
         {
             if (ImGui::Button("Relink Materials", ImVec2(150, 0)))
             {
-                if (auto scene = Editor::GetActiveScene())
+                // Play edits a simulation copy and takes no undo steps.
+                if (auto scene = Editor::GetActiveScene(); scene && !Editor::BlockedByPlay("Relink Materials"))
                 {
                     auto links = AssetLinks::PlanMaterialRepair(*scene);
                     const size_t n = links.size();

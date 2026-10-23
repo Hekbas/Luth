@@ -241,3 +241,160 @@ TEST_CASE("Asset links: with read-only sources an import writes nothing beside t
     CHECK(Snapshot(fresh.path) == before2);
     CHECK(ModelImporter::GetLastImportReport().Deferred > 0);
 }
+
+namespace
+{
+    std::string Bytes(const fs::path& p)
+    {
+        std::ifstream in(p, std::ios::binary);
+        std::stringstream ss; ss << in.rdbuf();
+        return ss.str();
+    }
+
+    void WriteBytes(const fs::path& p, const std::string& s)
+    {
+        std::ofstream out(p, std::ios::binary);
+        out.write(s.data(), (std::streamsize)s.size());
+    }
+
+    // Uncompressed 4x4 images: two of them always have the same size, whatever they show.
+    std::string Tga(char value)
+    {
+        std::string s(18, '\0');
+        s[2] = 2; s[12] = 4; s[14] = 4; s[16] = 24;
+        return s + std::string(4 * 4 * 3, value);
+    }
+    std::string Bmp(char value)
+    {
+        std::string s(54, '\0');
+        s[0] = 'B'; s[1] = 'M'; s[2] = 102; s[10] = 54; s[14] = 40; s[18] = 4; s[22] = 4; s[26] = 1; s[28] = 24; s[34] = 48;
+        return s + std::string(48, value);
+    }
+
+    fs::path BoundTexture(const fs::path& mat)
+    {
+        const nlohmann::json j = ReadJson(mat);
+        if (j["textures"].empty()) return {};
+        return AssetDatabase::GetMetadata(UUID::FromString(j["textures"][0]["uuid"].get<std::string>())).Path;
+    }
+
+    fs::path SampleModels()
+    {
+        return fs::path(__FILE__).parent_path().parent_path().parent_path() / "samples" / "assets" / "models";
+    }
+}
+
+TEST_CASE("Asset links: outside textures that share a file name each keep their own image [smoke]")
+{
+    TempDir dir("luth_links_same"), author("luth_links_same_author"), out("luth_links_same_out");
+    fs::create_directories(author.path / "a");
+    fs::create_directories(author.path / "b");
+    WriteBytes(author.path / "a" / "diffuse.tga", Tga(10));
+    WriteBytes(author.path / "b" / "diffuse.tga", Tga(90));
+    // Another model's texture of that name, in the same folder tree.
+    fs::create_directories(dir.path / "other_Textures");
+    WriteBytes(dir.path / "other_Textures" / "diffuse.tga", Tga(50));
+    AssetDatabase::GetOrCreateUUID(dir.path / "other_Textures" / "diffuse.tga", AssetType::Texture);
+
+    const fs::path src = WriteObj(dir.path, "Kd 1 1 1\nmap_Kd " + (author.path / "a" / "diffuse.tga").generic_string(),
+                                  "Kd 1 1 1\nmap_Kd " + (author.path / "b" / "diffuse.tga").generic_string());
+    Import(src, out.path / "a.luth");
+    const fs::path rock = dir.path / "scene_Materials" / "Rock.mat", plaster = dir.path / "scene_Materials" / "Plaster.mat";
+    const fs::path first = BoundTexture(rock), second = BoundTexture(plaster);
+    CHECK(Bytes(first) == Tga(10));
+    CHECK(Bytes(second) == Tga(90));
+
+    // A refreshing reimport finds the same copies again instead of piling up new ones.
+    SetImportSetting(src, "refresh_materials_on_reimport", true);
+    Import(src, out.path / "a.luth");
+    CHECK(BoundTexture(rock) == first);
+    CHECK(BoundTexture(plaster) == second);
+}
+
+TEST_CASE("Asset links: the model's own edited copy wins over the author's file [smoke]")
+{
+    TempDir dir("luth_links_edit"), author("luth_links_edit_author"), out("luth_links_edit_out");
+    WriteBytes(author.path / "skin.tga", Tga(10));
+    const fs::path src = WriteObj(dir.path, "Kd 1 1 1\nmap_Kd " + (author.path / "skin.tga").generic_string(), "Kd 1 1 1");
+    SetImportSetting(src, "refresh_materials_on_reimport", true);
+    Import(src, out.path / "a.luth");
+    WriteBytes(dir.path / "scene_Textures" / "skin.tga", Tga(77));
+    Import(src, out.path / "a.luth");
+    CHECK(Bytes(BoundTexture(dir.path / "scene_Materials" / "Rock.mat")) == Tga(77));
+}
+
+TEST_CASE("Asset links: only images come in from outside, in a format the project scan knows [smoke]")
+{
+    TempDir dir("luth_links_kind"), author("luth_links_kind_author"), out("luth_links_kind_out");
+    WriteText(author.path / "notes.txt", "private");
+    WriteText(author.path / "fake.png", "not an image");
+    const fs::path src = WriteObj(dir.path, "Kd 1 1 1\nmap_Kd " + (author.path / "notes.txt").generic_string(),
+                                  "Kd 1 1 1\nmap_Kd " + (author.path / "fake.png").generic_string());
+    SetImportSetting(src, "convention_auto_bind", false);
+    Import(src, out.path / "a.luth");
+    CHECK_FALSE(fs::exists(dir.path / "scene_Textures" / "notes.txt"));
+    CHECK_FALSE(fs::exists(dir.path / "scene_Textures" / "fake.png"));
+    CHECK(ModelImporter::GetLastImportReport().Unresolved.size() == 2);
+
+    // A format the scan does not register would be dead on the next launch, so it lands as one it does.
+    TempDir dir2("luth_links_kind2");
+    WriteBytes(author.path / "wall.bmp", Bmp(60));
+    const fs::path src2 = WriteObj(dir2.path, "Kd 1 1 1\nmap_Kd " + (author.path / "wall.bmp").generic_string(), "Kd 1 1 1");
+    Import(src2, out.path / "b.luth");
+    const fs::path bound = BoundTexture(dir2.path / "scene_Materials" / "Rock.mat");
+    CHECK(FileSystem::ClassifyFileType(bound) == AssetType::Texture);
+    const Image::LoadResult8 img = Image::Load(bound);
+    REQUIRE(img.valid);
+    CHECK(img.width == 4);
+    CHECK(img.pixels[0] == 60);
+}
+
+TEST_CASE("Asset links: a read-only import owes the clips that changed, not only the missing ones [smoke]")
+{
+    TempDir dir("luth_links_clips"), out("luth_links_clips_out");
+    fs::copy(SampleModels() / "Walking", dir.path / "Walking", fs::copy_options::recursive);
+    const fs::path src = dir.path / "Walking" / "Walking.fbx";
+    AssetDatabase::GetOrCreateUUID(src, AssetType::Model);
+    Import(src, out.path / "a.luth");   // every side file up to date
+
+    ReadOnlySources ro;
+    Import(src, out.path / "b.luth");
+    CHECK(ModelImporter::GetLastImportReport().Deferred == 0);
+
+    const fs::path clip = dir.path / "Walking" / "Walking_Animations" / "mixamo.com.anim";
+    REQUIRE(fs::exists(clip));
+    WriteBytes(clip, Bytes(clip) + "old");   // what an earlier version of the source left behind
+    const auto before = Snapshot(dir.path);
+    Import(src, out.path / "b.luth");
+    CHECK(ModelImporter::GetLastImportReport().Deferred == 1);
+    CHECK(Snapshot(dir.path) == before);
+}
+
+TEST_CASE("Asset links: the project scan gives an extracted file without a sidecar its derived id [smoke]")
+{
+    TempDir dir("luth_links_scan"), out("luth_links_scan_out");
+    struct ProjectGuard { ~ProjectGuard() { AssetDatabase::UnloadProject(); FileSystem::ClearProject(); } } guard;
+    FileSystem::SetProjectRoot(dir.path);
+    const fs::path models = FileSystem::AssetsPath() / "models";
+    const fs::path src = WriteObj(models, "Kd 0.8 0.8 0.8", "Kd 0.5 0.5 0.5");
+    Import(src, out.path / "a.luth");
+    const fs::path rock = models / "scene_Materials" / "Rock.mat";
+    const UUID id = AssetDatabase::GetUUID(rock);
+    REQUIRE(id.IsValid());
+
+    // A clone that lost its sidecars: the scan registers the .mat before any model import runs.
+    AssetDatabase::UnregisterAsset(id);
+    fs::remove(rock.string() + ".meta");
+    AssetDatabase::LoadProject(FileSystem::AssetsPath());
+    CHECK(AssetDatabase::GetUUID(rock) == id);
+
+    // Read-only: no sidecar can be written, and the id is still the same on every run.
+    const fs::path loose = models / "loose.mat";
+    fs::copy_file(rock, loose);
+    ReadOnlySources ro;
+    AssetDatabase::LoadProject(FileSystem::AssetsPath());
+    const UUID run1 = AssetDatabase::GetUUID(loose);
+    AssetDatabase::UnregisterAsset(run1);
+    AssetDatabase::LoadProject(FileSystem::AssetsPath());
+    CHECK(AssetDatabase::GetUUID(loose) == run1);
+}

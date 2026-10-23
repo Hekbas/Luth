@@ -682,7 +682,7 @@ namespace Luth
             if (m_FrameBenchmark)
             {
                 const bool ready = m_ScreenshotHarness && m_ScreenshotHarness->IsResolved()
-                                && !AssetManager::AnyLoading();
+                                && !AssetManager::AnyLoading() && m_ScreenshotHarness->LinksChecked();
                 if (m_FrameBenchmark->Sample(ready) && !m_TimingOnly) m_Running = false;
             }
 
@@ -715,8 +715,8 @@ namespace Luth
 
         // The image is real but not of this scene: part of it is drawn without its materials, and a comparison with
         // the path tracer agrees because both miss them.
-        if (m_Harness.IsActive() && m_ExitCode == 0 && (m_DeadLinks || (m_ScreenshotHarness && m_ScreenshotHarness->SawDeadLinks())))
-            m_ExitCode = 4;
+        if (m_Harness.IsActive() && m_ExitCode == 0 && m_ScreenshotHarness && m_ScreenshotHarness->SawDeadLinks())
+            m_ExitCode = 5;   // 4 is CrashHandler::FatalExitCode
 
         // After Close so teardown errors are counted; the exit code is final once Run returns.
         if (m_JsonLog)
@@ -917,7 +917,7 @@ namespace Luth
             LH_CORE_INFO("--set {}", assignment);
         }
 
-        m_DeadLinks = AssetLinks::LoadAndCheck(*m_Scene, scenePath.filename().string()).Any();
+        AssetLinks::Load(*m_Scene);   // the harness checks the links once everything has loaded
 
         LH_CORE_INFO("Scene loaded: '{}'", scenePath.string());
         return true;

@@ -115,6 +115,7 @@ TEST_CASE("EmissiveLightGatherer: an emissive map that does not exist lights not
     material->SetEmissiveColor(Vec3(1.0f));
     material->SetEmissiveStrength(10.0f);
     material->AddTexture({ UUID(), MapType::Emissive });   // an id no asset has
+    material->RefreshDeadEmissiveMap();
     AssetManager::Publish(materialId, material);
     AssetManager::Publish(modelId, std::make_shared<TriModel>(modelId, 0.0f, 1.0f));
 

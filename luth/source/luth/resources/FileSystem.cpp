@@ -41,6 +41,45 @@ namespace Luth
         EnsureBaseStructure();
     }
 
+    bool FileSystem::SameContent(const fs::path& a, const fs::path& b)
+    {
+        std::error_code ea, eb;
+        const auto na = fs::file_size(a, ea), nb = fs::file_size(b, eb);
+        if (ea || eb || na != nb) return false;
+        std::ifstream fa(a, std::ios::binary), fb(b, std::ios::binary);
+        if (!fa || !fb) return false;
+        std::vector<char> ba(1 << 20), bb(1 << 20);
+        for (u64 left = na; left > 0;)
+        {
+            const std::streamsize n = static_cast<std::streamsize>(std::min<u64>(left, ba.size()));
+            if (!fa.read(ba.data(), n) || !fb.read(bb.data(), n) || std::memcmp(ba.data(), bb.data(), (size_t)n) != 0)
+                return false;
+            left -= static_cast<u64>(n);
+        }
+        return true;
+    }
+
+    bool FileSystem::WriteTextAtomic(const fs::path& path, const std::string& text)
+    {
+        fs::path tmp = path;
+        tmp += ".tmp";
+        bool ok = false;
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            ok = out && out.write(text.data(), static_cast<std::streamsize>(text.size())) && out.flush();
+        }
+        std::error_code ec;
+        if (ok) fs::rename(tmp, path, ec);
+        if (!ok || ec)
+        {
+            std::error_code ignored;
+            fs::remove(tmp, ignored);
+            LH_LOG(Assets, error, "Cannot write '{}'", path.string());
+            return false;
+        }
+        return true;
+    }
+
     void FileSystem::ClearProject()
     {
         s_ProjectRoot.clear();

@@ -812,8 +812,8 @@ namespace Luth
             // Restore the editor camera to where this scene was last framed.
             RestoreSceneView(sceneUUID);
 
-            if (const AssetLinks::Report links = AssetLinks::LoadAndCheck(*s_ActiveScene, path.filename().string()); links.Any())
-                AssetLinksDialog::Open(links);
+            AssetLinks::Load(*s_ActiveScene);
+            AssetLinksDialog::CheckWhenLoaded(path.filename().string());
 
             // Surface a fresher autosave after a crash mid-edit on this scene. Covers auto-load
             // (OnProjectChanged) AND manual File > Open paths.

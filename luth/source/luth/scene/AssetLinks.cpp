@@ -43,6 +43,7 @@ namespace Luth::AssetLinks
         if (deadModels)    add(std::to_string(deadModels) + of + " name a model that does not exist");
         if (deadTextures)  add(std::to_string(texturedMaterials) + " material(s) name " + std::to_string(deadTextures)
                                + " texture(s) that do not exist");
+        if (failedLoads)   add(std::to_string(failedLoads) + " asset(s) exist but could not be loaded");
         if (deadSky)       add("the sky names an environment map that does not exist");
         return s;
     }
@@ -56,25 +57,28 @@ namespace Luth::AssetLinks
             if (first) it->second = IsDead(id);
             return it->second;
         };
-        std::unordered_set<UUID, UUIDHash> seen;
+        std::unordered_set<UUID, UUIDHash> seen, named;   // named: every live id the scene uses
         for (auto [e, mr] : scene.Registry().view<const MeshRenderer>().each())
         {
             ++r.renderers;
             if (isDead(mr.ModelUUID)) ++r.deadModels;
+            else if (mr.ModelUUID.IsValid()) named.insert(mr.ModelUUID);
             if (isDead(mr.MaterialUUID)) { ++r.deadMaterials; continue; }
             if (!mr.MaterialUUID.IsValid() || !seen.insert(mr.MaterialUUID).second) continue;
+            named.insert(mr.MaterialUUID);
             const auto mat = AssetManager::GetAsset<Material>(mr.MaterialUUID);
             if (!mat) continue;
             u32 n = 0;
-            for (const UUID& t : TexturesOf(*mat)) if (isDead(t)) ++n;
+            for (const UUID& t : TexturesOf(*mat)) { if (isDead(t)) ++n; else named.insert(t); }
             r.deadTextures += n;
             if (n) ++r.texturedMaterials;
         }
+        for (const UUID& id : named) if (AssetManager::LoadFailed(id) && !AssetManager::GetAsset<Asset>(id)) ++r.failedLoads;
         r.deadSky = isDead(scene.GetEnvironment().sky.hdri);
         return r;
     }
 
-    Report LoadAndCheck(Scene& scene, const std::string& name)
+    void Load(Scene& scene)
     {
         LH_PROFILE_FUNCTION();
         // GetAsset is a pure cache lookup, so without this walk nothing the scene names ever streams in.
@@ -89,6 +93,11 @@ namespace Luth::AssetLinks
                 for (const MapInfo& map : mat->GetTextures())
                     if (map.Uuid.IsValid() && AssetDatabase::Exists(map.Uuid)) AssetManager::LoadAsync(map.Uuid);
         }
+    }
+
+    Report LoadAndCheck(Scene& scene, const std::string& name)
+    {
+        Load(scene);
         const Report r = Check(scene);
         if (r.Any()) LH_LOG(Scene, error, "Scene '{}' has dead asset links: {}", name, r.Describe());
         return r;

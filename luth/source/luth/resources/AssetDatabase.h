@@ -99,6 +99,9 @@ namespace Luth
         static void SetSourcesReadOnly(bool readOnly) { s_SourcesReadOnly.store(readOnly, std::memory_order_relaxed); }
         static bool SourcesReadOnly() { return s_SourcesReadOnly.load(std::memory_order_relaxed); }
 
+        // Counts changes to the set of registered assets.
+        static u64 Revision() { return s_Revision.load(std::memory_order_acquire); }
+
         // Drops the saved artifact key, so the next project load imports the asset again.
         static void ForgetArtifactKey(UUID uuid);
 
@@ -128,6 +131,8 @@ namespace Luth
 
         // File watcher state
         static std::atomic<bool> s_SourcesReadOnly;
+        static std::atomic<u64>  s_Revision;
+        static UUID MintUUID_Unlocked(const std::filesystem::path& path, AssetType type, UUID minted = UUID::Invalid());
         static std::unique_ptr<FileWatcher> s_FileWatcher;
         static std::vector<std::pair<fs::path, FileWatcher::FileStatus>> s_PendingChanges;
         static std::mutex s_PendingMutex;

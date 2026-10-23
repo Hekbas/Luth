@@ -5,19 +5,32 @@
   python make_link_fixtures.py --state <project dir>   one hash over every file under assets/ (path, time, bytes)
 
 Scenes: glow (a 180k-triangle emissive ball, every link alive), dead_material, dead_model, dead_texture (an emissive
-map no asset has: the ball must not light up).
+map no asset has: the ball must not light up), broken_material (a truncated .mat), imported (a material only the
+model's first import makes).
 """
 import hashlib
 import json
 import math
 import os
 import sys
+import uuid
 
 N = 300
 MODEL = 'aaaaaaaa-0000-4000-9000-000000000001'
 GLOW, DARK = 'aaaaaaaa-0000-4000-9000-000000000002', 'aaaaaaaa-0000-4000-9000-000000000003'
 GONE = 'dddddddd-0000-4000-9000-00000000dead'
 NONE = '00000000-0000-0000-0000-000000000000'
+BROKEN = 'aaaaaaaa-0000-4000-9000-000000000004'
+
+
+def extracted_id(owner, name):
+    """MetaFile::Derive: the id a model import gives an extracted asset."""
+    def fnv(h):
+        for c in f'{owner}/{name}'.encode():
+            h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        return h
+    halves = [fnv(14695981039346656037), fnv(0x9E3779B97F4A7C15)]
+    return str(uuid.UUID(bytes=b''.join(h.to_bytes(8, 'little') for h in halves)))
 
 
 def write(path, obj):
@@ -99,6 +112,11 @@ def main():
     meta(root, 'models/ball.obj', MODEL)
     material(root, 'glow', GLOW, [])
     material(root, 'dark', DARK, [{'type': 7, 'useTexture': True, 'uv': 0, 'uuid': GONE}])
+    with open(f'{root}/assets/materials/broken.mat', 'w') as f:
+        f.write('{ "version": 3, "sha')
+    meta(root, 'materials/broken.mat', BROKEN)
+    scene(root, 'broken_material', 5, MODEL, BROKEN)
+    scene(root, 'imported', 6, MODEL, extracted_id(MODEL, 'material:Ball'))
     scene(root, 'glow', 1, MODEL, GLOW)
     scene(root, 'dead_material', 2, MODEL, GONE)
     scene(root, 'dead_model', 3, GONE, GLOW)

@@ -204,6 +204,19 @@ namespace Luth
         return true;
     }
 
+    // Only once nothing is loading: an import still running has not written its materials yet, and a model that cannot
+    // load is only known once it was tried. The check may request materials an import has just made, so the frame it
+    // runs in still counts as not ready.
+    bool ScreenshotHarness::LinksChecked()
+    {
+        if (m_LinksChecked) return true;
+        if (AssetManager::AnyLoading()) return false;
+        m_LinksChecked = true;
+        if (Scene* scene = SystemRegistry::GetScene())
+            m_SawDeadLinks = AssetLinks::LoadAndCheck(*scene, std::filesystem::path(m_Spec.scenePath).filename().string()).Any();
+        return false;
+    }
+
     bool ScreenshotHarness::CaptureIfReady()
     {
         if (m_Failed) return true;
@@ -230,6 +243,7 @@ namespace Luth
             m_SettleFrames = 0;
             return false;
         }
+        if (!LinksChecked()) return false;
         if (++m_SettleFrames <= 3) return false;
 
         // Warmup lets TAA, ReSTIR and the volumetric resolve accumulate; a frame-0 capture is pure noise.

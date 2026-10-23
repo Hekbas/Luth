@@ -81,7 +81,6 @@ namespace Luth
         // outlives the single frame a capture needs.
         std::unique_ptr<class FrameBenchmark>    m_FrameBenchmark;
         std::unique_ptr<class JsonLogSink>       m_JsonLog;
-        bool m_DeadLinks = false;   // the harness scene names assets that do not exist (exit 4)
         int  m_ExitCode = 0;
         bool m_ShotDone = false;
         bool m_TimingOnly = false;   // m_FrameBenchmark records --timing and never ends the run

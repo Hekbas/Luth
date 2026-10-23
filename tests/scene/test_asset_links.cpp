@@ -5,12 +5,15 @@
 #include "luth/core/diagnostics/Log.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
+#include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/scene/AssetLinks.h"
 #include "luth/scene/Components.h"
 #include "luth/scene/Entity.h"
 #include "luth/scene/Scene.h"
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -92,6 +95,25 @@ TEST_CASE("AssetLinks: dead ids are counted per kind, and an empty slot is not a
 
     scene.GetEnvironment().sky.hdri = UUID();
     CHECK(AssetLinks::Check(scene).deadSky);
+}
+
+TEST_CASE("AssetLinks: a registered asset that cannot be loaded is reported [smoke]")
+{
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "luth_links_truncated.mat";
+    { std::ofstream out(file); out << "{ \"version\": 3, \"sha"; }
+    const UUID broken;
+    AssetDatabase::RegisterAsset(file, broken, AssetType::Material);
+
+    Scene scene;
+    AddRenderer(scene, UUID::Invalid(), 0, broken);
+    const AssetLinks::Report r = AssetLinks::LoadAndCheck(scene, "test");
+    CHECK(r.deadMaterials == 0);
+    CHECK(r.failedLoads == 1);
+    CHECK(r.Any());
+
+    AssetDatabase::UnregisterAsset(broken);
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
 }
 
 TEST_CASE("AssetLinks: the repair gives each renderer its own mesh's material, and undoes [smoke]")

@@ -787,18 +787,13 @@ namespace Luth
 
     // ---- Importer Logic ----
 
-    // The id of an asset extracted from a model: FNV-1a over "<model uuid>/<name>", two seeds for the two halves. The
+    // The id of an asset extracted from a model (AssetDatabase derives the same one for a file it meets first). The
     // same model always extracts to the same ids, so scenes keep their links when the extracted files are lost.
     static UUID DerivedUUID(const fs::path& modelPath, const std::string& clipName)
     {
         const UUID model = AssetDatabase::GetUUID(modelPath);
         if (!model.IsValid()) return UUID::Invalid();
-        const std::string key = model.ToString() + "/" + clipName;
-        auto fnv = [&](u64 h) {
-            for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
-            return h;
-        };
-        return UUID(fnv(14695981039346656037ull), fnv(0x9E3779B97F4A7C15ull));
+        return MetaFile::Derive(model, clipName);
     }
 
     struct ImportContext {
@@ -817,6 +812,8 @@ namespace Luth
         ImportReport Report;
         // Project-wide texture lookup for widened resolution + convention auto-bind (built once per import).
         ProjectTextureIndex Index;
+        // Lowercased file names the source gives to several textures outside the project: no telling them by name.
+        std::unordered_set<std::string> SharedOutsideNames;
         // Sampler each texture was first stamped with in this import: samplers live per image, so a second
         // reference with a different sampler is reported instead of flipping the image's sampler back and forth.
         std::unordered_map<UUID, u32, UUIDHash> SamplerByTexture;
@@ -880,7 +877,7 @@ namespace Luth
             fs::path destPath = ctx.TextureDir / fileName;
 
             if (!fs::exists(destPath)) {
-                if (readOnly) continue;
+                if (readOnly) { ++ctx.Report.Deferred; continue; }
                 if (texture->mHeight == 0) {
                     // Compressed format (jpg/png), write directly
                     std::ofstream file(destPath, std::ios::binary);
@@ -1153,15 +1150,19 @@ namespace Luth
                     ctx.Report.Unresolved.push_back({ matName, matPath, pathStr, reportType });
                     return {};
                 }
-                if (r.Strategy == "external")
+                // Outside the project, or in a format the scan does not register: either way its id would be dead on
+                // the next launch.
+                if (r.Strategy == "external" || FileSystem::ClassifyFileType(r.ResolvedPath) != AssetType::Texture)
                 {
                     const fs::path outside = r.ResolvedPath;
-                    r.ResolvedPath = CopyIntoProject(outside, ctx.TextureDir);
+                    std::string name = outside.filename().string();
+                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                    r.ResolvedPath = AdoptTexture(outside, ctx.TextureDir, &ctx.Index, !ctx.SharedOutsideNames.contains(name));
                     if (r.ResolvedPath.empty()) {
                         ctx.Report.Unresolved.push_back({ matName, matPath, pathStr, reportType });
                         return {};
                     }
-                    LH_LOG(Assets, info, "ModelImporter: copied '{0}' into the project: {1}", outside.string(),
+                    LH_LOG(Assets, info, "ModelImporter: '{0}' is outside the project: using {1}", outside.string(),
                         r.ResolvedPath.string());
                 }
                 t.uuid = AssetDatabase::GetOrCreateUUID(r.ResolvedPath, AssetType::Texture);
@@ -1486,9 +1487,7 @@ namespace Luth
 
         if (!fs::exists(ctx.MaterialDir)) fs::create_directories(ctx.MaterialDir);
         
-        std::ofstream file(matPath);
-        file << matJson.dump(4);
-        file.close();
+        FileSystem::WriteTextAtomic(matPath, matJson.dump(4));
 
         // Refresh kept the original UUID + .meta so every reference stays valid; only the content was rewritten.
         // A genuinely new material mints its UUID + meta here.
@@ -1558,6 +1557,24 @@ namespace Luth
         ctx.Scene = scene;
 
         ProcessTextures(ctx);
+
+        {
+            std::unordered_map<std::string, std::string> outside;   // name -> the one file known by it
+            for (unsigned int m = 0; m < scene->mNumMaterials; ++m)
+                for (int t = 0; t <= AI_TEXTURE_TYPE_MAX; ++t)
+                {
+                    aiString path;
+                    if (scene->mMaterials[m]->GetTexture((aiTextureType)t, 0, &path) != AI_SUCCESS || path.C_Str()[0] == '*') continue;
+                    const fs::path file = source.parent_path() / path.C_Str();
+                    std::error_code ec;
+                    if (!fs::is_regular_file(file, ec) || IsInsideProject(file, source.parent_path())) continue;
+                    std::string name = file.filename().string();
+                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                    const std::string whole = fs::weakly_canonical(file, ec).string();
+                    const auto [it, first] = outside.try_emplace(name, whole);
+                    if (!first && it->second != whole) ctx.SharedOutsideNames.insert(name);
+                }
+        }
 
         // Build the project-wide texture index once (after embedded extraction, before materials resolve).
         ctx.Index.Build(source.parent_path());
@@ -1675,7 +1692,14 @@ namespace Luth
                     animData.Clip = clip;
                     if (AssetDatabase::SourcesReadOnly())
                     {
-                        if (!fs::exists(clipPath)) { ++deferredClips; continue; }
+                        // Cooked beside the artifact to compare: a clip the source has moved past is owed too.
+                        const fs::path fresh = destination.string() + ".clip";
+                        const bool current = AssetSerializer::SerializeAnimation(fresh, animData)
+                                          && FileSystem::SameContent(fresh, clipPath);
+                        std::error_code ec;
+                        fs::remove(fresh, ec);
+                        if (!current) ++deferredClips;
+                        if (!fs::exists(clipPath, ec)) continue;
                     }
                     else if (!AssetSerializer::SerializeAnimation(clipPath, animData)) {
                         LH_LOG(Assets, warn, "ModelImporter: Failed to write clip '{}'", clipPath.string());
@@ -1692,9 +1716,12 @@ namespace Luth
                 }
                 if (deferredClips > 0)
                 {
-                    LH_LOG(Assets, warn, "ModelImporter: '{}': {} animation clip(s) not extracted, the sources are "
-                           "read-only in this run", source.filename().string(), deferredClips);
+                    LH_LOG(Assets, warn, "ModelImporter: '{}': {} animation clip(s) missing or out of date, and the "
+                           "sources are read-only in this run", source.filename().string(), deferredClips);
                     AssetDatabase::ForgetArtifactKey(AssetDatabase::GetUUID(source));
+                    ctx.Report.Deferred += deferredClips;
+                    SpinLockGuard lock(s_ReportLock);
+                    s_LastImportReport.Deferred = ctx.Report.Deferred;
                 }
             }
         }

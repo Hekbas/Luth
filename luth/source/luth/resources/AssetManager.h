@@ -58,6 +58,8 @@ namespace Luth
         // True while any async load is still in flight. Lets an offline consumer wait for a fully
         // resident scene instead of capturing a half-streamed frame.
         static bool AnyLoading();
+        // The last attempt to load this registered asset failed. Main thread.
+        static bool LoadFailed(UUID handle) { return s_LoadFailures.contains(handle); }
 
         // Returns true if an importer is registered for this asset type
         static bool HasImporter(AssetType type);
@@ -178,6 +180,8 @@ namespace Luth
 
         static std::unordered_map<UUID, std::shared_ptr<Asset>, UUIDHash> s_Assets;
         static std::unordered_set<UUID, UUIDHash> s_LoadingAssets;
+        static inline std::unordered_set<UUID, UUIDHash> s_LoadFailures;   // main thread only
+        static void RefreshDeadMaps();
         static std::unordered_set<UUID, UUIDHash> s_ImportingAssets;
         static std::unordered_map<AssetType, std::unique_ptr<AssetImporter>> s_Importers;
 

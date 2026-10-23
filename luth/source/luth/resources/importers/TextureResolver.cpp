@@ -2,6 +2,7 @@
 #include "luth/resources/importers/TextureResolver.h"
 #include "luth/resources/importers/ProjectTextureIndex.h"
 #include "luth/resources/FileSystem.h"
+#include "luth/resources/Image.h"
 
 #include <algorithm>
 #include <cctype>
@@ -51,18 +52,66 @@ namespace Luth
             || IsUnder(file, FileSystem::EngineAssetsPath());
     }
 
+    // Larger than any texture the engine can use: such a file is not one.
+    static constexpr u64 k_MaxTextureBytes = 1ull << 30;
+
+    static bool IsImageFile(const fs::path& p)
+    {
+        const std::string ext = LowerAscii(p.extension().string());
+        if (ext == ".hdr" || ext == ".exr") return false;   // environments, not material maps
+        return std::find_if(std::begin(k_ImageExts), std::end(k_ImageExts),
+                            [&](const char* e) { return ext == e; }) != std::end(k_ImageExts);
+    }
+
+    // The name the copy gets: unchanged when the scan registers the format, else the same stem in one it does.
+    static std::string ProjectName(const fs::path& file)
+    {
+        if (FileSystem::ClassifyFileType(file) == AssetType::Texture) return file.filename().string();
+        return file.stem().string() + (LowerAscii(file.extension().string()) == ".jpeg" ? ".jpg" : ".png");
+    }
+
     fs::path CopyIntoProject(const fs::path& file, const fs::path& destDir)
     {
         std::error_code ec;
+        const u64 bytes = fs::file_size(file, ec);
+        if (ec || !IsImageFile(file) || bytes > k_MaxTextureBytes) return {};
+        const Image::LoadResult8 img = Image::Load(file);
+        if (!img.valid)
+        {
+            LH_LOG(Assets, warn, "'{}' is not an image the engine can read; not copied into the project", file.string());
+            return {};
+        }
+
+        // Staged under a name the scan ignores, so neither the watcher nor a crash sees a half-written texture.
         fs::create_directories(destDir, ec);
-        fs::path dest = destDir / file.filename();
+        const fs::path name = ProjectName(file);
+        const bool convert = name.extension() == ".png" && LowerAscii(file.extension().string()) != ".png";
+        const fs::path staged = destDir / (name.string() + ".tmp");
+        if (convert ? !Image::SavePng(staged, img.pixels.data(), img.width, img.height, 4u)
+                    : !fs::copy_file(file, staged, fs::copy_options::overwrite_existing, ec)) return {};
+
+        fs::path dest = destDir / name;
         for (int n = 1; fs::exists(dest, ec); ++n)
         {
-            if (fs::file_size(dest, ec) == fs::file_size(file, ec)) return dest;
-            dest = destDir / (file.stem().string() + "_" + std::to_string(n) + file.extension().string());
+            if (FileSystem::SameContent(dest, staged)) { fs::remove(staged, ec); return dest; }
+            dest = destDir / (name.stem().string() + "_" + std::to_string(n) + name.extension().string());
         }
-        fs::copy_file(file, dest, ec);
-        return ec ? fs::path{} : dest;
+        fs::rename(staged, dest, ec);
+        if (!ec) return dest;
+        fs::remove(staged, ec);
+        return {};
+    }
+
+    fs::path AdoptTexture(const fs::path& file, const fs::path& textureDir, const ProjectTextureIndex* index,
+                          bool nameIsUnique)
+    {
+        std::error_code ec;
+        const fs::path own = textureDir / ProjectName(file);
+        if (nameIsUnique && fs::is_regular_file(own, ec)) return own;
+        if (index)
+            for (const fs::path& p : index->FindAllByFilename(file.filename().string(), textureDir.parent_path()))
+                if (FileSystem::ClassifyFileType(p) == AssetType::Texture && FileSystem::SameContent(p, file)) return p;
+        return CopyIntoProject(file, textureDir);
     }
 
     ResolveResult ResolveTexturePath(const fs::path& modelDir, const std::string& assimpPath,
@@ -81,6 +130,9 @@ namespace Luth
             fs::path candidate = modelDir / assimpPath;
             if (fs::exists(candidate) && IsInsideProject(candidate, modelDir))
                 return { candidate, "direct" };
+            std::error_code ec;
+            if (IsImageFile(candidate) && fs::is_regular_file(candidate, ec))
+                return { candidate, "external" };
         }
 
         // Strategy 2: filename only, in model directory
@@ -157,12 +209,6 @@ namespace Luth
         {
             if (fs::path p = index->FindByFilename(filename, modelDir); !p.empty())
                 return { p, "index_filename" };
-        }
-        // The exact file, but outside the project: better than a guess by similarity, worse than any project copy.
-        if (std::error_code ec; fs::is_regular_file(modelDir / assimpPath, ec))
-            return { modelDir / assimpPath, "external" };
-        if (index && !index->Empty())
-        {
             if (fs::path p = index->FindByStem(assimp.stem().string(), modelDir); !p.empty())
                 return { p, "index_stem" };
             std::string matched;

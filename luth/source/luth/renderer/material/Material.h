@@ -175,9 +175,10 @@ namespace Luth
         const std::vector<u32>& GetGraphTexParams() const { return m_GraphTexParams; }
 
         // Map management
-        void AddTexture(const MapInfo& texture) { m_Maps.push_back(texture); }
+        void AddTexture(const MapInfo& texture) { m_Maps.push_back(texture); TouchMaps(); }
         
         void SetTexture(const MapInfo& texture) {
+            TouchMaps();
             bool found = false;
             for (auto& map : m_Maps) {
                 if (map.type == texture.type) {
@@ -199,6 +200,7 @@ namespace Luth
         }
 
         void EnableUseMap(MapType type, bool enable) {
+            TouchMaps();
             for (auto& tex : m_Maps) {
                 if (tex.type == type) tex.useMap = enable;
             }
@@ -342,7 +344,11 @@ namespace Luth
         const GPUMaterialData& GetGPUData() const { return m_GPUData; }
         // True when the emissive slot samples a texture no asset in the database has. Such a surface emits nothing:
         // the factor alone (usually white) would turn the whole mesh into a lamp.
-        bool HasDeadEmissiveMap() const;
+        // A cached answer: the frame path must not take the asset database's lock. RefreshDeadEmissiveMap updates it
+        // on the main thread between stages (AssetManager::Update), when MapRevision or the database changed.
+        bool HasDeadEmissiveMap() const { return m_DeadEmissiveMap; }
+        void RefreshDeadEmissiveMap();
+        static u64 MapRevision() { return s_MapRevision.load(std::memory_order_acquire); }
         // The record the GPU reads: GetGPUData with a dead emissive map's glow removed.
         GPUMaterialData UploadData() const;
         void UpdateGPUData(); // Updates m_GPUData from internal state/maps
@@ -379,6 +385,9 @@ namespace Luth
         nlohmann::json m_CachedUniformJSON;
 
         std::vector<MapInfo> m_Maps;
+        bool m_DeadEmissiveMap = false;
+        static void TouchMaps() { s_MapRevision.fetch_add(1, std::memory_order_release); }
+        static inline std::atomic<u64> s_MapRevision{ 0 };
 
         GPUMaterialData m_GPUData;
 
