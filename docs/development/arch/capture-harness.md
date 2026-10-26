@@ -45,16 +45,19 @@ iteration against a warm editor.
 | 1 | Capture, benchmark write or scene load failed, or a bad `--set` key |
 | 2 | Errors were logged (needs `--log`) |
 | 3 | Vulkan validation errors (`VulkanContext::ValidationErrorCount`): the run's numbers are void |
-| 4 | The scene names assets that do not exist (see [scene-ecs.md](scene-ecs.md) "Asset links"): void, raster and path tracer miss the same surfaces |
+| 4 | Crash: assert, abort or unhandled exception (`CrashHandler::FatalExitCode`) |
+| 5 | The scene names assets that do not exist or cannot be loaded (see [scene-ecs.md](scene-ecs.md) "Asset links"): void, raster and path tracer miss the same surfaces |
 
-Validation errors are counted after `Close`, so teardown errors count. Code 1 wins over 3, 3 over 4, and 4
-over 2.
+Validation errors are counted after `Close`, so teardown errors count. Code 1 wins over 3, 3 over 5, and 5
+over 2; a crash ends the process with 4.
 
 ### Read-only sources
 
 A harness run never writes under `assets/` (`AssetDatabase::SetSourcesReadOnly`). Imports still cook artifacts into
-`Library/`, but no `.mat`, sidecar, baked map or extracted clip is written, refreshed or deleted. A model whose import
-owed such a write logs a warning and stays un-keyed, so the editor imports it again. `--import` lifts the restriction,
+`Library/`, but no `.mat`, sidecar, baked map or extracted clip is written, refreshed or deleted. When an import owes such a
+write (a missing or refreshed `.mat`, an embedded texture, a clip that is missing or no longer matches the source) it
+logs a warning and drops the model's saved artifact key, so every later load imports the model again until one that
+may write has. A file without a sidecar gets an id derived from its path, the same on every run. `--import` lifts the restriction,
 for a project whose models were never imported.
 
 ### Settings order
@@ -182,12 +185,13 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 - Another LuthShot or Luthien on the machine competes for the GPU and voids a run; `bench_ab.ps1` waits for an idle
   GPU and discards runs that saw a foreign process start.
 - Editor-contended numbers (control channel `gpu.timers`, the Profiler panel) are for iteration, not results.
-- Exit codes 3 and 4 void a run regardless of how the image looks.
+- Exit codes 3, 4 and 5 void a run regardless of how the image looks.
 
 ### Asset-link gates (`-Suites links`)
 
-A generated project (`make_link_fixtures.py`): a dead material, model and texture id each exit 4 with one error, a
-capture with a pending reimport leaves every file under `assets/` untouched, and 180k static emissive triangles add no
+A generated project (`make_link_fixtures.py`): a dead material, model and texture id and a truncated `.mat` each exit 5
+with one error, a first `--import` run waits for the materials it makes, a capture with a pending reimport leaves every
+file under `assets/` untouched and the reimport pending, and 180k static emissive triangles add no
 render-stage time.
 
 ### Material-import gates (`-Suites materials`)

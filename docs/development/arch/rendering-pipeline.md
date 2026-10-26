@@ -718,7 +718,9 @@ Code: `lighting/LightGatherer.{h,cpp}`, `lighting/LightSlotTable.h`, `lighting/E
 - invariant: mapped GPU memory is write-combined. Build a record on the stack and store it whole; a `*=` through the
   mapped pointer reads it back uncached (it cost 600 ms per frame on 180k triangles).
 - An emissive map whose id no asset has emits nothing, on the surface (`Material::UploadData`) and as a light
-  (`IsEmissiveLightMaterial`): its factor alone is usually white and would light a whole mesh.
+  (`IsEmissiveLightMaterial`): its factor alone is usually white and would light a whole mesh. Both read a flag that
+  `AssetManager::Update` refreshes between stages when the database or a material's maps changed, so the frame path
+  never takes the database lock.
   The same region feeds LightAssign, Set 3 b0, the RT Set 1 and the fog inject.
 - `FogVolumeGatherer` packs Box and Sphere `FogVolumeData` (112 B) into a per-frame SSBO for the inject pass.
 

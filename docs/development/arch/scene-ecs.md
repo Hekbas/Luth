@@ -246,13 +246,15 @@ The engine's camera-to-view step. `CameraSystem::ResolveView(registry, out, aspe
 A scene names models, materials and textures by id. An id no asset has draws plain white in raster and in the path
 tracer alike, so no raster-versus-reference gate can notice it.
 
-- **`LoadAndCheck(scene, name)`** runs on every scene open (`App::LoadScene`, a harness sequence's `scene:` event,
-  `Editor::OpenScene`). It requests the scene's assets, then logs **one** error with counts: renderers with a dead
-  material or model id, materials that name dead texture ids, a dead sky. LuthShot turns it into exit code 4 (see
-  arch/capture-harness.md).
+- **`Load(scene)`** requests the scene's assets on every open (`App::LoadScene`, `Editor::OpenScene`).
+- **`LoadAndCheck(scene, name)`** runs once nothing is loading (an import still running has not written its materials
+  yet) and logs **one** error with counts: renderers with a dead material or model id, materials that name dead texture
+  ids, assets that exist but could not be loaded (`AssetManager::LoadFailed`), a dead sky. LuthShot turns it into exit
+  code 5 (see arch/capture-harness.md).
 - **Repair.** `PlanMaterialRepair` gives each renderer with a dead material its mesh's own material from the model
   (`ModelReload::DefaultMaterial`); a live override is never touched. The editor shows the count in a "Missing assets"
-  dialog (on open, or Assets > Check Scene Links) and applies the plan as one undo step (`MaterialRelinkCommand`).
+  dialog (on open, or Assets > Check Scene Links) and applies the plan as one undo step (`MaterialRelinkCommand`), not during
+  Play.
 
 ## Component Registry (`scene/reflection/`)
 

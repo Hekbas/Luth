@@ -258,12 +258,18 @@ creation is main thread only.
 
 ### Model import: texture resolution, bakes, side outputs
 
-- **Material ids** derive from the model's id and the material's name, so a reimport gives the same ids even when the
-  `.mat` files and sidecars are gone. A material the user moved or renamed keeps its id (the new file gets another). A
-  `.mat` on disk counts as existing whether or not the database has registered it.
+- **Extracted ids** (`.mat`, `.anim`) derive from the model's id and the file's name (`MetaFile::Derive`), whoever meets
+  the file first: the import, the project scan or the watcher. Losing the files and sidecars therefore gives the same ids
+  back. That holds for files first made this way; one that already had a random id keeps it in its sidecar, and loses it
+  with the sidecar. A file the user moved or renamed keeps its id (a new file in its place gets another), and two models
+  sharing a stem in one folder make the scan fall back to a random id. A `.mat` on disk counts as existing whether or not
+  the database has registered it.
 - **Textures stay in the project.** A source can name files by absolute path (FBX does), and the author's folder may
-  still exist. Such a file is used only when the project holds no copy of it, and then it is copied into
-  `<model>_Textures/`: an id minted for an outside file dies with the session, since the project scan never sees it.
+  still exist. An id minted there dies with the session, since the project scan never sees the file. `AdoptTexture` finds
+  the project file that stands for it: the model's own copy in `<model>_Textures/` by name (an edit to it survives), a
+  same-named project texture with the same bytes, else a new copy. Names alone never match across folders, and when the
+  model names several outside files alike, every one goes by content. Only a file that decodes as an image comes in, and
+  a format the scan does not register (`.bmp`, `.psd`) becomes a PNG.
 - **Texture resolution.** `ResolveTexturePath` (`importers/TextureResolver.h`) tries nine strategies, widening from
   exact-local (direct, filename in parent, common sibling dirs, recursive, extension swap, case-insensitive) to
   project-wide (exact filename, stem, fuzzy) through `ProjectTextureIndex`. `ConventionAutoBind` binds textures to a
