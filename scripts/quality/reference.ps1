@@ -642,12 +642,6 @@ if ($Suites -contains 'links') {
     $c = Shot-Link 'imported' @('--frames', '8', '--shot', "$Out\links_import.png", '--import')
     $mats = @(Get-ChildItem (Join-Path $lp 'assets\models\ball_Materials') -Filter *.mat -ErrorAction SilentlyContinue).Count
     Add-Row 'links' 'live links, --import' 'exit / materials written' "$c / $mats" '0 / >=1' $(if ($c -eq 0 -and $mats -ge 1) { 'PASS' } else { 'FAIL' })
-    foreach ($s in 'dead_material', 'dead_model', 'dead_texture', 'broken_material') {
-        $c = Shot-Link $s @('--frames', '8', '--shot', "$Out\links_$s.png")
-        $said = @(Select-String -Path "$Out\links_$s.log" -Pattern 'has dead asset links').Count
-        Add-Row 'links' $s 'exit / errors logged' "$c / $said" '5 / 1' $(if ($c -eq 5 -and $said -eq 1) { 'PASS' } else { 'FAIL' })
-    }
-
     # A model import with a pending material rewrite, the state that once let a capture edit the project.
     & python $mk --refresh $lp
     $before = & python $mk --state $lp
@@ -668,6 +662,13 @@ if ($Suites -contains 'links') {
     }
     $d = $ms['true'] - $ms['false']
     Add-Row 'links' '180k static emissive triangles' "render stage ms over off ($Config)" ([math]::Round($d, 2)) '<=2.0' (Status-For $c ($d -le 2.0)) ("on {0:N2}, off {1:N2}" -f $ms['true'], $ms['false'])
+    foreach ($s in 'dead_material', 'dead_model', 'dead_texture', 'broken_material') {
+        if ($s -eq 'broken_material') { & python $mk --broken $lp }
+        $c = Shot-Link $s @('--frames', '8', '--shot', "$Out\links_$s.png")
+        $said = @(Select-String -Path "$Out\links_$s.log" -Pattern 'has dead asset links').Count
+        Add-Row 'links' $s 'exit / errors logged' "$c / $said" '5 / 1' $(if ($c -eq 5 -and $said -eq 1) { 'PASS' } else { 'FAIL' })
+    }
+
     Remove-Item -Recurse -Force $lp
 }
 

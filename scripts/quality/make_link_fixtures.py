@@ -2,6 +2,7 @@
 
   python make_link_fixtures.py <project dir>           write the project
   python make_link_fixtures.py --refresh <project dir> ask the next import to rewrite the model's materials
+  python make_link_fixtures.py --broken <project dir>  add the truncated .mat (every later run logs its import error)
   python make_link_fixtures.py --state <project dir>   one hash over every file under assets/ (path, time, bytes)
 
 Scenes: glow (a 180k-triangle emissive ball, every link alive), dead_material, dead_model, dead_texture (an emissive
@@ -106,15 +107,17 @@ def main():
         m['type_settings']['refresh_materials_on_reimport'] = True
         write(p, m)
         return
+    if sys.argv[1] == '--broken':
+        with open(f'{sys.argv[2]}/assets/materials/broken.mat', 'w') as f:
+            f.write('{ "version": 3, "sha')
+        meta(sys.argv[2], 'materials/broken.mat', BROKEN)
+        return
     root = sys.argv[1].replace('\\', '/')
     write(f'{root}/Links.luthproj', {'name': 'Links', 'version': '0'})
     ball(f'{root}/assets/models/ball.obj')
     meta(root, 'models/ball.obj', MODEL)
     material(root, 'glow', GLOW, [])
     material(root, 'dark', DARK, [{'type': 7, 'useTexture': True, 'uv': 0, 'uuid': GONE}])
-    with open(f'{root}/assets/materials/broken.mat', 'w') as f:
-        f.write('{ "version": 3, "sha')
-    meta(root, 'materials/broken.mat', BROKEN)
     scene(root, 'broken_material', 5, MODEL, BROKEN)
     scene(root, 'imported', 6, MODEL, extracted_id(MODEL, 'material:Ball'))
     scene(root, 'glow', 1, MODEL, GLOW)
