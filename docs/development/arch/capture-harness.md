@@ -182,3 +182,8 @@ factor x metal-rough map (a factor-0 probe zeroes the metallic debug view), tang
 gradients), per-axis samplers, IOR and `KHR_materials_specular`, clearcoat, the emissive-strength ladder and the
 alpha-cutoff edge in both tiers. `qa_blend_coverage` (make_blend_fixtures.py) is the closed form for blending: a black
 panel of alpha a passes 1 - a of an emissive backdrop, raster and path tracer alike.
+
+Seven more boards run in both tiers under the uniform environment alone: mirrored instances (`NegativeScaleTest`),
+vertex colour, texture encoding, `specularFactor` 0, thin-walled and IOR 1 spheres, the base-colour tint of closed glass
+and Beer-Lambert over block size and node scale. Each gate is a ratio on the board itself or the furnace bound (nothing
+passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs.

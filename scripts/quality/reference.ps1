@@ -642,6 +642,10 @@ if ($Suites -contains 'materials') {
         return @($j.rois | ForEach-Object { , @($_.meanRgb) })
     }
     function Lum($c) { return 0.2126 * $c[0] + 0.7152 * $c[1] + 0.0722 * $c[2] }
+    function Worst-Channel($c, $ref) {   # largest channel difference over the reference's brightest channel
+        $peak = [math]::Max([math]::Max($ref[0], [math]::Max($ref[1], $ref[2])), 1e-9)
+        return (0..2 | ForEach-Object { [math]::Abs($c[$_] - $ref[$_]) } | Measure-Object -Maximum).Maximum / $peak
+    }
 
     # Factor x texture: the probe is the tangent-test material with metallic factor 0 over a map with metal in B.
     $p = Shot-Mat 'factor_probe' 'khronos_FactorProbe' ($cam + @('--shade', '14', '--frames', '16'))
@@ -677,6 +681,12 @@ if ($Suites -contains 'materials') {
         $d = [math]::Abs([math]::Log(($s[0][1] / [math]::Max($s[0][0], 1e-9)) / ($s[1][1] / [math]::Max($s[1][0], 1e-9))))
         Add-Row 'materials' "sampler $k (TextureSettingsTest)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $t.Code ($d -lt 0.25)) 'red X = the sampler was not imported'
     }
+    # At native scale and under the sky alone: the traced light of an opaque back face, 0.1 m in front of another plane
+    # (the shrunk scene above hides that gap inside the ray-origin offset).
+    $t = Shot-Mat 'double_sided' 'khronos_TextureSettingsTest_native' @('--camera', '0,0,28.0893,0,0,0,30', '--frames', '32', '--set', 'renderMode=0')
+    $s = Rgb $t.File @('0.521,0.358,0.018', '0.630,0.358,0.018')
+    $d = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+    Add-Row 'materials' 'double-sided back face (TextureSettingsTest)' 'test/pass lum' ([math]::Round($d, 3)) '1+/-0.15' (Status-For $t.Code ([math]::Abs($d - 1) -le 0.15)) 'dark = opaque back faces missing from the prepass and the slim G-buffer'
 
     # IOR + KHR_materials_specular on black dielectrics (reflection only): IOR 1 reflects nothing; specular 0.25 is a quarter of 1.
     $i = Shot-Mat 'ior' 'khronos_IORTestGrid' ($cam + @('--frames', '64', '--set', 'renderMode=0'))
@@ -708,6 +718,65 @@ if ($Suites -contains 'materials') {
             $above = $s[0][1] / [math]::Max($s[0][0], 1e-9); $below = $s[1][1] / [math]::Max($s[1][0], 1e-9)
             Add-Row 'materials' ("alpha cutoff {0} ({1})" -f $cut.C, $mode) 'G/R above | below arrow' ('{0:N2} | {1:N2}' -f $above, $below) '<1.1 | >1.3' (Status-For $ab.Code ($above -lt 1.1 -and $below -gt 1.3)) 'mask edge at the glTF alphaCutoff'
         }
+    }
+
+    # Feature boards lit by the uniform environment alone, so each gate is a ratio on the board or the furnace bound.
+    $fc = @{ NegativeScaleTest = '0,0,18.14809,0,0,0,30'; VertexColorTest = '0,0,3.99525,0,0,0,30'; SpecularTest = '0,0,1.72318,0,0,0,30'
+             TextureEncodingTest = '0,0,24.79584,0,0,0,30'; TransmissionThinwallTestGrid = '0,0,29.06013,0,0,0,30'
+             TransmissionRoughnessTest = '0,0,3.23198,0,0,0,30'; AttenuationTest = '6.25847,8.34463,41.72316,0,0,0,30' }
+    foreach ($mode in 'raster', 'pt') {
+        $fx = @{}
+        foreach ($m in $fc.Keys) { $fx[$m] = Shot-Mat "$($m)_$mode" "khronos_$m" (@('--hdr-exposed', '--camera', $fc[$m]) + $bt[$mode]) }
+
+        # Mirrored instances (det < 0): a white sphere and a single-sided check plane match their unmirrored twins.
+        $n = $fx['NegativeScaleTest']
+        $s = Rgb $n.File @('0.731,0.603,0.02', '0.577,0.603,0.02', '0.501,0.343,0.018', '0.795,0.343,0.018')
+        $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "mirrored sphere ($mode)" 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the winding flip of a negative determinant is ignored'
+        $d = [math]::Abs([math]::Log([math]::Max($s[2][1] / [math]::Max($s[2][0], 1e-9), 1e-9) / [math]::Max($s[3][1] / [math]::Max($s[3][0], 1e-9), 1e-9)))
+        Add-Row 'materials' "mirrored plane ($mode)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $n.Code ($d -lt 0.25)) 'red X = the wrong face was culled'
+
+        # Vertex colour times texture: each test check matches its sample-pass check.
+        $v = $fx['VertexColorTest']; $worst = 0.0
+        foreach ($u in 0.308, 0.500, 0.708) {
+            $s = Rgb $v.File @("$u,0.340,0.06", "$u,0.747,0.06")
+            $worst = [math]::Max($worst, (Worst-Channel $s[0] $s[1]))
+        }
+        Add-Row 'materials' "vertex colour (VertexColorTest, $mode)" 'worst |test - pass| / peak' ([math]::Round($worst, 3)) '<0.1' (Status-For $v.Code ($worst -lt 0.1)) 'COLOR_0 multiplies the base colour'
+
+        # Texture encoding: factor, plain, gAMA and ICC columns decode to one value per row.
+        $c = $fx['TextureEncodingTest']; $worst = 0.0
+        foreach ($y in 0.349, 0.575, 0.801) {
+            $s = Rgb $c.File @("0.345,$y,0.05", "0.514,$y,0.05", "0.683,$y,0.05", "0.853,$y,0.05")
+            for ($k = 1; $k -lt 4; $k++) { $worst = [math]::Max($worst, [math]::Abs((Lum $s[$k]) / [math]::Max((Lum $s[0]), 1e-9) - 1)) }
+        }
+        Add-Row 'materials' "texture encoding (TextureEncodingTest, $mode)" 'worst |texture/factor - 1|' ([math]::Round($worst, 3)) '<0.05' (Status-For $c.Code ($worst -lt 0.05)) 'sRGB colour, linear data, PNG gamma and ICC chunks ignored'
+
+        # KHR_materials_specular factor 0 at IOR 1.5 reflects nothing (head on, black base).
+        $p = $fx['SpecularTest']; $s = Rgb $p.File @('0.559,0.143,0.015', '0.917,0.143,0.015')
+        $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "specular factor 0 (SpecularTest, $mode)" 'factor 0/factor 1 lum' ([math]::Round($r, 3)) '<0.05' (Status-For $p.Code ($r -lt 0.05)) '1 = specularFactor 0 dropped by the importer'
+
+        # Glass: passive spheres never exceed the radiance of a unit furnace, and an IOR 1 volume is invisible.
+        $g = $fx['TransmissionThinwallTestGrid']
+        $s = Rgb $g.File @('0.527,0.496,0.06', '0.633,0.496,0.06', '0.740,0.496,0.06', '0.848,0.496,0.06', '0.420,0.638,0.04', '0.420,0.496,0.04')
+        $hi = ($s[0..3] | ForEach-Object { Lum $_ } | Measure-Object -Maximum).Maximum
+        Add-Row 'materials' "thin-walled sphere energy ($mode)" 'max sphere mean / furnace' ([math]::Round($hi, 3)) '<=1' (Status-For $g.Code ($hi -le 1)) 'above 1 = the sheet creates energy when hit from behind'
+        $r = (Lum $s[4]) / [math]::Max((Lum $s[5]), 1e-9)
+        Add-Row 'materials' "IOR 1 volume ($mode)" 'volume/thin-wall lum' ([math]::Round($r, 3)) '1+/-0.3' (Status-For $g.Code ([math]::Abs($r - 1) -le 0.3)) '0 = the straight crossing has no half-vector'
+
+        # Base colour tints a transmissive volume: the 1.5 glass tile (0.5, 0.7, 0.9) over the neutral board.
+        $t2 = $fx['TransmissionRoughnessTest']; $s = Rgb $t2.File @('0.49,0.500,0.015', '0.150,0.500,0.04')
+        $r = ($s[0][2] / [math]::Max($s[0][0], 1e-9)) / [math]::Max($s[1][2] / [math]::Max($s[1][0], 1e-9), 1e-9)
+        Add-Row 'materials' "volume glass tint (TransmissionRoughnessTest, $mode)" 'tile B/R over board B/R' ([math]::Round($r, 3)) '>1.4' (Status-For $t2.Code ($r -gt 1.4)) '1 = base colour ignored by closed glass (0.9/0.5 = 1.8)'
+
+        # Beer-Lambert: a 2 m block shows its sample quad (base colour = attenuationColor ^ 2), and a node-scaled 1 m
+        # block equals the modelled 2 m one.
+        $a = $fx['AttenuationTest']; $s = Rgb $a.File @('0.703,0.240,0.030', '0.703,0.385,0.030', '0.697,0.652,0.030')
+        $d = Worst-Channel $s[1] $s[0]
+        Add-Row 'materials' "volume attenuation (AttenuationTest, $mode)" 'worst |block - sample| / peak' ([math]::Round($d, 3)) '<0.1' (Status-For $a.Code ($d -lt 0.1)) 'attenuationColor ^ (distance / attenuationDistance)'
+        $r = (Lum $s[2]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "volume node scale (AttenuationTest, $mode)" 'scaled/modelled lum' ([math]::Round($r, 3)) '1+/-0.1' (Status-For $a.Code ([math]::Abs($r - 1) -le 0.1)) 'thickness follows the node scale'
     }
 
     # Blend coverage, closed form: a black blended panel passes (1 - alpha) of an emissive backdrop in both tiers.
