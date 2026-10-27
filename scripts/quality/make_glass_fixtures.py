@@ -21,6 +21,11 @@ beside it, per channel):
   qa_glass_view_block       a closed 0.6 m block, attenuation C at 0.6 m, authored OPAQUE render mode with a 5 cm
                             thickness: T = (1-F)^2 C; an opaque-mode route or the authored thickness both fail.
 
+White furnace (uniform unit sky, lossless white glass, so every pixel is 1 whatever the IOR and roughness):
+
+  qa_glass_furnace_closed   spheres of closed glass, columns IOR 1 / 1.5 / 2, rows roughness 0.05 / 0.5 / 1.
+  qa_glass_furnace_thin     the same grid of thin-walled spheres (each ray meets sheets from both sides).
+
 Run:  python scripts/quality/make_glass_fixtures.py
 """
 import json
@@ -33,6 +38,7 @@ FIXDIR = os.path.join(REPO, 'scripts', 'quality', 'fixtures')
 SHADER = 'dce001da-6901-4c29-bfd5-0ba5df122c23'   # stock Lit
 PLANE  = 'd9399440-9110-4ed9-af43-d9ea2f98fdd3'   # Plane.fbx: [-1,1]^2 in local XY, facing +Z
 CUBE   = 'fd7f6b5d-9d15-4112-9a9f-b682bf62ca40'   # Cube.fbx: [-1,1]^3
+SPHERE = '4c5ad301-7125-475e-954d-80c64c38a552'   # Sphere.fbx: radius 1 at the origin
 ENV    = {"sky": {"hdri": "00000000-0000-0000-0000-000000000000", "intensity": 0.0, "rotation": 0.0,
                   "sunThreshold": 0.0},
           "exposure": {"ev100": -math.log2(1.2)}}
@@ -76,6 +82,7 @@ def material(name, n, color, emissive=0.0, glass=None):
         mat.update({"roughness": 0.05, "specular": 1.0, "transmission": 1.0, "ior": IOR,
                     "thickness": glass['thickness'], "attenuation": glass['attenuation'],
                     "thinWalled": glass['thin']})
+        mat.update({k: glass[k] for k in ('ior', 'roughness') if k in glass})
     write(os.path.join(ASSETS, 'materials', name + '.mat'), mat)
     write(os.path.join(ASSETS, 'materials', name + '.mat.meta'), {
         "dependencies": [], "type_settings": {"blend_mode": "Opaque", "shader": "Lit"}, "uuid": uid(8, n),
@@ -110,8 +117,9 @@ def sun(n, elev_deg, az_deg, lux=1.0):
                   {"color": [1.0, 1.0, 1.0], "intensity": lux, "castShadows": True})
 
 
-def scene(name, n, ents):
-    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": ENV, "entities": ents})
+def scene(name, n, ents, sky=0.0):
+    env = dict(ENV, sky=dict(ENV["sky"], intensity=sky))
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": env, "entities": ents})
     write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
         "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n), "version": 1})
     print('scene   ', name)
@@ -303,6 +311,31 @@ for tag, (x, cy) in CUBES.items():
             t = cube_T(cy, band, zf + u * r_world)
             acc = [a + w * v for a, v in zip(acc, t)]; wsum += w
         expect['qa_glass_cube_' + key] = [a / wsum for a in acc]
+
+# White furnace grids: the camera faces the grid, one ROI per sphere (0.95 of its radius).
+FURNACE_IOR, FURNACE_ROUGH, FURNACE_R, FURNACE_DIST = [1.0, 1.5, 2.0], [0.05, 0.5, 1.0], 0.4, 9.0
+n_mat = 9
+for kind, thin in (('closed', False), ('thin', True)):
+    name = 'qa_glass_furnace_' + kind
+    ents = [entity(n_ent, 'Camera', [0.0, 0.0, FURNACE_DIST], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+                   {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                    "orthographicSize": 10.0, "projection": 0, "verticalFOV": 20.0})]
+    n_ent += 1
+    rois[name] = {}
+    t = math.tan(math.radians(10.0))
+    for i, ior in enumerate(FURNACE_IOR):
+        for j, rough in enumerate(FURNACE_ROUGH):
+            key = 'i%03d_r%03d' % (round(ior * 100), round(rough * 100))
+            mat = material('%s_%s' % (name, key), n_mat, [1.0, 1.0, 1.0],
+                           glass={"thickness": 0.0, "attenuation": [1.0, 1.0, 1.0, 0.0], "thin": thin,
+                                  "ior": ior, "roughness": rough})
+            n_mat += 1
+            x, y = float(i - 1), float(1 - j)
+            ents.append(mesh(n_ent, key, SPHERE, mat, [x, y, 0.0], [0.0, 0.0, 0.0], [FURNACE_R] * 3)); n_ent += 1
+            rois[name][key] = [round(0.5 + x / (FURNACE_DIST * 2.0 * t * 4.0 / 3.0), 4),
+                               round(0.5 - y / (FURNACE_DIST * 2.0 * t), 4),
+                               round(0.95 * FURNACE_R / (FURNACE_DIST * 2.0 * t), 4)]
+    scene(name, n_scene, ents, sky=1.0); n_scene += 1
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')

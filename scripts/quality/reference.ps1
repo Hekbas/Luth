@@ -885,6 +885,28 @@ if ($Suites -contains 'glass') {
         Add-Row 'glass' "qa_glass_panel.$k" 'NEE / BSDF-only, worst channel' ([math]::Round($worst, 4)) '<=0.02' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.02))
     }
 
+    # White furnace: lossless glass spheres under a unit sky vanish whatever the IOR and the roughness. The path tracer
+    # gates every sphere; raster has no internal scattering, so its worst sphere is a record.
+    foreach ($name in 'qa_glass_furnace_closed', 'qa_glass_furnace_thin') {
+        $keys = @($gfx.rois.$name.PSObject.Properties.Name)
+        foreach ($mode in 'pt', 'raster') {
+            $f = "$Out\$name.$mode.pfm"
+            $args_ = if ($mode -eq 'raster') { @('--set', 'renderMode=0', '--frames', '64') } else { @('--reference', '--frames', '4', '--spp', "$Spp") }
+            $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
+                                '--env', $uniformEnv) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
+            $l = @(Roi-Lum $f @($keys | ForEach-Object { $gfx.rois.$name.$_ -join ',' }))
+            if ($mode -eq 'raster') {
+                $w = ($l | ForEach-Object { [math]::Abs($_.meanLum - 1) } | Measure-Object -Maximum).Maximum
+                Add-Row 'glass' "$name.raster" 'worst |sphere / sky - 1| (record)' ([math]::Round($w, 4)) 'record' 'PASS' (($l | ForEach-Object { '{0:N3}' -f $_.meanLum }) -join ' ')
+                continue
+            }
+            for ($k = 0; $k -lt $keys.Count; $k++) {
+                $v = $l[$k].meanLum
+                Add-Row 'glass' "$name.$($keys[$k]).pt" 'sphere / sky' ([math]::Round($v, 4)) '1+/-0.02' (Status-For $c ([math]::Abs($v - 1) -le 0.02)) 'above 1 = created energy, below 1 = lost energy'
+            }
+        }
+    }
+
     # ReSTIR DI through a pane: the raw estimator (time-averaged) against the exhaustive loop, both tinted.
     $gp = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_point.luth'), '--width', '320', '--height', '240',
             '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'reflections.enabled=0',
