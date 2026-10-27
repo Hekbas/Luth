@@ -398,3 +398,112 @@ TEST_CASE("Asset links: the project scan gives an extracted file without a sidec
     AssetDatabase::LoadProject(FileSystem::AssetsPath());
     CHECK(AssetDatabase::GetUUID(loose) == run1);
 }
+
+namespace
+{
+    // Rock and Plaster each name one texture file.
+    fs::path ImportPair(const fs::path& dir, const fs::path& rock, const fs::path& plaster, const fs::path& out)
+    {
+        const fs::path src = WriteObj(dir, "Kd 1 1 1\nmap_Kd " + rock.generic_string(),
+                                      "Kd 1 1 1\nmap_Kd " + plaster.generic_string());
+        SetImportSetting(src, "refresh_materials_on_reimport", true);
+        Import(src, out);
+        return src;
+    }
+
+    int FirstPixel(const fs::path& p)
+    {
+        const Image::LoadResult8 img = Image::Load(p);
+        return img.valid ? img.pixels[0] : -1;
+    }
+}
+
+TEST_CASE("Asset links: project textures in an unregistered format keep their own image [smoke]")
+{
+    TempDir dir("luth_links_inside"), out("luth_links_inside_out");
+    fs::create_directories(dir.path / "wood");
+    fs::create_directories(dir.path / "metal");
+    WriteBytes(dir.path / "wood" / "baseColor.bmp", Bmp(20));
+    WriteBytes(dir.path / "metal" / "baseColor.bmp", Bmp(80));
+    ImportPair(dir.path, "wood/baseColor.bmp", "metal/baseColor.bmp", out.path / "a.luth");
+    const fs::path mats = dir.path / "scene_Materials";
+    CHECK(FirstPixel(BoundTexture(mats / "Rock.mat")) == 20);
+    CHECK(FirstPixel(BoundTexture(mats / "Plaster.mat")) == 80);
+}
+
+TEST_CASE("Asset links: names that only collide once converted keep their own image [smoke]")
+{
+    TempDir dir("luth_links_conv"), author("luth_links_conv_author"), out("luth_links_conv_out");
+    std::vector<u8> px(4 * 4 * 4, 200);
+    WriteBytes(author.path / "wood.bmp", Bmp(30));
+    REQUIRE(Image::SavePng(author.path / "wood.png", px.data(), 4, 4, 4));
+    const fs::path src = ImportPair(dir.path, author.path / "wood.bmp", author.path / "wood.png", out.path / "a.luth");
+    const fs::path rock = dir.path / "scene_Materials" / "Rock.mat", plaster = dir.path / "scene_Materials" / "Plaster.mat";
+    const fs::path first = BoundTexture(rock), second = BoundTexture(plaster);
+    CHECK(FirstPixel(first) == 30);
+    CHECK(FirstPixel(second) == 200);
+    Import(src, out.path / "a.luth");
+    CHECK(BoundTexture(rock) == first);
+    CHECK(BoundTexture(plaster) == second);
+}
+
+TEST_CASE("Asset links: a dropped model's flattened textures do not stand for another of that name [smoke]")
+{
+    TempDir dir("luth_links_drop"), author("luth_links_drop_author"), out("luth_links_drop_out");
+    fs::create_directories(author.path / "textures" / "a");
+    fs::create_directories(author.path / "textures" / "b");
+    WriteBytes(author.path / "textures" / "a" / "skin.tga", Tga(11));
+    WriteBytes(author.path / "textures" / "b" / "skin.tga", Tga(99));
+    // What IngestFile leaves: the first file of each name, in the model's own texture folder.
+    fs::create_directories(dir.path / "scene_Textures");
+    WriteBytes(dir.path / "scene_Textures" / "skin.tga", Tga(11));
+    const fs::path src = WriteObj(dir.path, "Kd 1 1 1\nmap_Kd " + (author.path / "textures" / "b" / "skin.tga").generic_string(), "Kd 1 1 1");
+    SetImportSetting(src, "convention_auto_bind", false);
+    Import(src, out.path / "a.luth");
+    CHECK(Bytes(BoundTexture(dir.path / "scene_Materials" / "Rock.mat")) == Tga(99));
+}
+
+TEST_CASE("Asset links: a source texture that changed comes in again, beside the old copy [smoke]")
+{
+    TempDir dir("luth_links_upd"), author("luth_links_upd_author"), out("luth_links_upd_out");
+    WriteBytes(author.path / "skin.tga", Tga(10));
+    WriteBytes(author.path / "other.tga", Tga(50));
+    const fs::path src = ImportPair(dir.path, author.path / "skin.tga", author.path / "other.tga", out.path / "a.luth");
+    const fs::path rock = dir.path / "scene_Materials" / "Rock.mat";
+    WriteBytes(author.path / "skin.tga", Tga(60));
+    Import(src, out.path / "a.luth");
+    CHECK(Bytes(BoundTexture(rock)) == Tga(60));
+    CHECK(Bytes(dir.path / "scene_Textures" / "skin.tga") == Tga(10));
+}
+
+TEST_CASE("Asset links: an outside file the engine cannot decode does not hide the project's copy [smoke]")
+{
+    TempDir dir("luth_links_tif"), author("luth_links_tif_author"), out("luth_links_tif_out");
+    WriteBytes(author.path / "granite.tif", "II*not decoded");
+    fs::create_directories(dir.path / "maps");
+    WritePng(dir.path / "maps" / "granite.png");
+    const fs::path src = WriteObj(dir.path, "Kd 1 1 1\nmap_Kd " + (author.path / "granite.tif").generic_string(), "Kd 1 1 1");
+    Import(src, out.path / "a.luth");
+    CHECK(BoundTexture(dir.path / "scene_Materials" / "Rock.mat") == dir.path / "maps" / "granite.png");
+    CHECK_FALSE(ModelImporter::GetLastImportReport().HasUnresolved());
+}
+
+TEST_CASE("Asset links: a material that cannot be written is reported, not lost [smoke]")
+{
+    TempDir dir("luth_links_lock"), out("luth_links_lock_out");
+    const fs::path src = WriteObj(dir.path, "Kd 0.8 0.8 0.8", "Kd 0.5 0.5 0.5");
+    const fs::path rock = dir.path / "scene_Materials" / "Rock.mat";
+    Import(src, out.path / "a.luth");
+    const UUID id = AssetDatabase::GetUUID(rock);
+    const std::string before = Bytes(rock);
+    WriteText(dir.path / "scene.mtl", "newmtl Rock\nKd 0.1 0.1 0.1\nnewmtl Plaster\nKd 0.5 0.5 0.5\n");
+    SetImportSetting(src, "refresh_materials_on_reimport", true);
+    {
+        std::ifstream held(rock, std::ios::binary);   // another program has it open: Windows refuses the replace
+        REQUIRE(held.is_open());
+        Import(src, out.path / "a.luth");
+    }
+    CHECK(ModelImporter::GetLastImportReport().Deferred == 1);
+    CHECK(Bytes(rock) == before);
+    CHECK(AssetDatabase::GetUUID(rock) == id);
+}

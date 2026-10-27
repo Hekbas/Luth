@@ -812,8 +812,7 @@ namespace Luth
         ImportReport Report;
         // Project-wide texture lookup for widened resolution + convention auto-bind (built once per import).
         ProjectTextureIndex Index;
-        // Lowercased file names the source gives to several textures outside the project: no telling them by name.
-        std::unordered_set<std::string> SharedOutsideNames;
+        std::optional<TextureAdopter> Adopter;   // for textures the project cannot reference where they are
         // Sampler each texture was first stamped with in this import: samplers live per image, so a second
         // reference with a different sampler is reported instead of flipping the image's sampler back and forth.
         std::unordered_map<UUID, u32, UUIDHash> SamplerByTexture;
@@ -1133,6 +1132,27 @@ namespace Luth
             return t;
         };
 
+        // The project file for a texture the source names. A file outside the project, or in a format the scan does not
+        // register, would have a dead id on the next launch: it is adopted. One that cannot be (not decodable) must not
+        // hide a usable copy, so the search goes on by its file name, then by its stem as a .png.
+        auto Locate = [&](const std::string& named) -> ResolveResult {
+            const fs::path file(named);
+            for (const std::string& name : { named, file.filename().string(), file.stem().string() + ".png" })
+            {
+                ResolveResult r = ResolveTexturePath(ctx.SourcePath.parent_path(), name, &ctx.Index);
+                if (r.ResolvedPath.empty()) return {};
+                if (r.Strategy != "external" && FileSystem::ClassifyFileType(r.ResolvedPath) == AssetType::Texture) return r;
+                const fs::path original = r.ResolvedPath;
+                r.ResolvedPath = ctx.Adopter->Adopt(original);
+                if (r.ResolvedPath.empty()) continue;
+                LH_LOG(Assets, info, "ModelImporter: '{0}' {1}: using {2}", original.string(),
+                    r.Strategy == "external" ? "is outside the project" : "is in a format the project scan does not register",
+                    r.ResolvedPath.string());
+                return r;
+            }
+            return {};
+        };
+
         auto ResolveSlot = [&](aiTextureType aiType, MapType reportType) -> Resolved {
             if (aiMat->GetTextureCount(aiType) == 0) return {};
             aiString path;
@@ -1145,25 +1165,10 @@ namespace Luth
                 t.path = AssetDatabase::GetMetadata(t.uuid).Path;
             }
             else {
-                ResolveResult r = ResolveTexturePath(ctx.SourcePath.parent_path(), pathStr, &ctx.Index);
+                const ResolveResult r = Locate(pathStr);
                 if (r.ResolvedPath.empty()) {
                     ctx.Report.Unresolved.push_back({ matName, matPath, pathStr, reportType });
                     return {};
-                }
-                // Outside the project, or in a format the scan does not register: either way its id would be dead on
-                // the next launch.
-                if (r.Strategy == "external" || FileSystem::ClassifyFileType(r.ResolvedPath) != AssetType::Texture)
-                {
-                    const fs::path outside = r.ResolvedPath;
-                    std::string name = outside.filename().string();
-                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-                    r.ResolvedPath = AdoptTexture(outside, ctx.TextureDir, &ctx.Index, !ctx.SharedOutsideNames.contains(name));
-                    if (r.ResolvedPath.empty()) {
-                        ctx.Report.Unresolved.push_back({ matName, matPath, pathStr, reportType });
-                        return {};
-                    }
-                    LH_LOG(Assets, info, "ModelImporter: '{0}' is outside the project: using {1}", outside.string(),
-                        r.ResolvedPath.string());
                 }
                 t.uuid = AssetDatabase::GetOrCreateUUID(r.ResolvedPath, AssetType::Texture);
                 t.path = r.ResolvedPath;
@@ -1402,6 +1407,7 @@ namespace Luth
             auto conv = [&](std::initializer_list<const char*> sufs) -> Resolved {
                 std::string matched;
                 fs::path p = ctx.Index.FindByConvention(nameLower, modelStem, sufs, modelDir, matched);
+                if (!p.empty() && FileSystem::ClassifyFileType(p) != AssetType::Texture) p = ctx.Adopter->Adopt(p);
                 Resolved t;
                 if (!p.empty()) {
                     t.uuid = AssetDatabase::GetOrCreateUUID(p, AssetType::Texture);
@@ -1487,7 +1493,11 @@ namespace Luth
 
         if (!fs::exists(ctx.MaterialDir)) fs::create_directories(ctx.MaterialDir);
         
-        FileSystem::WriteTextAtomic(matPath, matJson.dump(4));
+        if (!FileSystem::WriteTextAtomic(matPath, matJson.dump(4)))
+        {
+            ++ctx.Report.Deferred;   // owed: the old file, if any, stays, and the next load imports the model again
+            return onDisk ? existingUUID : UUID::Invalid();
+        }
 
         // Refresh kept the original UUID + .meta so every reference stays valid; only the content was rewritten.
         // A genuinely new material mints its UUID + meta here.
@@ -1558,26 +1568,9 @@ namespace Luth
 
         ProcessTextures(ctx);
 
-        {
-            std::unordered_map<std::string, std::string> outside;   // name -> the one file known by it
-            for (unsigned int m = 0; m < scene->mNumMaterials; ++m)
-                for (int t = 0; t <= AI_TEXTURE_TYPE_MAX; ++t)
-                {
-                    aiString path;
-                    if (scene->mMaterials[m]->GetTexture((aiTextureType)t, 0, &path) != AI_SUCCESS || path.C_Str()[0] == '*') continue;
-                    const fs::path file = source.parent_path() / path.C_Str();
-                    std::error_code ec;
-                    if (!fs::is_regular_file(file, ec) || IsInsideProject(file, source.parent_path())) continue;
-                    std::string name = file.filename().string();
-                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-                    const std::string whole = fs::weakly_canonical(file, ec).string();
-                    const auto [it, first] = outside.try_emplace(name, whole);
-                    if (!first && it->second != whole) ctx.SharedOutsideNames.insert(name);
-                }
-        }
-
         // Build the project-wide texture index once (after embedded extraction, before materials resolve).
         ctx.Index.Build(source.parent_path());
+        ctx.Adopter.emplace(ctx.TextureDir, &ctx.Index);
 
         {
             LH_PROFILE_SCOPE("ProcessMaterials");
@@ -1607,9 +1600,14 @@ namespace Luth
         {
             // Still owed: without a saved key the next load imports the model again.
             AssetDatabase::ForgetArtifactKey(AssetDatabase::GetUUID(source));
-            LH_LOG(Assets, warn, "ModelImporter: '{}' needs {} material file(s) written, but the sources are read-only in"
-                " this run. Open the project in the editor, or run LuthShot once with --import.",
-                source.filename().string(), ctx.Report.Deferred);
+            if (AssetDatabase::SourcesReadOnly())
+                LH_LOG(Assets, warn, "ModelImporter: '{}' needs {} file(s) written, but the sources are read-only in this"
+                    " run. Open the project in the editor, or run LuthShot once with --import.",
+                    source.filename().string(), ctx.Report.Deferred);
+            else
+                LH_LOG(Assets, error, "ModelImporter: {} material file(s) of '{}' could not be written (open in another"
+                    " program?). The next project load imports the model again.",
+                    ctx.Report.Deferred, source.filename().string());
         }
         if (ctx.Report.HasUnresolved()) {
             LH_LOG(Assets, warn, "ModelImporter: {} texture(s) could not be resolved for '{}'."

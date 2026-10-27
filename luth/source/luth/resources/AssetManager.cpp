@@ -570,8 +570,6 @@ namespace Luth
             s_GCTimer = 0.0f;
         }
 
-        RefreshDeadMaps();
-
         // Idle frames must still tick; upload fences retire 1-2 frames after the ctor pushed.
         UploadContext::Get().DrainPendingBinds();
 
@@ -674,6 +672,8 @@ namespace Luth
             s_UploadQueue.clear();
         }
         for (const auto& asset : inPlace) NotifyReloaded(asset->Handle, asset, asset);
+
+        RefreshDeadMaps();   // last: a material this update loaded must not glow for its first frame
     }
 
     u32 AssetManager::AddReloadListener(ReloadListener fn)

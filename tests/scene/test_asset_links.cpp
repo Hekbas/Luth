@@ -111,6 +111,16 @@ TEST_CASE("AssetLinks: a registered asset that cannot be loaded is reported [smo
     CHECK(r.failedLoads == 1);
     CHECK(r.Any());
 
+    const std::filesystem::path sky = std::filesystem::temp_directory_path() / "luth_links_truncated.hdr";
+    { std::ofstream out(sky); out << "nothing"; }
+    const UUID skyId;
+    AssetDatabase::RegisterAsset(sky, skyId, AssetType::Environment);
+    scene.GetEnvironment().sky.hdri = skyId;
+    CHECK(AssetLinks::Check(scene).failedLoads == 2);
+    { std::ofstream out(sky); out << "#?RADIANCE"; }
+    CHECK(AssetLinks::Check(scene).failedLoads == 1);
+
+    AssetDatabase::UnregisterAsset(skyId);
     AssetDatabase::UnregisterAsset(broken);
     std::error_code ec;
     std::filesystem::remove(file, ec);

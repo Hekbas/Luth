@@ -3,6 +3,8 @@
 #include "luth/resources/importers/ProjectTextureIndex.h"
 #include "luth/resources/FileSystem.h"
 #include "luth/resources/Image.h"
+#include "luth/resources/AssetDatabase.h"
+#include "luth/resources/MetaFile.h"
 
 #include <algorithm>
 #include <cctype>
@@ -102,16 +104,77 @@ namespace Luth
         return {};
     }
 
-    fs::path AdoptTexture(const fs::path& file, const fs::path& textureDir, const ProjectTextureIndex* index,
-                          bool nameIsUnique)
+    // Size and FNV-1a of the bytes. A hash and not the path: the path is the author's, and differs on every machine.
+    static std::string SourceHash(const fs::path& file)
     {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return {};
+        u64 hash = 14695981039346656037ull, size = 0;
+        std::vector<char> buf(1 << 20);
+        while (in.read(buf.data(), (std::streamsize)buf.size()), in.gcount() > 0)
+        {
+            const std::streamsize n = in.gcount();
+            for (std::streamsize i = 0; i < n; ++i) { hash ^= (u8)buf[i]; hash *= 1099511628211ull; }
+            size += (u64)n;
+        }
+        char text[48];
+        std::snprintf(text, sizeof(text), "%llu-%016llx", (unsigned long long)size, (unsigned long long)hash);
+        return text;
+    }
+
+    void TextureAdopter::Scan()
+    {
+        m_Scanned = true;
         std::error_code ec;
-        const fs::path own = textureDir / ProjectName(file);
-        if (nameIsUnique && fs::is_regular_file(own, ec)) return own;
-        if (index)
-            for (const fs::path& p : index->FindAllByFilename(file.filename().string(), textureDir.parent_path()))
-                if (FileSystem::ClassifyFileType(p) == AssetType::Texture && FileSystem::SameContent(p, file)) return p;
-        return CopyIntoProject(file, textureDir);
+        std::vector<fs::path> metas;
+        for (const auto& e : fs::directory_iterator(m_TextureDir, ec))
+            if (e.path().extension() == ".meta") metas.push_back(e.path());
+        std::sort(metas.begin(), metas.end());
+        for (const fs::path& metaPath : metas)
+        {
+            MetaFile meta(UUID::Invalid());
+            fs::path file = metaPath;
+            file.replace_extension("");
+            if (!meta.Load(metaPath) || !fs::is_regular_file(file, ec)) continue;
+            const auto& ts = meta.GetTypeSettings();
+            if (!ts.is_object()) continue;
+            if (const std::string from = ts.value("adopted_from", std::string()); !from.empty()) m_BySource.try_emplace(from, file);
+        }
+    }
+
+    fs::path TextureAdopter::Adopt(const fs::path& file)
+    {
+        if (!m_Scanned) Scan();
+        const std::string source = SourceHash(file);
+        if (source.empty()) return {};
+        if (const auto it = m_BySource.find(source); it != m_BySource.end()) return it->second;
+
+        // The same image may be here already, unrecorded: dropped in with the model, or another model's.
+        fs::path found;
+        if (m_Index)
+            for (const fs::path& p : m_Index->FindAllByFilename(file.filename().string(), m_TextureDir.parent_path()))
+                if (p != file && FileSystem::ClassifyFileType(p) == AssetType::Texture && FileSystem::SameContent(p, file))
+                {
+                    found = p;
+                    break;
+                }
+        if (found.empty()) found = CopyIntoProject(file, m_TextureDir);
+        if (found.empty()) return {};
+        m_BySource.emplace(source, found);
+
+        // Recorded on the model's own copies only, which may be edited later; another model's file stays its own.
+        if (found.parent_path() == m_TextureDir)
+        {
+            const UUID id = AssetDatabase::GetOrCreateUUID(found, AssetType::Texture);
+            const std::string metaPath = found.string() + ".meta";
+            MetaFile meta(id);
+            if (meta.Load(metaPath) && !meta.GetTypeSettings().contains("adopted_from"))
+            {
+                meta.GetTypeSettings()["adopted_from"] = source;
+                meta.Save(metaPath);
+            }
+        }
+        return found;
     }
 
     ResolveResult ResolveTexturePath(const fs::path& modelDir, const std::string& assimpPath,

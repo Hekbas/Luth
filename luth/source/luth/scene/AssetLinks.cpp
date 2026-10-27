@@ -34,6 +34,16 @@ namespace Luth::AssetLinks
         }
     }
 
+    // The bake falls back to another sky without an error; a full decode here would double its cost, so this reads the
+    // Radiance signature only.
+    static bool ReadableSky(const std::filesystem::path& path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        char magic[2] = {};
+        if (!in.read(magic, 2)) return false;
+        return path.extension() != ".hdr" || (magic[0] == '#' && magic[1] == '?');
+    }
+
     std::string Report::Describe() const
     {
         std::string s;
@@ -74,7 +84,9 @@ namespace Luth::AssetLinks
             if (n) ++r.texturedMaterials;
         }
         for (const UUID& id : named) if (AssetManager::LoadFailed(id) && !AssetManager::GetAsset<Asset>(id)) ++r.failedLoads;
-        r.deadSky = isDead(scene.GetEnvironment().sky.hdri);
+        const UUID sky = scene.GetEnvironment().sky.hdri;
+        r.deadSky = isDead(sky);
+        if (sky.IsValid() && !r.deadSky && !ReadableSky(AssetDatabase::GetMetadata(sky).Path)) ++r.failedLoads;
         return r;
     }
 

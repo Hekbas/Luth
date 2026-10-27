@@ -48,7 +48,7 @@ namespace Luth
         std::vector<UnresolvedTexture> Unresolved;
         std::vector<DegradedTexture> Degraded;
         std::vector<AutoBoundTexture> AutoBound;
-        u32 Deferred = 0;   // material writes skipped because the sources are read-only (a headless capture)
+        u32 Deferred = 0;   // side files still owed: the sources are read-only (a headless capture), or a write failed
         u32 Serial   = 0;   // one per published report: a reimport of the same model is a new report
 
         bool HasUnresolved() const { return !Unresolved.empty(); }

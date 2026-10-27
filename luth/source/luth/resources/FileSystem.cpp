@@ -69,7 +69,12 @@ namespace Luth
             ok = out && out.write(text.data(), static_cast<std::streamsize>(text.size())) && out.flush();
         }
         std::error_code ec;
-        if (ok) fs::rename(tmp, path, ec);
+        // A reader (the watcher, a scanner) can hold the target for a moment. No sleep: this runs on worker fibers.
+        for (int attempt = 0; ok && attempt < 64; ++attempt)
+        {
+            fs::rename(tmp, path, ec);
+            if (!ec) break;
+        }
         if (!ok || ec)
         {
             std::error_code ignored;

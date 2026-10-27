@@ -425,7 +425,6 @@ namespace Luth
 
     void AssetDatabase::QueueStaleBakes_Unlocked()
     {
-        if (SourcesReadOnly()) return;   // a bake writes a PNG beside the model
         std::error_code ec;
         for (const auto& [baked, inputs] : s_Bakes)
         {
@@ -440,9 +439,15 @@ namespace Luth
                 const auto inputTime = fs::last_write_time(inIt->second.Path, ec);
                 if (!ec && inputTime > bakedTime)
                 {
-                    LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again",
-                           bakedIt->second.Path.filename().string(), inIt->second.Path.filename().string());
-                    QueueRebake(baked);
+                    const std::string map = bakedIt->second.Path.filename().string(), in = inIt->second.Path.filename().string();
+                    if (SourcesReadOnly())   // a bake writes a PNG beside the model
+                        LH_LOG(Assets, warn, "AssetDatabase: '{}' is older than its input '{}' and the sources are read-only:"
+                               " this run uses the old bake", map, in);
+                    else
+                    {
+                        LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again", map, in);
+                        QueueRebake(baked);
+                    }
                     break;
                 }
                 ec.clear();
@@ -887,7 +892,12 @@ namespace Luth
                     // A texture other maps were baked from: redo those bakes from their recipes.
                     for (const UUID& baked : BakesUsing_Unlocked(uuid))
                     {
-                        if (SourcesReadOnly()) break;
+                        if (SourcesReadOnly())
+                        {
+                            LH_LOG(Assets, warn, "AssetDatabase: '{}' feeds a baked map and the sources are read-only: this "
+                                   "run uses the old bake", path.filename().string());
+                            break;
+                        }
                         LH_LOG(Assets, info, "AssetDatabase: '{}' feeds a baked map; baking it again",
                                path.filename().string());
                         QueueRebake(baked);

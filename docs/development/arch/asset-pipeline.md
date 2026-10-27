@@ -201,7 +201,8 @@ check instead (see Binary Artifact Format). `EnsureImported` is the one gate eve
 - **Source generation.** `s_SourceGeneration` counts source changes per UUID; an import overtaken by a change cooks
   again (up to 4 attempts), so a stale artifact never survives.
 - **Read-only sources.** In a headless capture nothing is written beside the sources (see arch/capture-harness.md);
-  `ImportReport::Deferred` counts what an import still owes.
+  `ImportReport::Deferred` counts what an import still owes; a `.mat` that could not be written counts too, and drops the
+  model's artifact key so the next load imports it again.
 - **Exceptions.** Importer exceptions are caught inside `EnsureImported`: a throw must not unwind across a fiber switch.
 - **Quiesce.** During a project switch or shutdown (`JobSystem::Quiesce`), `DropForQuiesce` drops loads and imports of
   project assets; engine-asset work completes. A dropped import leaves the artifact absent, so the asset is dirty again
@@ -265,11 +266,13 @@ creation is main thread only.
   sharing a stem in one folder make the scan fall back to a random id. A `.mat` on disk counts as existing whether or not
   the database has registered it.
 - **Textures stay in the project.** A source can name files by absolute path (FBX does), and the author's folder may
-  still exist. An id minted there dies with the session, since the project scan never sees the file. `AdoptTexture` finds
-  the project file that stands for it: the model's own copy in `<model>_Textures/` by name (an edit to it survives), a
-  same-named project texture with the same bytes, else a new copy. Names alone never match across folders, and when the
-  model names several outside files alike, every one goes by content. Only a file that decodes as an image comes in, and
-  a format the scan does not register (`.bmp`, `.psd`) becomes a PNG.
+  still exist. An id minted there dies with the session, since the project scan never sees the file; the same holds
+  for a project file in a format the scan does not register (`.bmp`, `.jpeg`, `.psd`). `TextureAdopter` finds the project
+  file that stands for it, by content and never by name: the copy whose `.meta` records this source (`adopted_from`, a
+  hash, so no author path is stored), a project texture with the same bytes, else a new copy in `<model>_Textures/`,
+  suffixed when the name is taken and converted to PNG when the format needs it. A recorded copy may be edited and is
+  still found; a source that changed comes in as a new copy. A file that does not decode as an image is never copied,
+  and the search goes on for a usable one by name.
 - **Texture resolution.** `ResolveTexturePath` (`importers/TextureResolver.h`) tries nine strategies, widening from
   exact-local (direct, filename in parent, common sibling dirs, recursive, extension swap, case-insensitive) to
   project-wide (exact filename, stem, fuzzy) through `ProjectTextureIndex`. `ConventionAutoBind` binds textures to a

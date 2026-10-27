@@ -249,7 +249,8 @@ tracer alike, so no raster-versus-reference gate can notice it.
 - **`Load(scene)`** requests the scene's assets on every open (`App::LoadScene`, `Editor::OpenScene`).
 - **`LoadAndCheck(scene, name)`** runs once nothing is loading (an import still running has not written its materials
   yet) and logs **one** error with counts: renderers with a dead material or model id, materials that name dead texture
-  ids, assets that exist but could not be loaded (`AssetManager::LoadFailed`), a dead sky. LuthShot turns it into exit
+  ids, assets that exist but could not be loaded (`AssetManager::LoadFailed`, an unreadable sky map), a dead sky. A scene a
+  harness sequence swaps in is checked at once: its assets must already be resident, or the run fails for streaming. LuthShot turns it into exit
   code 5 (see arch/capture-harness.md).
 - **Repair.** `PlanMaterialRepair` gives each renderer with a dead material its mesh's own material from the model
   (`ModelReload::DefaultMaterial`); a live override is never touched. The editor shows the count in a "Missing assets"
