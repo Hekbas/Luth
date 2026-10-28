@@ -126,6 +126,8 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                                        mi.clearcoat, mi.clearcoatRoughness, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
+    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
+        SetThinSheet(surf, V, mi.ior, AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness);
 
     float3 sunVis = TraceSunShadow(worldPos, nrm);
     DirectionalLightData dl = LoadDirLight();
@@ -183,16 +185,13 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // Base-colour alpha is coverage only in a blended render mode (the ray side's rule); glass routed here from an
     // opaque mode covers fully.
     float alphaOut = cov;
-    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
+    if (surf.thinSheet)
     {
         // Thin sheet: the background is seen straight through (no bend), filtered by the sheet's transmittance
-        // and tinted by the base colour, the same ThinSlab the PT and the shadow rays use.
+        // and tinted by the base colour, the same sheet the PT and the shadow rays use.
         float  tw = mi.transmission * (1.0 - mi.metallic);
-        float3 R, Ts;
-        ThinSlab(abs(dot(nrm, V)), mi.ior, AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness,
-                 R, Ts);
         float3 back = refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb;
-        color      += back * saturate(mi.baseColor.rgb) * Ts * tw;
+        color      += back * surf.sheetT * tw;
         alphaOut    = lerp(cov, 1.0, tw);
     }
     else if (mi.transmission > 0.0)

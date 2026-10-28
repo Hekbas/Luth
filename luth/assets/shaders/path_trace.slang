@@ -294,12 +294,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         x = s.pos;
 
         float3 V = -rd;
-        // Shared BRDF surface (base + clear-coat + anisotropy) from the hit; bitangent from tangent x tSign.
-        SurfaceBRDF surf = MakeSurfaceBRDF(s.ns, s.T, cross(s.ns, s.T) * s.tSign, s.hasTangent, V,
-                                           s.baseColor, s.metalness, s.roughness, s.specular,
-                                           s.clearcoat, s.clearcoatRoughness, s.anisotropy, s.anisotropyRotation,
-                                           s.transmission, s.ior, s.frontFace, s.sheenColor, s.sheenRoughness,
-                                           s.subsurfaceColor, s.subsurfaceRadius, s.subsurfaceThickness);
+        SurfaceBRDF surf = HitSurfaceBRDF(s, V);
         // On-hit emission. Weighted only when BOTH strategies could have produced this vertex: the ray
         // came from a BSDF sample (bounce > 0) AND the emitter is in the alias table NEE draws from.
         // EmitterNeePdfSolid returns 0 for emitters NEE cannot reach, which collapses the weight to 1.

@@ -52,6 +52,11 @@ public struct SurfaceBRDF
     public float  sheenScale;  // 1 - sheen albedo: what the sheen layer leaves of the base below it
     public float  coatScale;   // 1 - coat albedo: what the coat leaves of everything below it (sheen included)
     public float  baseScale;   // sheenScale * coatScale: the base lobes' share, for signals delivered without layers
+    // Thin-walled glass (SetThinSheet): the slab's reflectance and base-colour-tinted transmittance at the macro
+    // normal, both per channel, summing to 1 for clear white glass.
+    public bool   thinSheet;
+    public float3 sheetR, sheetT;
+    public float  glassMs;     // sheet multiple-scattering factor: its reflectance is constant over the lobe, so 1 / E
     // false where the PT random walk carries subsurface light, so the surface does not count it twice.
     public bool   localSss;
 }
@@ -108,7 +113,21 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
     }
     s.baseScale = s.sheenScale * s.coatScale;
     s.localSss  = true;
+    s.thinSheet = false; s.sheetR = float3(0.0); s.sheetT = float3(0.0); s.glassMs = 1.0;
     return s;
+}
+
+// Make a transmissive surface a thin-walled sheet: air on both sides, so both faces see the same entering interface
+// and neither totally reflects. invariant: call right after MakeSurfaceBRDF, before any evaluation or sampling.
+public void SetThinSheet(inout SurfaceBRDF s, float3 V, float ior, float3 sigma, float thickness)
+{
+    s.thinSheet = true;
+    s.relEta    = 1.0 / max(ior, 1.0);
+    ThinSlab(abs(dot(s.N, V)), ior, sigma, thickness, s.sheetR, s.sheetT);
+    s.sheetT *= saturate(s.albedo);
+    float2 dfg = DfgLookup(max(dot(s.N, V), 1.0e-4), s.roughness);
+    s.glassMs    = 1.0 / max(dfg.x + dfg.y, 0.05);
+    s.specAlbedo = lerp(s.specAlbedo, s.sheetR, s.transmission * (1.0 - s.metallic));
 }
 
 // ---- Subsurface scattering (skin / wax / marble): local diffusion approx + the PT random-walk inversion ----
@@ -172,11 +191,15 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     float  NoH = max(dot(s.N, H), 0.0);
     float  HoV = max(dot(H, V), 0.0);
     float3 F   = F_Schlick(HoV, s.F0);
+    float3 ms  = s.msComp;
     if (s.transmission > 0.0)
     {
-        // Interface reflection: blend the Schlick F toward the exact dielectric Fresnel by the transmission
-        // weight, so a glass interface reflects with the correct IOR-driven Fresnel (incl. the TIR ceiling).
-        F = lerp(F, float3(F_Dielectric(HoV, s.relEta)), s.transmission * (1.0 - s.metallic));
+        // The glass share reflects by the exact dielectric Fresnel (with total reflection), a thin sheet by its slab
+        // reflectance.
+        float  tw = s.transmission * (1.0 - s.metallic);
+        float3 Fg = s.thinSheet ? s.sheetR * s.glassMs : F_Dielectric(HoV, s.relEta) * ms;
+        F  = lerp(F * ms, Fg, tw);
+        ms = float3(1.0);
     }
 
     // invariant: no microfacet lobe for V below the shading normal, where the VNDF pdf is zero (PT f / pdf).
@@ -193,7 +216,7 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     else
         spec = D_GGX(s.N, H, s.roughness) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
 
-    float3 base = s.diffuseW * s.albedo / kPi + (viewAbove ? spec * s.msComp : float3(0.0));
+    float3 base = s.diffuseW * s.albedo / kPi + (viewAbove ? spec * ms : float3(0.0));
 
     // Sheen (Charlie) over the base, clear coat over both; each layer's scale is its own view-side albedo.
     float sheenW = max(s.sheenColor.r, max(s.sheenColor.g, s.sheenColor.b));

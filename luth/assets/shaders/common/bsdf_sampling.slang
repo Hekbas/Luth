@@ -42,24 +42,24 @@ public LobeProbs ComputeLobeProbs(float3 V, HitSurface s, SurfaceBRDF surf)
     return lp;
 }
 
-// Thin-walled sheet (air on both sides): an absorbing slab with its internal reflections summed, at the macro normal.
-// R and T per channel; the tint is the base colour (glTF thin-walled), the path length thickness / cos_t.
-public struct ThinSheet { public float3 R, T; public float pR; }
-public ThinSheet EvalThinSheet(float3 V, HitSurface s)
+// The BSDF surface of a fetched ray hit, seen from V (V = direction back toward the vertex the hit radiance goes to).
+public SurfaceBRDF HitSurfaceBRDF(HitSurface s, float3 V)
 {
-    ThinSheet ts;
-    ThinSlab(abs(dot(V, s.ns)), s.ior, AttenuationSigma(s.attenuationColor, s.attenuationDistance), s.thickness,
-             ts.R, ts.T);
-    ts.T *= saturate(s.baseColor);
-    float r = (ts.R.r + ts.R.g + ts.R.b), t = (ts.T.r + ts.T.g + ts.T.b);
-    ts.pR = (r + t > 0.0) ? clamp(r / (r + t), 0.0, 1.0) : 1.0;
-    return ts;
+    SurfaceBRDF surf = MakeSurfaceBRDF(s.ns, s.T, cross(s.ns, s.T) * s.tSign, s.hasTangent, V, s.baseColor, s.metalness,
+                                       s.roughness, s.specular, s.clearcoat, s.clearcoatRoughness, s.anisotropy,
+                                       s.anisotropyRotation, s.transmission, s.ior, s.frontFace, s.sheenColor,
+                                       s.sheenRoughness, s.subsurfaceColor, s.subsurfaceRadius, s.subsurfaceThickness);
+    if (s.thinWalled && s.transmission > 0.0)
+        SetThinSheet(surf, V, s.ior, AttenuationSigma(s.attenuationColor, s.attenuationDistance), s.thickness);
+    return surf;
 }
 
 // The glass lobe's reflect share at half-vector H: Fresnel for a closed interface, the sheet's split when thin.
-float GlassReflectProb(float3 V, float3 H, HitSurface s, SurfaceBRDF surf)
+float GlassReflectProb(float3 V, float3 H, SurfaceBRDF surf)
 {
-    return s.thinWalled ? EvalThinSheet(V, s).pR : F_Dielectric(dot(V, H), surf.relEta);
+    if (!surf.thinSheet) return F_Dielectric(dot(V, H), surf.relEta);
+    float r = surf.sheetR.r + surf.sheetR.g + surf.sheetR.b, t = surf.sheetT.r + surf.sheetT.g + surf.sheetT.b;
+    return (r + t > 0.0) ? r / (r + t) : 1.0;
 }
 
 // invariant: reflection-side mixture pdf at any L, the sum SampleBSDF divides by, so MIS weights sum to 1.
@@ -85,7 +85,7 @@ public float BsdfPdfReflect(float3 V, float3 L, HitSurface s, SurfaceBRDF surf, 
     if (lp.pTrans > 0.0)
     {
         float3 Hh = normalize(V + L);
-        pdf += lp.pTrans * GlassReflectProb(V, Hh, s, surf) * PdfSpec(s.ns, V, L, surf.roughness);
+        pdf += lp.pTrans * GlassReflectProb(V, Hh, surf) * PdfSpec(s.ns, V, L, surf.roughness);
     }
     return pdf;
 }
@@ -146,17 +146,17 @@ public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, i
         float3 Ht = SampleGGXVNDF(Vt, surf.roughness * surf.roughness, ua, ub);
         float3 H  = Ht.x * t + Ht.y * bt + Ht.z * s.ns;
         float  ur = (u - (pCoat + pSpec)) / max(pTrans, 1.0e-8);
-        if (s.thinWalled)
+        if (surf.thinSheet)
         {
             // Thin sheet: reflect off the microfacet lobe, or cross straight (no bend, no medium) with the slab's
             // transmittance. The straight crossing is a delta event, so it carries no pdf for MIS.
-            ThinSheet ts = EvalThinSheet(V, s);
-            if (ur < ts.pR) newDir = reflect(-V, H);
+            const float pR = GlassReflectProb(V, H, surf);
+            if (ur < pR) newDir = reflect(-V, H);
             else
             {
                 newDir = -V; transmitted = true;
                 float tw = surf.transmission * (1.0 - s.metalness);
-                tp *= tw * ts.T / max(pTrans * (1.0 - ts.pR), 1.0e-8);
+                tp *= tw * surf.sheetT / max(pTrans * (1.0 - pR), 1.0e-8);
                 outPdf = 0.0;
                 return true;
             }
@@ -214,7 +214,7 @@ public bool SampleBSDF(float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, i
         if (pTrans > 0.0)
         {
             float3 Hh = normalize(V + newDir);
-            pdf += pTrans * GlassReflectProb(V, Hh, s, surf) * PdfSpec(s.ns, V, newDir, surf.roughness);
+            pdf += pTrans * GlassReflectProb(V, Hh, surf) * PdfSpec(s.ns, V, newDir, surf.roughness);
         }
     }
     if (pdf <= 0.0) return false;
