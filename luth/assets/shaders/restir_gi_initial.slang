@@ -3,6 +3,7 @@
 // radiance L_o toward x_v (the shared hit lighting), store a GI reservoir (M=1). Reconnection Jacobian is applied
 // later (temporal/spatial reuse), never here. AsyncCompute. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import clamp_stats;
 import restir_common;
 import restir_gi_common;
@@ -44,10 +45,7 @@ struct PC
 // Map a working-res pixel to the full-res G-buffer texel (depth/normal live at full res).
 int2 GiGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 [shader("compute")]

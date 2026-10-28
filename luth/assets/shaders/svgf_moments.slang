@@ -4,6 +4,7 @@
 // from a 7x7 depth/normal-bilateral filter of the moments, boosted by 4/historyLength. Output is the
 // a-trous level-0 input: integrated color (rgb) + variance (a). see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import svgf_common;
 
 [[vk::binding(0, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> u_ColorIn;    // color (rgb) + temporal variance (a)
@@ -24,10 +25,7 @@ struct PC
 
 int2 SvgfGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 float linZAt(int2 p) { return SvgfLinearizeDepth(u_Depth.Load(int3(SvgfGuide(p), 0)).r); }
