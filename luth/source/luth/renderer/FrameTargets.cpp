@@ -1,6 +1,7 @@
 #include "luthpch.h"
 #include "luth/renderer/FrameTargets.h"
 #include "luth/renderer/resources/Texture.h"
+#include "luth/renderer/backend/vulkan/VulkanTexture.h"
 
 namespace Luth
 {
@@ -12,12 +13,16 @@ namespace Luth
         m_EntityIDBuffer = Texture::Create(width, height, TextureFormat::R32_Uint);
         m_SelectionMask  = Texture::Create(width, height, TextureFormat::RGBA8);
         m_SelectionDepth = Texture::Create(width, height, TextureFormat::D32_Float);
-        // Slim G-buffer: written by SlimGBufferPass; feeds TAA + downstream RT denoise.
-        m_SlimNormal     = Texture::Create(width, height, TextureFormat::RG16F);
-        m_SlimRoughness  = Texture::Create(width, height, TextureFormat::R8);
-        m_SlimMotion     = Texture::Create(width, height, TextureFormat::RG16F);
-        m_SlimMaterialID = Texture::Create(width, height, TextureFormat::R16_Uint);
-        m_SlimSpecularF0 = Texture::Create(width, height, TextureFormat::RGBA8_Srgb);
+        // Slim G-buffer: written by SlimGBufferPass; feeds TAA and the async-compute RT + denoise passes.
+        auto makeSlim = [&](TextureFormat format)
+        {
+            return std::make_shared<VKTexture>(width, height, format, 1u, 0u, 1u, 0u, /*crossQueue*/ true);
+        };
+        m_SlimNormal     = makeSlim(TextureFormat::RG16F);
+        m_SlimRoughness  = makeSlim(TextureFormat::R8);
+        m_SlimMotion     = makeSlim(TextureFormat::RG16F);
+        m_SlimMaterialID = makeSlim(TextureFormat::R16_Uint);
+        m_SlimSpecularF0 = makeSlim(TextureFormat::RGBA8_Srgb);
 
         // Named so a validation layout/format complaint identifies the target instead of a bare handle.
         m_SceneColor->SetDebugName("SceneColor");

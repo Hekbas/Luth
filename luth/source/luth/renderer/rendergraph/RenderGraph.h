@@ -140,6 +140,7 @@ namespace Luth::RG
 
             // Compile output
             bool culled = false;
+            QueueStream stream = QueueStream::GraphicsA;
             u32 sortOrder = 0;
         };
 
@@ -250,12 +251,9 @@ namespace Luth::RG
         // Compile: Cull -> Barrier Solve (topo sort is implicit; passes added in order)
         void Compile();
 
-        // Execute the graph against the per-view QueueRecorders triplet. Each pass routes by PassNode::queueFamily:
-        //   AsyncCompute -> recorders.compute
-        //   Graphics     -> recorders.gA (until the first AsyncCompute pass is seen) then recorders.gB
+        // Execute the graph against the per-view QueueRecorders triplet, each pass on its PassNode::stream.
         // Returns true iff at least one AsyncCompute pass executed (forwarded to SubmitView so the compute submit
-        // can be skipped when the graph routed nothing). Graphics-only graphs collapse to gA alone; gB and compute
-        // primaries get empty-submitted by the caller.
+        // can be skipped when the graph routed nothing). Unused primaries get empty-submitted by the caller.
         bool Execute(QueueRecorders recorders, Luth::GPUTimerPool* timers = nullptr);
 
         // Internal API for Builder: Image resources
@@ -334,6 +332,8 @@ namespace Luth::RG
         void CullDeadPasses();
         void SolveBarriers();
         void ComputeLifetimes();
+        // AsyncCompute -> compute; Graphics -> gA up to the first AsyncCompute or presenting pass, gB from there on.
+        void AssignStreams();
 
         // Nearest prior pass that wrote `handle` before `beforePass` (UINT32_MAX if none); graph-dump/trace edges.
         u32 FindLastWriter(ResourceHandle handle, u32 beforePass) const;

@@ -103,17 +103,17 @@ for (u64 label = m_LastReclaimedLabel + 1; label + 1 <= frameIndex; ++label) {
 
 ## RenderGraph queue routing
 
-`PassNode::queueFamily ∈ { Graphics, AsyncCompute }`. Default Graphics — opt into async via the 4-arg `AddComputePass<Data>(name, QueueFamily::AsyncCompute, setup, execute)`. `RG::Execute(QueueRecorders, timers) → bool hasComputeWork`. Phase 2 dispatches per pass:
+`PassNode::queueFamily ∈ { Graphics, AsyncCompute }`. Default Graphics — opt into async via the 4-arg `AddComputePass<Data>(name, QueueFamily::AsyncCompute, setup, execute)`. `RG::Execute(QueueRecorders, timers) → bool hasComputeWork`. `Compile` assigns each pass a `QueueStream` (`AssignStreams`) and phase 2 records it on that primary:
 
 ```
-seenAsyncCompute = false
+pastSplit = false
 for each non-culled pass:
-    primary = AsyncCompute   ? recorders.compute
-            : seenAsyncCompute ? recorders.gB
-            :                    recorders.gA
-    if (AsyncCompute) { seenAsyncCompute = true; hasComputeWork = true; }
-    emit pre-barriers → execute body → emit post-barriers (all on `primary`)
+    if (AsyncCompute)                 { stream = Compute; pastSplit = true; continue; }
+    if (writes an image whose finalState is Present)   pastSplit = true
+    stream = pastSplit ? GraphicsB : GraphicsA
 ```
+
+**Presenting pass.** Only gB waits `imageAvailable`, so every pass that writes the swapchain image must be in gB even when the graph has no async work: the minimal graph with no open view, and every frame while the frame debugger is frozen. In gA the transition races the acquire (sync-val `WRITE_AFTER_PRESENT`).
 
 **Ordering invariant.** Passes keep registration order, and each view has one compute submit ordered gA → compute → gB. An AsyncCompute pass may therefore read only gA outputs and other compute outputs. It must not depend on a graphics pass registered after the first AsyncCompute pass: that pass records into gB, which runs after the view's compute submit. Not validated at graph build.
 
@@ -166,9 +166,11 @@ Same logic for buffer barriers and external `finalState` post-barriers when the 
 |---|---|---|
 | `GPUTaggedPageAllocator` 64 MB backings + large-one-shot | `GrowBackingPoolLocked` / `AllocateLargeTagged` | CONCURRENT: universal CPU→GPU data path, read by async-compute passes |
 | RG transient images + buffers | `RenderResourceCache::GetTexture` / `GetBuffer` | CONCURRENT |
-| Persistent `VKTexture` | `VKTexture::CreateImage` | CONCURRENT iff `STORAGE_BIT` (compute outputs) **OR** (`DEPTH_STENCIL_ATTACHMENT_BIT` + `SAMPLED_BIT`) (depth sampled by compute — SceneDepth → GTAODepthPrefilter); else EXCLUSIVE |
+| Persistent `VKTexture` | `VKTexture::CreateImage` | CONCURRENT iff `STORAGE_BIT` (compute outputs) **OR** (`DEPTH_STENCIL_ATTACHMENT_BIT` + `SAMPLED_BIT`) (depth sampled by compute — SceneDepth → GTAODepthPrefilter) **OR** uploaded data (written on transfer or graphics, sampled by raster and by RT shading on compute) **OR** the `crossQueue` constructor flag; else EXCLUSIVE |
+| Slim G-buffer (normal, roughness, motion, material ID, specular F0) | `FrameTargets::Allocate` (and the black fallback sky cubes in `IBLPrecompute`) | CONCURRENT via `crossQueue`: written by raster, read by the async RT and denoise passes. A new color target that an AsyncCompute pass reads needs the same flag |
+| Frame-debugger archives | `AllocateArchiveImage` | CONCURRENT: copied on the pass's own queue, sampled on graphics |
 | `UploadContext` staging | `CreateResources` | EXCLUSIVE — transfer-queue-only |
-| Color RTs (RGBA16F SceneColor, RGBA8 LDR) | per-format VKTexture path | EXCLUSIVE — preserves AMD Delta Color Compression |
+| Other color RTs (RGBA16F SceneColor, RGBA8 LDR) | per-format VKTexture path | EXCLUSIVE — preserves AMD Delta Color Compression |
 | Geometry vertex/index buffers | `GeometryPool::AddChunk` (pooled static) + `VulkanBuffer` (dedicated skinned) | CONCURRENT: read cross-queue by the AsyncCompute BLAS build (index on the skinned refit, vertex on the deferred static build) and the deform compute; NVIDIA ignores sharing, VBs carry no DCC |
 | AS storage, deformed vertex buffers | `TlasBuilder`, `VKAccelerationStructure`, `RtSubsystem` | CONCURRENT: written on async compute (AS builds, deform compute), read across queues (RT trace, raster draws of deformed meshes) |
 | Swapchain images | `VulkanSwapchain` | EXCLUSIVE — graphics presents |
@@ -201,7 +203,7 @@ The per-frame `TlasBuild` pass (which orchestrates skinning compute dispatch + s
 
 ## Blocking submit paths
 
-`VulkanContext::ImmediateSubmit` records into its own pool, submits on the graphics queue and blocks on `vkWaitForFences`. This is a documented deviation from the no-fence-wait rule, allowed only off the per-frame path. Callers: IBL/sky bakes (`IBLPrecompute`, main thread via `SyncSkyEnvironment`), picking readback (main thread, on a click), harness and frame-debugger captures, the thumbnail preview scene, init-time work (bindless white pixel, empty TLAS seed, volumetric noise bakes), per-view history clears, and the initial layout transition of data-less `VKTexture`s. The history clears in `RenderPipeline::RecreateViewTextures` run inside the render stage when a view is resized (`EnsureViewResources` from `PrepareForTargets`), so a resize blocks a worker for one fence wait. Whether a render-stage path also creates data-less `VKTexture`s has not been checked.
+`VulkanContext::ImmediateSubmit` records into its own pool, submits on the graphics queue and blocks on `vkWaitForFences`. This is a documented deviation from the no-fence-wait rule, allowed only off the per-frame path. Callers: IBL/sky bakes (`IBLPrecompute`, main thread via `SyncSkyEnvironment`), picking readback (main thread, on a click), harness and frame-debugger captures, the thumbnail preview scene, init-time work (bindless white pixel, empty TLAS seed, volumetric noise bakes), per-view history clears, and the initial clear and layout transition of data-less `VKTexture`s (color 0, depth 1, so no reader ever sees undefined texels). The history clears in `RenderPipeline::RecreateViewTextures` also create about 60 data-less `VKTexture`s, each with its own submit and fence wait. A panel resize runs this on the main thread; creating a view, or changing half-resolution, volumetric quality or the OIT layer budget, reaches it inside the render stage (`EnsureViewResources` from `PrepareForTargets`) and blocks a worker for all of them.
 
 `UploadContext::WaitForUpload` and a full staging ring also block the caller on the upload timeline.
 
@@ -235,7 +237,8 @@ Unchanged from the single-queue path. `UploadContext::PushPendingBind(outIndex, 
 - No `VUID-vkCmdPipelineBarrier2-srcStageMask-*` for cross-queue barriers — TOP_OF_PIPE substitution **plus** the `ALL_COMMANDS` cross-queue waits cover it (the substitution alone does *not* — see the cross-queue rule above).
 - No cross-queue `SYNC-HAZARD-WRITE_AFTER_WRITE`: the `ALL_COMMANDS` cross-queue waits gate the reader's empty-source-scope layout transition; the first-view gA → prev-frame-compute wait closes the cross-frame persistent-resource case.
 - No `VUID-vkCmdBlitImage-commandBuffer-cmdpool` — `UploadImageMipped` stays on graphics queue.
-- No `VK_QUEUE_FAMILY_IGNORED` complaints on cross-queue resources — CONCURRENT applied per the opt-in policy.
+- No `VK_QUEUE_FAMILY_IGNORED` complaints on cross-queue resources — CONCURRENT applied per the opt-in policy. The layer only tracks queue-family use through copies and dispatches, so a wrong EXCLUSIVE color target stays silent until something copies it (the frame debugger did).
+- No `WRITE_AFTER_PRESENT` / `WRITE_AFTER_READ` against a swapchain image: every acquire wait is `ALL_COMMANDS` and gates the submit holding the image's first transition. Popped-out editor windows get the same rule from `Editor.cpp` (see editor.md).
 - No `VUID-vkCmdDraw-None-09600` from descriptor layout-mismatch — per-frame descriptor cycling preserved (game frame K writes slot K%3; render reads (K-1)%3 — distinct), and UAB on BoneMatrix + GTAOMain handles the pipeline-depth race that per-view 3-submit overhead exposes.
 
 ## Single-family fallback

@@ -241,10 +241,11 @@ namespace Luth
             {
                 if (!hdrPath.empty())
                     LH_LOG(Renderer, warn, "IBL: No HDR environment found at '{}'. IBL disabled.", hdrPath.string());
+                // Black stand-ins; ray misses still sample them on async compute.
                 result.irradianceMap  = std::make_shared<VKTexture>(1, 1, TextureFormat::RGBA16F, 6,
-                    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1);
+                    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1, 0, /*crossQueue*/ true);
                 result.prefilteredMap = std::make_shared<VKTexture>(1, 1, TextureFormat::RGBA16F, 6,
-                    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1);
+                    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, 1, 0, /*crossQueue*/ true);
                 result.environmentMap = result.prefilteredMap;
             }
             else
