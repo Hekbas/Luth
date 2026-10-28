@@ -78,9 +78,8 @@ namespace Luth
     static void ApplyStyleFromFile(const fs::path& path)      { ApplyStyleFile(EditorStyle::LoadFromFile(path)); }
 
     // ---- ImGui Vulkan entry points ----
-    // The backend submits and presents popped-out windows itself, on the engine's graphics queue. These two
-    // replacements put that work behind VulkanContext's queue mutex. Its wait-idle calls (window resize, close, shutdown) are
-    // not covered: they run in the editor frame, when no stage is submitting.
+    // invariant: ImGui's own submits and presents for popped-out windows share the engine's graphics queue, so they go
+    // through VulkanContext's queue mutex. Its wait-idle calls are not covered: no stage submits then. see arch/editor.md
 
     static VKAPI_ATTR VkResult VKAPI_CALL ImGuiQueueSubmit(VkQueue queue, u32 count, const VkSubmitInfo* submits, VkFence fence)
     {
