@@ -146,26 +146,24 @@ public float G1_GGX(float NdotX, float alpha)
     return 2.0 * NdotX / max(NdotX + sqrt(a2 + (1.0 - a2) * NdotX * NdotX), 1.0e-6);
 }
 
-// ---- Dielectric transmission (Walter 2007 rough-refraction GGX BTDF) ----
-// Refraction half-vector in N's hemisphere; valid transmission has VoH > 0, LoH < 0.
-public float3 GlassHalfVector(float3 V, float3 L, float relEta, float3 N)
+// ---- Glass energy table parametrization (glass_energy_lut.slang bakes it, brdf.slang reads it) ----
+// u = sqrt(NoV), v = roughness, w = the signed normal-incidence amplitude (1 - relEta) / (1 + relEta), which runs
+// through IOR 1 without a seam: entering glass above 0.5, leaving it below. k_GlassMaxAmp is IOR 4, the decode's cap.
+// invariant: the domain ends (NoV 1, roughness 1) and IOR 1, where the albedo has a kink, sit on texel centres.
+public static const uint k_GlassEnergySize = 33u;   // odd; mirrored by IBLPrecompute.cpp
+static const float k_GlassMaxAmp = 0.6;
+public float3 GlassEnergyCoord(float NoV, float roughness, float relEta)
 {
-    float3 h = normalize(relEta * V + L);
-    return (dot(h, N) < 0.0) ? -h : h;
+    float3 p = float3(sqrt(saturate(NoV)), roughness, 0.5 + 0.5 * (1.0 - relEta) / ((1.0 + relEta) * k_GlassMaxAmp));
+    return (p * float(k_GlassEnergySize - 1u) + 0.5) / float(k_GlassEnergySize);
+}
+public float3 GlassEnergyParams(uint3 texel)   // inverse: NoV, roughness, relEta
+{
+    float3 p = float3(texel) / float(k_GlassEnergySize - 1u);
+    float  s = (2.0 * p.z - 1.0) * k_GlassMaxAmp;
+    return float3(p.x * p.x, p.y, (1.0 - s) / (1.0 + s));
 }
 
-// VNDF transmission pdf, Jacobian |LoH|/d^2; zero unless the sidedness is a valid refraction.
-public float PdfGlassBTDF(float3 N, float3 V, float3 L, float roughness, float relEta)
-{
-    float3 h   = GlassHalfVector(V, L, relEta, N);
-    float  VoH = dot(V, h), LoH = dot(L, h);
-    if (VoH <= 0.0 || LoH >= 0.0) return 0.0;
-    float NoV = max(dot(N, V), 1.0e-4);
-    float a   = roughness * roughness;
-    float d   = relEta * VoH + LoH;
-    float Dv  = G1_GGX(NoV, a) * VoH * D_GGX(N, h, roughness) / NoV;   // VNDF density
-    return Dv * abs(LoH) / max(d * d, 1.0e-6);
-}
 // Heitz 2018 VNDF half-vector for tangent-space Ve (N = +Z), anisotropic in ax/ay.
 public float3 SampleGGXVNDFAniso(float3 Ve, float ax, float ay, float u1, float u2)
 {

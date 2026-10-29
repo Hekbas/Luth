@@ -1077,6 +1077,7 @@ namespace Luth
             ctx.prefilteredView = std::static_pointer_cast<VKTexture>(m_Lighting.GetPrefilteredMap())->GetImageView();
             ctx.environmentView = std::static_pointer_cast<VKTexture>(m_Lighting.GetEnvironmentMap())->GetImageView();
             ctx.brdfView        = std::static_pointer_cast<VKTexture>(m_Lighting.GetBRDFLut())->GetImageView();
+            ctx.glassEnergyView = std::static_pointer_cast<VKTexture>(m_Lighting.GetGlassEnergyLut())->GetImageView();
         }
         for (auto& [targets, vr] : m_ViewResources)
         {

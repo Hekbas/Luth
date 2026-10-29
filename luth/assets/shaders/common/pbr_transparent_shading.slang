@@ -126,8 +126,9 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                                        mi.clearcoat, mi.clearcoatRoughness, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
-    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
-        SetThinSheet(surf, V, mi.ior, AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness);
+    if (mi.transmission > 0.0)
+        SetGlass(surf, V, (m.flags & FLAG_THIN_WALLED) != 0u, mi.ior,
+                 AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness);
 
     float3 sunVis = TraceSunShadow(worldPos, nrm);
     DirectionalLightData dl = LoadDirLight();

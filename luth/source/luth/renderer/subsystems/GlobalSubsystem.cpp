@@ -47,8 +47,9 @@ namespace Luth
                                       "GlobalUniforms", kGuFields, sizeof(GlobalUniforms));
 
         // Set 0 layout: 0 = GlobalUBO, 1-3 = IBL samplers, 4 = GTAO sampler, 5 = GTAO UBO, 6 = TLAS,
-        // 7 = full-resolution environment cube, 8 = clamped-energy stats (common/clamp_stats.slang).
-        VkDescriptorSetLayoutBinding bindings[10] = {};
+        // 7 = full-resolution environment cube, 8 = clamped-energy stats (common/clamp_stats.slang),
+        // 9 = area-light LTC table, 10 = glass interface energy table.
+        VkDescriptorSetLayoutBinding bindings[11] = {};
 
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -101,9 +102,15 @@ namespace Luth
         bindings[9].descriptorCount = 1;
         bindings[9].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
+        // Glass interface energy table (common/brdf.slang).
+        bindings[10].binding         = 10;
+        bindings[10].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[10].descriptorCount = 1;
+        bindings[10].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
         // invariant: cycled per-frame slots still need UAB; write-vs-still-pending
         // races slip past the slot rotation in practice (validation layer 03047).
-        VkDescriptorBindingFlags bindingFlags[10] = {};
+        VkDescriptorBindingFlags bindingFlags[11] = {};
         for (u32 i = 0; i < 6; ++i)
             bindingFlags[i] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
         bindingFlags[6] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
@@ -115,14 +122,16 @@ namespace Luth
                         | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
         bindingFlags[9] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
                         | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+        bindingFlags[10] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
+                         | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
         VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        bindingFlagsCI.bindingCount  = 10;
+        bindingFlagsCI.bindingCount  = 11;
         bindingFlagsCI.pBindingFlags = bindingFlags;
 
         VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         layoutInfo.pNext        = &bindingFlagsCI;
         layoutInfo.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        layoutInfo.bindingCount = 10;
+        layoutInfo.bindingCount = 11;
         layoutInfo.pBindings    = bindings;
         vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &m_GlobalSetLayout);
     }
@@ -465,7 +474,7 @@ namespace Luth
 
         VkDevice device = VulkanContext::Get().GetDevice();
 
-        VkDescriptorImageInfo irrInfo{}, pfInfo{}, lutInfo{}, envInfo{};
+        VkDescriptorImageInfo irrInfo{}, pfInfo{}, lutInfo{}, envInfo{}, glassInfo{};
         if (ctx.haveIBL)
         {
             irrInfo.sampler     = ctx.iblSampler;
@@ -483,6 +492,10 @@ namespace Luth
             envInfo.sampler     = ctx.iblSampler;
             envInfo.imageView   = ctx.environmentView;
             envInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            glassInfo.sampler     = ctx.iblSampler;
+            glassInfo.imageView   = ctx.glassEnergyView;
+            glassInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
 
         VkDescriptorImageInfo ltcInfo{};
@@ -498,7 +511,7 @@ namespace Luth
         // Stable bindings: propagate to every cycled slot. Allocate-time write; the resize path
         // (RenderPipeline::EnsureViewResources) gates on WaitForGPU before re-entering WriteView
         // so no in-flight cmd buffer is bound.
-        VkWriteDescriptorSet writes[6 * MAX_FRAMES_IN_FLIGHT] = {};
+        VkWriteDescriptorSet writes[7 * MAX_FRAMES_IN_FLIGHT] = {};
         u32 n = 0;
         for (u32 s = 0; s < MAX_FRAMES_IN_FLIGHT; ++s)
         {
@@ -534,6 +547,14 @@ namespace Luth
                 writes[n].descriptorCount = 1;
                 writes[n].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 writes[n].pImageInfo      = &envInfo;
+                ++n;
+
+                writes[n] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                writes[n].dstSet          = vr.globalDescriptorSet[s];
+                writes[n].dstBinding      = 10;
+                writes[n].descriptorCount = 1;
+                writes[n].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[n].pImageInfo      = &glassInfo;
                 ++n;
             }
 

@@ -23,6 +23,7 @@ namespace Luth
         // sharp sky (skybox, mirror-ray misses, the path tracer); LOD 0 of the 128 px prefilter blurs it.
         std::shared_ptr<Texture>        environmentMap;
         std::shared_ptr<Texture>        brdfLut;
+        std::shared_ptr<Texture>        glassEnergyLut;   // rough dielectric interface albedo (Set 0 b10)
         VkSampler                       iblSampler = VK_NULL_HANDLE;
 
         // Skybox resources (compiled alongside IBL)

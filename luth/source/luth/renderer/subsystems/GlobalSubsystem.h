@@ -22,6 +22,7 @@ namespace Luth
         VkImageView prefilteredView  = VK_NULL_HANDLE;
         VkImageView environmentView  = VK_NULL_HANDLE;   // binding 7: full-res sky radiance
         VkImageView brdfView         = VK_NULL_HANDLE;
+        VkImageView glassEnergyView  = VK_NULL_HANDLE;   // binding 10: rough glass interface albedo (3D)
         VkSampler   iblSampler       = VK_NULL_HANDLE;
 
         // GTAO binding 4 (final-AO sampler). Required.

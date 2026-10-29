@@ -247,6 +247,7 @@ namespace Luth
         m_PrefilteredMap.reset();
         m_EnvironmentMap.reset();
         m_BRDFLut.reset();
+        m_GlassEnergyLut.reset();
         m_LtcTable.reset();
         ReleaseEnvTable();
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
@@ -650,6 +651,7 @@ namespace Luth
         m_PrefilteredMap = ibl.prefilteredMap;
         m_EnvironmentMap = ibl.environmentMap;
         m_BRDFLut        = ibl.brdfLut;
+        m_GlassEnergyLut = ibl.glassEnergyLut;
         m_IBLSampler     = ibl.iblSampler;
         m_SkyboxVB       = ibl.skyboxVB;
         m_SkyboxVertSpv  = std::move(ibl.skyboxVertSpv);
