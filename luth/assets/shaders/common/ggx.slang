@@ -54,6 +54,10 @@ public void ThinSlab(float cosI, float ior, float3 sigma, float thickness, out f
     T = (1.0 - F) * (1.0 - F) * e / den;
 }
 
+// Base-colour tint of one closed-glass interface. A path through a volume crosses two, so the square root gives the
+// base colour once per passage, as a thin sheet and the raster backdrop do. Internal reflections stay untinted.
+public float3 GlassInterfaceTint(float3 baseColor) { return sqrt(saturate(baseColor)); }
+
 // Absorption coefficient from the glTF volume pair (attenuation colour reached at the attenuation distance).
 public float3 AttenuationSigma(float3 attColor, float attDistance)
 {

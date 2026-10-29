@@ -192,7 +192,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         // and tinted by the base colour, the same sheet the PT and the shadow rays use.
         float  tw = mi.transmission * (1.0 - mi.metallic);
         float3 back = refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb;
-        color      += back * surf.sheetT * tw;
+        color      += back * surf.sheetT * (tw * surf.baseScale);
         alphaOut    = lerp(cov, 1.0, tw);
     }
     else if (mi.transmission > 0.0)
@@ -247,9 +247,9 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                 float2 uv = clamp(refrUV + float2(cos(th), sin(th)) * rr, float2(0.0), float2(1.0));
                 back += refractionBackdrop.SampleLevel(uv, 0.0).rgb;
             }
-            back *= beer * (1.0 / 16.0);
+            back *= beer * saturate(mi.baseColor.rgb) * (1.0 / 16.0);   // tinted once per passage
             float  Fv     = F_Dielectric(saturate(dot(nrm, V)), relEta);
-            color        += back * ((1.0 - Fv) * tExit * tw);
+            color        += back * ((1.0 - Fv) * tExit * tw * surf.baseScale);
             alphaOut      = lerp(cov, 1.0, tw);   // glass provides its own (refracted) background
         }
     }

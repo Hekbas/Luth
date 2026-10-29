@@ -262,5 +262,6 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
 // cancels, and the raster backdrop carries no such factor. Separable Smith G2 = G1(V) G1(L), as the energy table.
 public float3 GlassTransmitWeight(float3 L, SurfaceBRDF s)
 {
-    return float3(s.transmission * (1.0 - s.metallic) * s.baseScale * s.glassMs * G1_GGX(abs(dot(s.N, L)), s.roughness * s.roughness));
+    return GlassInterfaceTint(s.albedo) * (s.transmission * (1.0 - s.metallic) * s.baseScale * s.glassMs
+                                           * G1_GGX(abs(dot(s.N, L)), s.roughness * s.roughness));
 }
