@@ -74,7 +74,8 @@ namespace Luth
             ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             ci.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             ci.samples       = VK_SAMPLE_COUNT_1_BIT;
-            ci.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+            // The copy records on whichever queue ran the pass; ImGui and the previews sample it on graphics.
+            VulkanContext::Get().ApplyConcurrentSharing(ci);
 
             a.alloc = VulkanAllocator::AllocateImage(ci, VMA_MEMORY_USAGE_AUTO, a.image);
 

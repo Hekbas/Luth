@@ -277,6 +277,7 @@ namespace Luth::RG
         CullDeadPasses();
         ComputeLifetimes();
         SolveBarriers();
+        AssignStreams();
 
         // One-shot dump for the no-editor path: LUTH_RG_DUMP=<path> writes <path> (.dot) + <path>.json once.
         static const char* s_dumpPath = std::getenv("LUTH_RG_DUMP");
@@ -533,6 +534,28 @@ namespace Luth::RG
                         line("post", m_Resources[b.resource.index - 1].desc.name, UINT32_MAX, b.before, b.after, b.crossQueueSrc, b.reason);
                 }
             }
+        }
+    }
+
+    void RenderGraph::AssignStreams()
+    {
+        bool pastSplit = false;
+        for (auto& pass : m_Passes)
+        {
+            if (pass.culled) continue;
+            if (pass.queueFamily == QueueFamily::AsyncCompute)
+            {
+                pass.stream = QueueStream::Compute;
+                pastSplit   = true;
+                continue;
+            }
+
+            // Only gB waits the swapchain acquire, so a presenting pass belongs there even when the graph has no
+            // async work (no open view, frozen frame debugger). see arch/multi-queue.md
+            for (const ResourceHandle& handle : pass.writes)
+                if (m_Resources[handle.index - 1].finalState == ResourceState::Present) pastSplit = true;
+
+            pass.stream = pastSplit ? QueueStream::GraphicsB : QueueStream::GraphicsA;
         }
     }
 
@@ -814,10 +837,8 @@ namespace Luth::RG
         if (timers) timers->ResetForFrame(recorders.gA);
 
         // hasComputeWork = "did any pass route to compute"; returned to SubmitView so it can skip the compute
-        // submit when the graph stays graphics-only. seenAsyncCompute drives the graphics-A->graphics-B split:
-        // graphics passes before the first AsyncCompute pass go to gA; after, gB. Inter-frame the split resets.
-        bool hasComputeWork  = false;
-        bool seenAsyncCompute = false;
+        // submit when the graph stays graphics-only.
+        bool hasComputeWork = false;
 
         // Indexed by m_Passes index; slots for culled / compute passes stay default-constructed and unused.
         std::vector<PassExecState> passStates(m_Passes.size());
@@ -915,19 +936,15 @@ namespace Luth::RG
 
             LH_PROFILE_SCOPE_DYNAMIC(pass.name);
 
-            // Per-pass primary selection: AsyncCompute -> compute; Graphics -> gA before first AsyncCompute, gB after.
-            // First AsyncCompute encountered also flips hasComputeWork (returned to SubmitView) and seenAsyncCompute
-            // (drives the gA/gB split for subsequent graphics passes).
-            VkCommandBuffer primaryCmd;
-            if (pass.queueFamily == QueueFamily::AsyncCompute)
+            VkCommandBuffer primaryCmd = recorders.gA;
+            if (pass.stream == QueueStream::Compute)
             {
-                primaryCmd       = recorders.compute;
-                hasComputeWork   = true;
-                seenAsyncCompute = true;
+                primaryCmd     = recorders.compute;
+                hasComputeWork = true;
             }
-            else
+            else if (pass.stream == QueueStream::GraphicsB)
             {
-                primaryCmd = seenAsyncCompute ? recorders.gB : recorders.gA;
+                primaryCmd = recorders.gB;
             }
 
             // GPU-side breadcrumb (VK_NV_device_diagnostic_checkpoints). The driver retains the

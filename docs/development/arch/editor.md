@@ -109,6 +109,8 @@ alpha + segment count). Default-constructed in a runtime build (no camera, empty
 
 **Frame integration:** `App::Run()` calls `EditorHooks::Get()->BeginFrame()`, then `OnUpdate()` (app override), then `EditorHooks::Get()->Render()` and `EndFrame()`. The hook impl forwards each to the corresponding `Editor::*` static. ImGui draw data is consumed by `RenderPipeline::AddImGuiPass()` in the render graph. `ImGui::UpdatePlatformWindows` / `RenderPlatformWindowsDefault` run inside `Editor::EndFrame` when viewports are enabled.
 
+**ImGui Vulkan entry points:** the `imgui` project is built with `IMGUI_IMPL_VULKAN_NO_PROTOTYPES`, so the backend takes its Vulkan functions from `LoadImGuiVulkanFunction` (`Editor.cpp`). Two are replaced: `vkQueueSubmit` and `vkQueuePresentKHR` go through `VulkanContext::Submit` / `Present`, because popped-out windows use the engine's graphics queue and must take its mutex. The backend's `vkQueueWaitIdle` / `vkDeviceWaitIdle` (window resize, close, shutdown) still bypass it; they run on the main thread while no stage is submitting. The submit also widens the acquire wait to `ALL_COMMANDS`: the pinned 1.91.8 backend transitions a popped-out window's image from `TOP_OF_PIPE`, which its `COLOR_ATTACHMENT_OUTPUT` wait does not gate. Upstream has since changed the barrier; after an ImGui upgrade the widening can go, the mutex routing must stay.
+
 ## Widget library (`luthien/widgets/`)
 
 `Luth::UI` wrappers over ImGui, umbrella include `widgets/Widgets.h`. Panels prefer these over raw ImGui.
