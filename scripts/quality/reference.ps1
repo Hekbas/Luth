@@ -7,6 +7,7 @@
 #
 #   .\reference.ps1                          # everything, results in .\reference
 #   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | soak | temporal | scenes | geometry | materials
+#   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -15,7 +16,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'cache', 'soak', 'temporal', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'cache', 'temporal', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -1234,8 +1235,11 @@ if ($Suites -contains 'cache') {
 # GPU-bound soak: the Bistro with its small emissive triangles cut (that removes the CPU bottleneck), repeated, because a
 # fault here shows only in some runs. An exploding ReSTIR DI weight puts the whole specular energy into its firefly
 # clamp (99.99%; a healthy frame's lone fireflies stay under 60%) and leaves pixels far above any emitter in view.
-# Meaningful in -Config Release.
-if ($Suites -contains 'soak' -and (Test-Path $TestProject)) {
+# Release only: Debug is CPU-bound and would pass without testing anything.
+if ($Suites -contains 'soak' -and $Config -ne 'Release') {
+    Add-Row 'soak' 'Bistro 1080p' 'GPU-bound run' $null '-Config Release' "VOID($Config is CPU-bound)"
+}
+elseif ($Suites -contains 'soak' -and (Test-Path $TestProject)) {
     $worstClamp = $null; $worstMax = 0.0; $over = 0; $code = 0
     for ($i = 0; $i -lt $SoakRuns; $i++) {
         $tag = "Bistro.soak-$i"

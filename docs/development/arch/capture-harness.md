@@ -173,7 +173,8 @@ Bistro at 1080p with the small emissive triangles cut (`emissiveLights.minPowerL
 repeated `-SoakRuns` times (4). It fails when the ReSTIR DI specular clamp removes more than 90% of the energy or any pixel
 exceeds 1e7 nits: an exploding reservoir weight puts 99.99% into the clamp, a healthy frame's lone fireflies at most about
 60%. Repeats matter: the half-resolution texel fault hit about two runs in three, was never seen in the first run of a new
-build, and passed every single-capture gate.
+build, and passed every single-capture gate. Not in the default suite list: a Debug build is CPU-bound and
+would pass without testing anything, so any other config reports VOID.
 
 ### Measurement discipline
 
