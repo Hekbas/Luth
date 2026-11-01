@@ -172,6 +172,7 @@
 | v3.30.1 | `settled-wind` | Wind-deformable meshes stop paying for a pose that no longer changes: per-BLAS deform plan, deform, refit and TLAS rebuild skipped once settled, reset on wind or shader change, TLAS hash covers model and material slot. Sponza 1440p GPU time down 1.7 ms. Part of #197 | 2026-12-12 |
 | v3.30.2 | `render-overlap` | CPU recording overlaps the GPU: present runs one frame late, before the next first submit, with acquire semaphores advanced only on success; OIT store skips zero-weight cache rays and invisible fragments. 1440p wall time Sponza 52 to 37 ms, Bistro 54 to 44 ms. Part of #197 | 2026-12-12 |
 | v3.30.3 | `validation-hazards` | Vulkan validation clean-up: images read on both queues are concurrent, the pass that writes the swapchain always records in graphics-B, ImGui pop-out windows submit and present through the queue mutex, data-less textures are cleared at creation | 2026-12-12 |
+| v3.30.4 | `half-res-texel` | ReSTIR DI corruption fixed: half-res RT passes pick their full-res G-buffer texel in integers (a float rounding tie let passes disagree about the surface and the reservoir weight explode), graphics-A waits for the last graphics-B, GPU-bound Bistro soak gate and a shader scan test | 2026-12-12 |
 
 ---
 
