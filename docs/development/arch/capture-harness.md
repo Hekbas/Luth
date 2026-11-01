@@ -157,15 +157,24 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 
 | Script | Does |
 |---|---|
-| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, temporal, scenes, geometry) |
+| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, cache, soak, temporal, scenes, geometry) |
 | `furnace.ps1` | White-furnace raster-vs-path-tracer agreement; unoccluded fixtures gate, the roofed one is reported only |
 | `bench_ab.ps1` | Interleaved A/B frame benchmark of a reference build against this checkout, waiting for an idle GPU per run |
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
 | `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog, glass and blend fixtures and their closed-form expectations |
 | `seq_compare.py` | Per-frame relMSE between two `--seq-dump` runs (history-reset gates) |
 | `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate) |
-| `hdr_stats.py` | ROI statistics on, or a comparison of, `--hdr` captures |
+| `hdr_stats.py` | ROI statistics, peak value or a comparison of `--hdr` captures |
 | `fit_ltc.py` | Fits the LTC table area lights use to the engine's GGX lobe |
+
+### GPU-bound soak (`-Suites soak -Config Release`)
+
+Bistro at 1080p with the small emissive triangles cut (`emissiveLights.minPowerLum=0.02`), which makes it GPU-bound,
+repeated `-SoakRuns` times (4). It fails when the ReSTIR DI specular clamp removes more than 90% of the energy or any pixel
+exceeds 1e7 nits: an exploding reservoir weight puts 99.99% into the clamp, a healthy frame's lone fireflies at most about
+60%. Repeats matter: the half-resolution texel fault hit about two runs in three, was never seen in the first run of a new
+build, and passed every single-capture gate. Not in the default suite list: a Debug build is CPU-bound and
+would pass without testing anything, so any other config reports VOID.
 
 ### Measurement discipline
 

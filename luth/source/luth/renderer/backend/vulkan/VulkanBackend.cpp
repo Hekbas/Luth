@@ -158,34 +158,18 @@ namespace Luth
         if (firstView) m_CurrentFrameLastComputeValue = 0;
 
         // ---- graphics-A submit ----
-        // Subsequent views wait the previous view's gB at EARLY_FRAGMENT_TESTS (inter-view depth ordering). First view
-        // waits the PREVIOUS frame's compute at ALL_COMMANDS: a persistent resource (shadow map) written here by ShadowPass
-        // must not race the previous frame's async-compute still reading it. imageAvailable is waited on the last gB now.
-        // see arch/multi-queue.md
+        // Waits the graphics-B submitted last. First view: the previous frame's, at ALL_COMMANDS. graphics-A overwrites what
+        // that frame still reads (depth, slim G-buffer, deformed vertices), and present does not reliably hold the CPU
+        // until it retires. It covers the previous frame's async compute too, which that graphics-B waited.
+        // Later views: the previous view's, at EARLY_FRAGMENT_TESTS (inter-view depth ordering). see arch/multi-queue.md
         VkSemaphoreSubmitInfo gaWait{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-        u32 gaWaitCount = 0;
-        if (!firstView)
-        {
-            gaWait.semaphore = m_FrameTimeline.GetHandle();
-            gaWait.value     = m_LastSubmittedGraphicsValue;
-            gaWait.stageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-            gaWaitCount = 1;
-        }
-        else if (frameIndex > 0)
-        {
-            const u32 prevSlot    = (u32)((frameIndex - 1) % MAX_FRAMES_IN_FLIGHT);
-            const u64 prevCompute = m_LastComputeValuePerFrame[prevSlot];
-            if (prevCompute > 0)
-            {
-                gaWait.semaphore = m_ComputeTimeline.GetHandle();
-                gaWait.value     = prevCompute;
-                gaWait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-                gaWaitCount = 1;
-            }
-        }
+        gaWait.semaphore = m_FrameTimeline.GetHandle();
+        gaWait.value     = m_LastSubmittedGraphicsValue;
+        gaWait.stageMask = firstView ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+        const u32 gaWaitCount = m_LastSubmittedGraphicsValue > 0 ? 1u : 0u;   // 0 right after (re)creating the timelines
 
         // The previous frame's present goes out before this frame's first submit, while the queue holds only that
-        // frame: it blocks until that frame retires, and this frame's recording has already overlapped it.
+        // frame: where present blocks on queued work it blocks on that frame alone, which recording already overlapped.
         if (firstView) m_Swapchain->FlushPendingPresent();
 
         const u64 gaSignalValue = ++m_LastSubmittedGraphicsValue;

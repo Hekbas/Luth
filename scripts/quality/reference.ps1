@@ -6,7 +6,8 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | temporal | scenes | geometry | materials
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | soak | temporal | scenes | geometry | materials
+#   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
@@ -30,7 +31,8 @@ param(
     # ReSTIR DI estimator rows: independent random streams (harness.seedSalt) averaged per gate. One stream's
     # 64-frame mean scatters ~0.74% (sd, 8 salts on qa_di_lights) around the loop, so a single seed misses the 1%
     # gate for ~1 salt in 4 of an unbiased estimator; 8 seeds put the gate at 3.8 standard errors.
-    [int]      $DiSeeds     = 8
+    [int]      $DiSeeds     = 8,
+    [int]      $SoakRuns    = 4
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,7 +101,7 @@ function Status-For([int] $exitCode, [bool] $pass) {
 
 # Suites on the reference-scene project would otherwise skip without a trace when it is not found.
 if (-not (Test-Path $TestProject)) {
-    foreach ($s in @('geometry', 'temporal', 'scenes') | Where-Object { $Suites -contains $_ }) {
+    foreach ($s in @('geometry', 'soak', 'temporal', 'scenes') | Where-Object { $Suites -contains $_ }) {
         Add-Row $s 'reference-scene project' 'path' $null $TestProject 'VOID(no test project)'
     }
 }
@@ -1228,6 +1230,32 @@ if ($Suites -contains 'cache') {
             }
         }
     }
+}
+
+# GPU-bound soak: the Bistro with its small emissive triangles cut (that removes the CPU bottleneck), repeated, because a
+# fault here shows only in some runs. An exploding ReSTIR DI weight puts the whole specular energy into its firefly
+# clamp (99.99%; a healthy frame's lone fireflies stay under 60%) and leaves pixels far above any emitter in view.
+# Release only: Debug is CPU-bound and would pass without testing anything.
+if ($Suites -contains 'soak' -and $Config -ne 'Release') {
+    Add-Row 'soak' 'Bistro 1080p' 'GPU-bound run' $null '-Config Release' "VOID($Config is CPU-bound)"
+}
+elseif ($Suites -contains 'soak' -and (Test-Path $TestProject)) {
+    $worstClamp = $null; $worstMax = 0.0; $over = 0; $code = 0
+    for ($i = 0; $i -lt $SoakRuns; $i++) {
+        $tag = "Bistro.soak-$i"
+        Remove-Item "$Out\$tag.pfm" -ErrorAction SilentlyContinue
+        $code = [math]::Max($code, (Invoke-Shot @($TestProject, '--scene', (Join-Path $testScenes 'Bistro.luth'), '--width', '1920',
+                '--height', '1080', '--frames', '200', '--set', 'renderMode=0', '--set', 'emissiveLights.minPowerLum=0.02',
+                '--set', 'restirDi.halfResolution=1', '--hdr', "$Out\$tag.pfm", '--shot', "$Out\$tag.png") "$Out\$tag.log"))
+        $hit = Select-String -Path "$Out\$tag.log" -Pattern 'clamped energy DI-spec ([0-9.]+)%' | Select-Object -Last 1
+        if (-not $hit -or -not (Test-Path "$Out\$tag.pfm")) { $code = [math]::Max($code, 1); continue }
+        $worstClamp = [math]::Max([double]$worstClamp, [double]$hit.Matches[0].Groups[1].Value)
+        $peak = (& python $hdrStats --peak "$Out\$tag.pfm" 1e7) | ConvertFrom-Json
+        $worstMax = [math]::Max($worstMax, $peak.max); $over += $peak.over
+    }
+    $note = "$SoakRuns runs, $Config"
+    Add-Row 'soak' 'Bistro 1080p' 'DI specular energy clamped, worst run %' $worstClamp '<=90' (Status-For $code ($worstClamp -ne $null -and $worstClamp -le 90)) $note
+    Add-Row 'soak' 'Bistro 1080p' 'pixels over 1e7 nits, all runs' $over '0' (Status-For $code ($over -eq 0)) ("max {0:E2} nits" -f $worstMax)
 }
 
 if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {

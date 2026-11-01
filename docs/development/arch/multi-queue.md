@@ -50,9 +50,9 @@ Frame F, N views queued (typical N = 1 or 2):
 
   view K ∈ [0..N):
     gA submit  (graphics queue):
-      wait    = K == 0 ? prevFrame m_ComputeTimeline @ lastComputeValue @ ALL_COMMANDS (if any)
-                         (cross-frame WAR: a gA write of a persistent resource must not race the previous
-                          frame's async compute still reading it; added for the retired raster shadow map)
+      wait    = K == 0 ? prevFrame m_FrameTimeline @ lastGBSignal @ ALL_COMMANDS
+                         (cross-frame WAR: gA overwrites depth, the slim G-buffer and the deformed vertices that the
+                          previous frame's gB still reads; that gB waited its compute, so this covers it too)
                        : m_FrameTimeline @ prevViewGBSignal @ EARLY_FRAGMENT_TESTS
                          (replaces the legacy inline InsertInterViewBarrier — same stage relationship,
                           synchronises view K's fragment-shader reads → view K+1's depth-write)
@@ -137,7 +137,7 @@ Every pass registered with `QueueFamily::AsyncCompute`:
 
 Each relies on the ordering invariant above: its graphics inputs must be produced in gA, and graphics consumers of its outputs land in gB. Two cross-frame waits exist because resources persist across frames and queues:
 
-- First-view gA waits the previous frame's last compute value (`ALL_COMMANDS`), so a graphics write to a persistent resource cannot race the previous frame's async compute still reading it. The wait was introduced for the single raster shadow map, which no longer exists; it remains the general guard for that case.
+- First-view gA waits the previous frame's last graphics-B value (`ALL_COMMANDS`). Depth, the slim G-buffer and the deformed vertices are single-buffered (or read as PREV one frame later): gA writes them, and the previous frame's async compute and graphics-B read them. Their imports are `Undefined`, whose `TOP_OF_PIPE` source scope orders nothing on its own. Present used to hide the gap by draining the GPU (see frame-pipeline.md "Present").
 - First-view compute waits the previous frame's last compute value (`COMPUTE_SHADER | ACCELERATION_STRUCTURE_BUILD`), so frame K's in-place BLAS refit cannot overlap frame K-1's ray tracing reading that BLAS.
 
 ## Cross-queue barrier rule (TOP_OF_PIPE substitution)
@@ -154,7 +154,7 @@ if (b.crossQueueSrc) {
 
 Rationale: a graphics-only src stage emitted on the compute primary violates VUID-vkCmdPipelineBarrier2-srcStageMask, so the src is dropped to the empty `TOP_OF_PIPE` / `NONE` scope and the cross-queue *semaphore* carries the dependency.
 
-**Wait-stage pairing (this was a real bug).** An empty source scope forms an execution-dependency chain with the carrying semaphore *only* when the wait's dst stage covers it, i.e. the cross-queue wait must be `ALL_COMMANDS` (logically later than every stage). A narrower wait (`COMPUTE_SHADER` / `FRAGMENT_SHADER`) leaves the reader's layout-transition *write* ungated and races the cross-queue producer (sync-val `WRITE_AFTER_WRITE`). The per-view cross-queue waits above are therefore `ALL_COMMANDS`; cross-*frame* reuse of a persistent resource on two queues (written on graphics, read on async-compute) is closed by the first-view gA → prev-frame-compute wait. Ref: Khronos cross-queue layout-transition example (its `srcStage=NONE` assumes `pWaitDstStageMask=TOP_OF_PIPE`). N-buffering those resources would let the cross-frame wait relax (deferred); `lastReader`/first-consumer sync placement (UE5 RDG) needs per-pass semaphores, also deferred.
+**Wait-stage pairing (this was a real bug).** An empty source scope forms an execution-dependency chain with the carrying semaphore *only* when the wait's dst stage covers it, i.e. the cross-queue wait must be `ALL_COMMANDS` (logically later than every stage). A narrower wait (`COMPUTE_SHADER` / `FRAGMENT_SHADER`) leaves the reader's layout-transition *write* ungated and races the cross-queue producer (sync-val `WRITE_AFTER_WRITE`). The per-view cross-queue waits above are therefore `ALL_COMMANDS`; cross-*frame* reuse of a persistent resource on two queues (written on graphics, read on async-compute) is closed by the first-view gA → previous-frame gB wait. Ref: Khronos cross-queue layout-transition example (its `srcStage=NONE` assumes `pWaitDstStageMask=TOP_OF_PIPE`). N-buffering those resources would let the cross-frame wait relax (deferred); `lastReader`/first-consumer sync placement (UE5 RDG) needs per-pass semaphores, also deferred.
 
 Same logic for buffer barriers and external `finalState` post-barriers when the consumer is on a different queue (today only swapchain Present, which stays on graphics — no cross-queue case exercised yet).
 
@@ -235,7 +235,7 @@ Unchanged from the single-queue path. `UploadContext::PushPendingBind(outIndex, 
 ## Validation expectations
 
 - No `VUID-vkCmdPipelineBarrier2-srcStageMask-*` for cross-queue barriers — TOP_OF_PIPE substitution **plus** the `ALL_COMMANDS` cross-queue waits cover it (the substitution alone does *not* — see the cross-queue rule above).
-- No cross-queue `SYNC-HAZARD-WRITE_AFTER_WRITE`: the `ALL_COMMANDS` cross-queue waits gate the reader's empty-source-scope layout transition; the first-view gA → prev-frame-compute wait closes the cross-frame persistent-resource case.
+- No cross-queue `SYNC-HAZARD-WRITE_AFTER_WRITE`: the `ALL_COMMANDS` cross-queue waits gate the reader's empty-source-scope layout transition; the first-view gA → previous-frame gB wait closes the cross-frame persistent-resource case.
 - No `VUID-vkCmdBlitImage-commandBuffer-cmdpool` — `UploadImageMipped` stays on graphics queue.
 - No `VK_QUEUE_FAMILY_IGNORED` complaints on cross-queue resources — CONCURRENT applied per the opt-in policy. The layer only tracks queue-family use through copies and dispatches, so a wrong EXCLUSIVE color target stays silent until something copies it (the frame debugger did).
 - No `WRITE_AFTER_PRESENT` / `WRITE_AFTER_READ` against a swapchain image: every acquire wait is `ALL_COMMANDS` and gates the submit holding the image's first transition. Popped-out editor windows get the same rule from `Editor.cpp` (see editor.md).

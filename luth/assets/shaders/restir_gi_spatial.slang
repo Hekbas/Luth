@@ -7,6 +7,7 @@
 // filter then resets outlier reservoirs before the store (main has NO early returns: its barriers need
 // every thread). AsyncCompute; shade reads b6. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import restir_common;        // OctDecode / PcgHash / RandFromSeed
 import restir_gi_common;     // GIReservoir + GiTargetFunction + Jacobian
 import material;
@@ -35,10 +36,7 @@ struct PC
 
 int2 GiGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 static const uint GI_MAX_DOMAINS = 9u;   // canonical + up to 8 neighbours (BASIC denominator records)
