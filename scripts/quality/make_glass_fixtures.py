@@ -20,6 +20,7 @@ beside it, per channel):
   qa_glass_view_pane        the thin pane: T = c (1-F)^2 e / (1 - F^2 e^2) at the view angle.
   qa_glass_view_block       a closed 0.6 m block, attenuation C at 0.6 m, authored OPAQUE render mode with a 5 cm
                             thickness: T = (1-F)^2 C; an opaque-mode route or the authored thickness both fail.
+                            Its frame (ROI 'tir') shows the backdrop by total reflection off the side wall: same T.
 
 White furnace (uniform unit sky, lossless white glass, so every pixel is 1 whatever the IOR and roughness):
 
@@ -248,6 +249,13 @@ for name, glass in [('qa_glass_view_pane', mesh(0, 'Glass', PLANE, mats['pane'],
     else:
         F = fresnel(ci, 1.0 / IOR)
         expect[name] = [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
+        # The frame of the block: rays that totally reflect off its left wall, then leave through the back face onto the
+        # backdrop. Unfolded, the path is the straight one, so the same closed form holds at that view angle.
+        edge = [-1.400, 1.0, 0.3]
+        rois[name]['tir'] = view_project(edge) + [0.012]
+        ci = view_cos(edge)
+        F = fresnel(ci, 1.0 / IOR)
+        expect[name + '_tir'] = [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
 
 # Closed glass whose shadow rays enter one face and leave another at a different angle: two identical absorbing
 # cubes, one low and one high, sun at 30 degrees, camera straight down (so a floor ROI is the same size anywhere).

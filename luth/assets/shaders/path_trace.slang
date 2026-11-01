@@ -112,8 +112,9 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
 }
 
 // invariant: NEE over the shared light distribution plus the sun; only triangle emitters are reachable by both
-// strategies, so only they take a power-heuristic weight (the hit side takes the complement).
-float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, inout uint seed)
+// strategies, so only they take a power-heuristic weight (the hit side takes the complement). Inside glass the
+// straight shadow ray is not the refracted path to them, so there BSDF sampling owns them whole.
+float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobeProbs lp, bool insideGlass, inout uint seed)
 {
     if (pc.nee == 0u) return float3(0.0);
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
@@ -127,7 +128,8 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
                         ? TransmittanceFromHit(alpha, x, s.ng, ls.L,
                                                ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))
                         : float3(1.0);
-        if (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0 && any(Tg > 0.0))
+        const bool bsdfOwned = insideGlass && (lightIndex & LIGHT_TYPE_TRI) != 0u;
+        if (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0 && any(Tg > 0.0) && !bsdfOwned)
         {
             float3 Li = ls.Li * Tg;
             if (MediumActive()) Li *= SegmentTransmittance(x, x + ls.L * ls.dist);   // guarded: fog-off stays bit-exact
@@ -310,7 +312,8 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         LobeProbs lp = ComputeLobeProbs(V, s, surf);
         // The walk carries subsurface diffuse; lp keeps its entry weight.
         if (lp.sssActive) { surf.diffuseW = 0.0; surf.localSss = false; }
-        float3 contrib = throughput * (emitted + DirectLighting(x, V, s, surf, lp, seed));
+        const bool insideGlass = surf.transmission > 0.0 && !surf.thinSheet && !s.frontFace;
+        float3 contrib = throughput * (emitted + DirectLighting(x, V, s, surf, lp, insideGlass, seed));
         // Firefly clamp INDIRECT contributions only (primary direct/emission stays unbiased).
         if (bounce > 0u)   // fireflyClamp <= 0 = unbiased reference: ClampAndReport only counts
             contrib = ClampAndReport(CLAMP_PT, contrib, Luminance(contrib), pc.fireflyClamp);
@@ -321,13 +324,13 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         bool   transmitted;
         float  pdfThis;
         if (!SampleBSDF(V, s, surf, lp, seed, newDir, throughput, transmitted, pdfThis)) break;
-        // A transmitted/SSS direction leaves the reflection hemisphere BsdfPdfReflect prices, so it
-        // cannot be MIS-paired with a light sample; fall back to full weight on the next hit.
-        pdfBsdfPrev = transmitted ? -1.0 : pdfThis;
+        // A transmitted/SSS direction leaves the reflection hemisphere BsdfPdfReflect prices, and inside glass no
+        // emitter was light-sampled: neither can be MIS-paired, so the next hit takes full weight.
+        pdfBsdfPrev = (transmitted || insideGlass) ? -1.0 : pdfThis;
         // NEE runs over the upper hemisphere only: a reflection sample starts a covered chain, a refraction extends
-        // the current one, and a subsurface walk ends it.
+        // the current one; a subsurface walk or an internal reflection in glass ends it.
         crossedNonShadowing = transmitted && !lp.sssActive && neeCovers;
-        neeCovers = !transmitted || (neeCovers && !lp.sssActive);
+        neeCovers = transmitted ? (neeCovers && !lp.sssActive) : !insideGlass;
 
         // Medium transition: refracting through the outward (front) side enters the medium, through the back
         // exits to air. Assignment (not toggle) self-heals open-mesh leaks; TIR keeps transmitted=false so the

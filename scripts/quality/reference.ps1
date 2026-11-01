@@ -864,6 +864,12 @@ if ($Suites -contains 'glass') {
             $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
             $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
             Add-Row 'glass' "$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For $c ($worst -le 0.02)) $note
+            if ($roi.tir) {
+                # Total reflection inside the block: black = the path ends at the wall.
+                $exp = $gfx.expected."${name}_tir"; $r = Glass-Ratio $f $roi 'tir'
+                $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $exp[$_] - 1) } | Measure-Object -Maximum).Maximum
+                Add-Row 'glass' "$name.tir.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.03' (Status-For $c ($worst -le 0.03)) ("rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2])
+            }
         }
         $j = (& python $hdrStats '--compare' "$Out\$name.raster.pfm" "$Out\$name.pt.pfm") | ConvertFrom-Json
         Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' 'PASS' ("lumRatio {0:N4}" -f $j.lumRatio)
