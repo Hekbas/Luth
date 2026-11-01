@@ -83,6 +83,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         pPix = clamp(int2(prevUV * float2(size)), int2(0), size - int2(1));
         pr   = prevRes[uint(pPix.y) * uint(size.x) + uint(pPix.x)];
+        pr.W = FiniteW(pr.W);
         // Validate against the previous reservoir's stored geometry (pad0 = raw depth, pad1/2 = oct). A
         // NO_LIGHT prev is still a valid BASIC domain (it owes its M to piSum), so the light-index test is
         // kept separate below: gate domain inclusion on confidence, not on the realized sample (RTXDI).
@@ -104,7 +105,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     // the current surface and psPrev == psCurr, collapsing BASIC back to 1/M.
     Reservoir c; ReservoirReset(c);
     int selDomain = -1;
-    if (ReservoirMergeSel(c, r.lightIndex, r.uvPacked, r.targetPdf, r.W, r.M, RandFromSeed(seed))) selDomain = 0;
+    const float canonTgt = RestirSampleTarget(g_Lights, r.lightIndex, r.uvPacked, worldPos, N, V, rough);
+    if (ReservoirMergeSel(c, r.lightIndex, r.uvPacked, canonTgt, r.W, r.M, RandFromSeed(seed))) selDomain = 0;
 
     float3 prevPos = float3(0.0);
     float3 prevN   = float3(0.0);
@@ -154,7 +156,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             piSum += piPrev * float(Mprev);
             if (selDomain == 1) selPi = piPrev;
         }
-        Wout = (psCurr > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (psCurr * piSum)) : 0.0;
+        Wout = (psCurr > 0.0 && piSum > 0.0) ? RestirBoundedW(c.wSum, selPi, psCurr, piSum) : 0.0;
     }
     c.W = Wout;
     // Geometry self-carry moved to the spatial pass tail: THAT buffer is the history now, not this one.

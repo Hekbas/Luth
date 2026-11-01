@@ -127,7 +127,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
 
         // Canonical (this pixel): identity shift, no Jacobian. Records + seeds domain 0.
         domPos[0] = worldPos; domN[0] = N; domRough[0] = rough; domM[0] = canonical.M;
-        if (ReservoirMergeSel(c, canonical.lightIndex, canonical.uvPacked, canonical.targetPdf, canonical.W, canonical.M, RandFromSeed(seed)))
+        const float canonTgt = RestirSampleTarget(g_Lights, canonical.lightIndex, canonical.uvPacked, worldPos, N, V, rough);
+        if (ReservoirMergeSel(c, canonical.lightIndex, canonical.uvPacked, canonTgt, canonical.W, canonical.M, RandFromSeed(seed)))
             selDomain = 0;
         domCount = 1u;
 
@@ -202,7 +203,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
                 piSum += ps * float(domM[d]);
                 if (int(d) == selDomain) selPi = ps;
             }
-            Wout = (selTgt > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (selTgt * piSum)) * vCanon : 0.0;
+            Wout = (selTgt > 0.0 && piSum > 0.0) ? RestirBoundedW(c.wSum, selPi, selTgt, piSum) * vCanon : 0.0;
         }
         c.W = Wout;
     }

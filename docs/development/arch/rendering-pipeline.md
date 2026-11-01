@@ -403,6 +403,9 @@ Normative. A pass that runs at the DI / GI / reflection resolution maps its pixe
 - Every reservoir pass must see the same surface at a pixel. When initial, temporal and spatial disagree, the stored
   `targetPdf` belongs to one texel and the re-evaluated target to another, so W is multiplied by their ratio each frame
   and the history compounds it (2.4e22 within 30 frames on Bistro).
+- The DI merges do not rely on that alone. Like GI, they weigh the canonical sample with a target recomputed at this
+  pass's surface (`RestirSampleTarget`), never with the stored `targetPdf`, so a mismatch biases one merge instead of
+  compounding. `RestirBoundedW` keeps W finite and caps target x W at the fp16 maximum.
 - `tests/renderer/GbufferTexel.cpp` scans the shaders for the float form; `reference.ps1 -Suites soak` is the runtime gate.
 
 ### Single-path contracts

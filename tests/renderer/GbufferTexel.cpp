@@ -140,3 +140,21 @@ TEST_CASE("Shaders: working-resolution passes read the G-buffer through GbufferT
     }
     CHECK(users >= 13);
 }
+
+TEST_CASE("Shaders: ReSTIR DI merges weigh every sample with a recomputed target [renderer]")
+{
+    // A targetPdf stored by an earlier pass divides by a target recomputed here: any difference compounds in W.
+    u32 merges = 0;
+    for (const char* name : { "restir_temporal.slang", "restir_spatial.slang" })
+    {
+        const std::string src = ReadCode(ShaderDir() / name);
+        const std::regex call(R"(\bReservoirMerge(?:Sel)?\s*\()");
+        for (std::sregex_iterator it(src.begin(), src.end(), call), end; it != end; ++it, ++merges)
+        {
+            const std::string arg = Balanced(src, size_t(it->position()) + it->length() - 1);
+            CHECK_MESSAGE(arg.find(".targetPdf") == std::string::npos, name << " merges with a stored target: " << arg);
+        }
+        CHECK_MESSAGE(src.find("RestirBoundedW(") != std::string::npos, name << " finalizes W without the bound");
+    }
+    CHECK(merges == 4);
+}
