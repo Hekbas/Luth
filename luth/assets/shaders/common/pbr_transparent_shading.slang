@@ -58,7 +58,7 @@ uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L)
     return RAY_CACHED;
 }
 
-// The face a ray inside closed glass leaves through: distance and outward normal. False on an open mesh.
+// The face a ray inside closed glass leaves through: distance and outward normal. False when none follows.
 bool GlassExit(float3 p, float3 dir, out float t, out float3 n)
 {
     t = 0.0; n = dir;
@@ -81,10 +81,10 @@ bool GlassExit(float3 p, float3 dir, out float t, out float3 n)
     return true;
 }
 
-// Light a face reflects back into the glass, partly or totally, followed until it leaves again. These paths seldom
-// end on the screen, so each exit reads the cache and the sky instead of the backdrop. The last leg leaves whole
-// (straight on under total reflection): a bounded walk must not turn the remainder black.
-float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, float roughness)
+// Light a face reflects back into the glass, followed until it leaves again. These paths seldom end on the screen:
+// each exit reads the cache, the sky on a miss, or `unknown` at a surface without a trusted entry (never sky indoors).
+// invariant: the last leg leaves whole, so the bounded walk returns no black remainder.
+float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, float roughness, float3 unknown)
 {
     float3 L = float3(0.0), T = float3(1.0);
     const uint kLegs = 4u;
@@ -100,8 +100,9 @@ float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, floa
         {
             const float3 d = (closed && F < 1.0) ? refract(dir, -n, ior) : dir;
             float3 Lo;
-            if (!CacheFlag(CACHE_ON) || RadianceAlongRay(p, n, d, Lo) != RAY_CACHED)
-                Lo = (roughness < 0.1) ? SkyRadiance(d) : PrefilteredSky(d, roughness) * ubo.iblIntensity;
+            const uint r = RadianceAlongRay(p, n, d, Lo);
+            if (r == RAY_MISS) Lo = (roughness < 0.1) ? SkyRadiance(d) : PrefilteredSky(d, roughness) * ubo.iblIntensity;
+            else if (r == RAY_UNKNOWN || !CacheFlag(CACHE_ON) || !CacheFlag(CACHE_TRANSPARENT)) Lo = unknown;
             L += T * Lo * (last ? 1.0 : 1.0 - F);
         }
         if (last) break;
@@ -284,12 +285,11 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                 float2 uv = clamp(refrUV + float2(cos(th), sin(th)) * rr, float2(0.0), float2(1.0));
                 back += refractionBackdrop.SampleLevel(uv, 0.0).rgb;
             }
-            back *= tExit * (1.0 / 16.0);
-            if (tExit < 0.98)
-                back += (1.0 - tExit) * GlassInternalRadiance(exitP, reflect(rRefr, -nExit), mi.ior, sigma, mi.roughness);
+            back *= 1.0 / 16.0;
+            if (tExit < 1.0)
+                back = lerp(GlassInternalRadiance(exitP, reflect(rRefr, -nExit), mi.ior, sigma, mi.roughness, back), back, tExit);
             back *= beer * saturate(mi.baseColor.rgb);   // tinted once per passage
-            float  Fv     = F_Dielectric(saturate(dot(nrm, V)), relEta);
-            color        += back * ((1.0 - Fv) * tw * surf.baseScale);
+            color        += back * (1.0 - surf.glassR) * (tw * surf.baseScale);
             alphaOut      = lerp(cov, 1.0, tw);   // glass provides its own (refracted) background
         }
     }

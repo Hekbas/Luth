@@ -59,6 +59,7 @@ public struct SurfaceBRDF
     // normal, both per channel, summing to 1 for clear white glass.
     public bool   thinSheet;
     public float3 sheetR, sheetT;
+    public float3 glassR;      // reflected share of either kind of glass; a clear interface transmits 1 - glassR
     public float  glassMs;     // glass multiple-scattering factor, 1 / E over both sides of the interface (SetGlass)
     // false where the PT random walk carries subsurface light, so the surface does not count it twice.
     public bool   localSss;
@@ -116,7 +117,7 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
     }
     s.baseScale = s.sheenScale * s.coatScale;
     s.localSss  = true;
-    s.thinSheet = false; s.sheetR = float3(0.0); s.sheetT = float3(0.0); s.glassMs = 1.0;
+    s.thinSheet = false; s.sheetR = float3(0.0); s.sheetT = float3(0.0); s.glassR = float3(0.0); s.glassMs = 1.0;
     return s;
 }
 
@@ -126,7 +127,6 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
 public void SetGlass(inout SurfaceBRDF s, float3 V, bool thinWalled, float ior, float3 sigma, float thickness)
 {
     const float NoV = max(dot(s.N, V), 1.0e-4);
-    float3 reflected;
     if (thinWalled)
     {
         s.thinSheet = true;
@@ -135,15 +135,15 @@ public void SetGlass(inout SurfaceBRDF s, float3 V, bool thinWalled, float ior, 
         s.sheetT *= saturate(s.albedo);
         const float2 dfg = DfgLookup(NoV, s.roughness);
         s.glassMs = 1.0 / max(dfg.x + dfg.y, 0.05);   // the sheet's reflectance is constant over the lobe
-        reflected = s.sheetR;
+        s.glassR  = s.sheetR;
     }
     else
     {
         const float2 e = u_GlassEnergy.SampleLevel(GlassEnergyCoord(NoV, s.roughness, s.relEta), 0.0).rg;
         s.glassMs = 1.0 / max(e.y, 0.05);
-        reflected = float3(e.x * s.glassMs);
+        s.glassR  = float3(e.x * s.glassMs);
     }
-    s.specAlbedo = lerp(s.specAlbedo, reflected, s.transmission * (1.0 - s.metallic));
+    s.specAlbedo = lerp(s.specAlbedo, s.glassR, s.transmission * (1.0 - s.metallic));
 }
 
 // ---- Subsurface scattering (skin / wax / marble): local diffusion approx + the PT random-walk inversion ----

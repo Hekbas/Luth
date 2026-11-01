@@ -147,9 +147,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             float  tw  = hs.transmission * (1.0 - hs.metalness);
             SurfaceBRDF gs = HitSurfaceBRDF(hs, -R);
-            float3 Tg  = gs.thinSheet ? gs.sheetT : saturate(hs.baseColor) * (1.0 - F_Dielectric(abs(dot(hs.ns, R)), gs.relEta));
+            float3 Tg  = gs.thinSheet ? gs.sheetT : saturate(hs.baseColor) * (1.0 - gs.glassR);
             float3 thr = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(SkyDir(R), hs.roughness * 4.0).rgb * ubo.iblIntensity : float3(0.0);
-            Li += tw * Tg * thr;
+            Li += tw * gs.baseScale * Tg * thr;
         }
         hitDist = tHit;
     }

@@ -452,7 +452,7 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   with one ray query from the entering face to the next glass face: Beer over the chord, the exit point for the
   screen-space backdrop lookup, and the exit face's (1 - F); an open mesh keeps the authored thickness. What the exit
   face reflects back (all of it under total reflection) is followed for up to four legs (`GlassInternalRadiance`);
-  each exit reads the radiance cache, or the sky where the cache has no entry, since it rarely ends on screen.
+  each exit reads the radiance cache, the sky on a miss, or the backdrop colour at a surface without a trusted entry.
 - **Ray coverage.** Blended (Transparent/Fade) instances pass world rays with probability = coverage, decoded like the
   raster fragment's alpha (`BlendCoverage`). Cutouts pass on their cutoff with vertex alpha; ray-side graph cutouts
   decode the graph. The path tracer gives an emitter reached through a glass refraction or a skipped blended surface
