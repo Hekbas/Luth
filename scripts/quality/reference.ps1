@@ -683,10 +683,13 @@ if ($Suites -contains 'materials') {
     }
     # At native scale and under the sky alone: the traced light of an opaque back face, 0.1 m in front of another plane
     # (the shrunk scene above hides that gap inside the ray-origin offset).
-    $t = Shot-Mat 'double_sided' 'khronos_TextureSettingsTest_native' @('--camera', '0,0,28.0893,0,0,0,30', '--frames', '32', '--set', 'renderMode=0')
-    $s = Rgb $t.File @('0.521,0.358,0.018', '0.630,0.358,0.018')
-    $d = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
-    Add-Row 'materials' 'double-sided back face (TextureSettingsTest)' 'test/pass lum' ([math]::Round($d, 3)) '1+/-0.15' (Status-For $t.Code ([math]::Abs($d - 1) -le 0.15)) 'dark = opaque back faces missing from the prepass and the slim G-buffer'
+    # Both draw paths: the GPU-driven buckets and the per-object loop set the facing state separately.
+    foreach ($path in @(@{ Tag = 'GPU-driven'; Id = 'double_sided'; Set = @() }, @{ Tag = 'per-object'; Id = 'double_sided_obj'; Set = @('--set', 'geometry.gpuDriven=false') })) {
+        $t = Shot-Mat $path.Id 'khronos_TextureSettingsTest_native' (@('--camera', '0,0,28.0893,0,0,0,30', '--frames', '32', '--set', 'renderMode=0') + $path.Set)
+        $s = Rgb $t.File @('0.521,0.358,0.018', '0.630,0.358,0.018')
+        $d = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "double-sided back face (TextureSettingsTest, $($path.Tag))" 'test/pass lum' ([math]::Round($d, 3)) '1+/-0.15' (Status-For $t.Code ([math]::Abs($d - 1) -le 0.15)) 'dark = opaque back faces missing from the prepass and the slim G-buffer'
+    }
 
     # IOR + KHR_materials_specular on black dielectrics (reflection only): IOR 1 reflects nothing; specular 0.25 is a quarter of 1.
     $i = Shot-Mat 'ior' 'khronos_IORTestGrid' ($cam + @('--frames', '64', '--set', 'renderMode=0'))
@@ -735,6 +738,13 @@ if ($Suites -contains 'materials') {
         Add-Row 'materials' "mirrored sphere ($mode)" 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the winding flip of a negative determinant is ignored'
         $d = [math]::Abs([math]::Log([math]::Max($s[2][1] / [math]::Max($s[2][0], 1e-9), 1e-9) / [math]::Max($s[3][1] / [math]::Max($s[3][0], 1e-9), 1e-9)))
         Add-Row 'materials' "mirrored plane ($mode)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $n.Code ($d -lt 0.25)) 'red X = the wrong face was culled'
+
+        if ($mode -eq 'raster') {
+            $n = Shot-Mat 'NegativeScaleTest_obj' 'khronos_NegativeScaleTest' (@('--hdr-exposed', '--camera', $fc['NegativeScaleTest'], '--set', 'geometry.gpuDriven=false') + $bt['raster'])
+            $s = Rgb $n.File @('0.731,0.603,0.02', '0.577,0.603,0.02')
+            $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+            Add-Row 'materials' 'mirrored sphere (raster, per-object)' 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the per-object loop ignores the winding flip'
+        }
 
         # Vertex colour times texture: each test check matches its sample-pass check.
         $v = $fx['VertexColorTest']; $worst = 0.0

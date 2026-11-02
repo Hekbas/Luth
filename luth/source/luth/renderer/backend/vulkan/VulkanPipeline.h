@@ -33,6 +33,7 @@ namespace Luth
 
         VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT;
         VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        bool dynamicFacing = false;   // cull mode + front face set per draw (SetDrawFacing); the two above are ignored
         
         VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPolygonMode polygonMode = VK_POLYGON_MODE_FILL;

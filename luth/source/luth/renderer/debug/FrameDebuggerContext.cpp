@@ -1,5 +1,6 @@
 #include "luthpch.h"
 #include "luth/renderer/debug/FrameDebuggerContext.h"
+#include "luth/renderer/draw/DrawFacing.h"
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/renderer/FrameTargets.h"
@@ -468,8 +469,8 @@ namespace Luth
             // Same descriptor sets as the live GeometryPass; the underlying UBOs/SSBOs are byte-stable
             // in Frozen state (no live writers).
             auto* opaquePipeline = rp.GetGeometry().GetGeoPipelineManager().GetOrCreate(
-                pbrUUID, Material::RenderMode::Opaque, Material::CullMode::Back,
-                polyMode, rp.GetGeometry().GetPBRVertSpv(), rp.GetGeometry().GetPBRFragSpv());
+                pbrUUID, Material::RenderMode::Opaque, polyMode,
+                rp.GetGeometry().GetPBRVertSpv(), rp.GetGeometry().GetPBRFragSpv());
             if (!opaquePipeline)
             {
                 DynamicRendering::EndRendering(cmd);
@@ -502,10 +503,9 @@ namespace Luth
             {
                 if (drawsRemaining == 0 || draws.empty()) return;
 
-                Material::CullMode currentCull = Material::CullMode::Back;
                 bool currentSkinned = false;
                 auto* pipeline = rp.GetGeometry().GetGeoPipelineManager().GetOrCreate(
-                    pbrUUID, mode, currentCull, polyMode, rp.GetGeometry().GetPBRVertSpv(), rp.GetGeometry().GetPBRFragSpv());
+                    pbrUUID, mode, polyMode, rp.GetGeometry().GetPBRVertSpv(), rp.GetGeometry().GetPBRFragSpv());
                 if (!pipeline) return;
                 pipeline->Bind(cmd);
 
@@ -513,16 +513,16 @@ namespace Luth
                 {
                     if (drawsRemaining == 0) return;
 
-                    if (dc.cullMode != currentCull || dc.isSkinned != currentSkinned)
+                    if (dc.isSkinned != currentSkinned)
                     {
-                        currentCull    = dc.cullMode;
                         currentSkinned = dc.isSkinned;
                         VKPipeline* newPipeline = currentSkinned
-                            ? rp.GetGeometry().GetGeoSkinnedPipelineManager().GetOrCreate(pbrUUID, mode, currentCull, polyMode, rp.GetGeometry().GetPBRSkinnedVertSpv(), rp.GetGeometry().GetPBRFragSpv())
-                            : rp.GetGeometry().GetGeoPipelineManager().GetOrCreate       (pbrUUID, mode, currentCull, polyMode, rp.GetGeometry().GetPBRVertSpv(),        rp.GetGeometry().GetPBRFragSpv());
+                            ? rp.GetGeometry().GetGeoSkinnedPipelineManager().GetOrCreate(pbrUUID, mode, polyMode, rp.GetGeometry().GetPBRSkinnedVertSpv(), rp.GetGeometry().GetPBRFragSpv())
+                            : rp.GetGeometry().GetGeoPipelineManager().GetOrCreate       (pbrUUID, mode, polyMode, rp.GetGeometry().GetPBRVertSpv(),        rp.GetGeometry().GetPBRFragSpv());
                         if (!newPipeline) continue;
                         newPipeline->Bind(cmd);
                     }
+                    SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
 
                     auto mesh = dc.model->GetMesh(dc.meshIndex);
                     if (!mesh) { drawsRemaining--; continue; }
@@ -747,6 +747,7 @@ namespace Luth
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         p->GetLayout(), 0, 6, sets, 0, nullptr);
                 }
+                SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
                 auto mesh = dc.model->GetMesh(dc.meshIndex);
                 if (!mesh) { drawsRemaining--; continue; }
                 auto vb = std::static_pointer_cast<VKVertexBuffer>(mesh->GetVertexBuffer());

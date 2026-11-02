@@ -570,8 +570,14 @@ Normative. Code: `subsystems/GeometryCulling.cpp`, `GPUScene.h`,
 - **Geometry.** Model geometry lives in `GeometryPool` chunks. Draws carry absolute `firstIndex` and `vertexOffset`;
   a deformed draw keeps `vertexOffset = 0`, because its shaders read the per-mesh deformed buffer by vertex index.
 - **Items and buckets.** `BuildCullBatches` turns the upload-gated draw list (opaque, then cutout) into cull items
-  grouped in buckets: one bucket per forward pipeline key (cutout, deformed, cull mode, graph fragment, pool chunks),
-  items contiguous and in draw-list order.
+  grouped in buckets: one bucket per draw state (cutout, deformed, cull mode, mirrored, graph fragment, pool
+  chunks), items contiguous and in draw-list order.
+- **Facing.** Cull mode and winding are dynamic state (`SetDrawFacing`, `draw/DrawFacing.h`), not pipeline variants. Every
+  pass that draws an instance (prepass, slim G-buffer, forward, transparent, OIT store, debugger replay) sets the
+  material's cull mode, and clockwise front faces when the world matrix has a negative determinant, so `SV_IsFrontFace`
+  always means the side the vertex normals point to. invariant: the same facing in every pass, or the EQUAL depth test
+  drops the pixels one pass kept. Rays never cull: the TLAS needs no facing flags, and a single-sided surface seen from
+  behind is the one case where the path tracer shows what raster culls.
 - **Two-pass occlusion** (graphics queue, per view): `CullEarly` flags opaque prepass items visible last frame and in
   the frustum; `DepthPrepassEarly` draws them into a cleared depth; `HzbBuild` reduces it to a max-depth pyramid
   (float buffer, ceil-halved levels, so texel t of level L covers pixels [t << (L+1), (t+1) << (L+1)): conservative
