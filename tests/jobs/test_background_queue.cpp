@@ -485,11 +485,12 @@ TEST_CASE("IOThread: shutdown right after init never hangs the join [stress]")
 {
     // The IO thread checks its wait predicate under s_QueueLock; a Shutdown that stores the flag and notifies
     // outside that lock can land between a predicate that saw it running and the block. Sweep the gap.
+    // Each round leaves about 4 MB committed (Tracy state per thread); the old race hung within 700 rounds.
     Deadline d("io thread init/shutdown", std::chrono::seconds(30));
     auto* jobsLog = Log::GetLogger(LogCategory::Jobs);
     const auto level = jobsLog->level();
     jobsLog->set_level(spdlog::level::warn);
-    for (u32 i = 0; i < 20000; ++i)
+    for (u32 i = 0; i < 1000; ++i)
     {
         IOThread::Init();
         SpinFor(std::chrono::microseconds(i % 97));
