@@ -7,6 +7,7 @@
 //
 // invariant: prev/curr history selected by frame parity in C++ (set[p] reads [p^1], writes [p]).
 import globals;
+import gbuffer_texel;
 import svgf_common;
 
 [[vk::binding(0, 1)]] Sampler2D u_SpecIn;      // current 1-spp radiance (rgb) + hitDist (a)
@@ -38,10 +39,7 @@ struct PC
 
 int2 SvgfGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 [shader("compute")]

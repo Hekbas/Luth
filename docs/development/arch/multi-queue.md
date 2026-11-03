@@ -50,9 +50,9 @@ Frame F, N views queued (typical N = 1 or 2):
 
   view K ∈ [0..N):
     gA submit  (graphics queue):
-      wait    = K == 0 ? prevFrame m_ComputeTimeline @ lastComputeValue @ ALL_COMMANDS (if any)
-                         (cross-frame WAR: a gA write of a persistent resource must not race the previous
-                          frame's async compute still reading it; added for the retired raster shadow map)
+      wait    = K == 0 ? prevFrame m_FrameTimeline @ lastGBSignal @ ALL_COMMANDS
+                         (cross-frame WAR: gA overwrites depth, the slim G-buffer and the deformed vertices that the
+                          previous frame's gB still reads; that gB waited its compute, so this covers it too)
                        : m_FrameTimeline @ prevViewGBSignal @ EARLY_FRAGMENT_TESTS
                          (replaces the legacy inline InsertInterViewBarrier — same stage relationship,
                           synchronises view K's fragment-shader reads → view K+1's depth-write)
@@ -103,17 +103,17 @@ for (u64 label = m_LastReclaimedLabel + 1; label + 1 <= frameIndex; ++label) {
 
 ## RenderGraph queue routing
 
-`PassNode::queueFamily ∈ { Graphics, AsyncCompute }`. Default Graphics — opt into async via the 4-arg `AddComputePass<Data>(name, QueueFamily::AsyncCompute, setup, execute)`. `RG::Execute(QueueRecorders, timers) → bool hasComputeWork`. Phase 2 dispatches per pass:
+`PassNode::queueFamily ∈ { Graphics, AsyncCompute }`. Default Graphics — opt into async via the 4-arg `AddComputePass<Data>(name, QueueFamily::AsyncCompute, setup, execute)`. `RG::Execute(QueueRecorders, timers) → bool hasComputeWork`. `Compile` assigns each pass a `QueueStream` (`AssignStreams`) and phase 2 records it on that primary:
 
 ```
-seenAsyncCompute = false
+pastSplit = false
 for each non-culled pass:
-    primary = AsyncCompute   ? recorders.compute
-            : seenAsyncCompute ? recorders.gB
-            :                    recorders.gA
-    if (AsyncCompute) { seenAsyncCompute = true; hasComputeWork = true; }
-    emit pre-barriers → execute body → emit post-barriers (all on `primary`)
+    if (AsyncCompute)                 { stream = Compute; pastSplit = true; continue; }
+    if (writes an image whose finalState is Present)   pastSplit = true
+    stream = pastSplit ? GraphicsB : GraphicsA
 ```
+
+**Presenting pass.** Only gB waits `imageAvailable`, so every pass that writes the swapchain image must be in gB even when the graph has no async work: the minimal graph with no open view, and every frame while the frame debugger is frozen. In gA the transition races the acquire (sync-val `WRITE_AFTER_PRESENT`).
 
 **Ordering invariant.** Passes keep registration order, and each view has one compute submit ordered gA → compute → gB. An AsyncCompute pass may therefore read only gA outputs and other compute outputs. It must not depend on a graphics pass registered after the first AsyncCompute pass: that pass records into gB, which runs after the view's compute submit. Not validated at graph build.
 
@@ -137,7 +137,7 @@ Every pass registered with `QueueFamily::AsyncCompute`:
 
 Each relies on the ordering invariant above: its graphics inputs must be produced in gA, and graphics consumers of its outputs land in gB. Two cross-frame waits exist because resources persist across frames and queues:
 
-- First-view gA waits the previous frame's last compute value (`ALL_COMMANDS`), so a graphics write to a persistent resource cannot race the previous frame's async compute still reading it. The wait was introduced for the single raster shadow map, which no longer exists; it remains the general guard for that case.
+- First-view gA waits the previous frame's last graphics-B value (`ALL_COMMANDS`). Depth, the slim G-buffer and the deformed vertices are single-buffered (or read as PREV one frame later): gA writes them, and the previous frame's async compute and graphics-B read them. Their imports are `Undefined`, whose `TOP_OF_PIPE` source scope orders nothing on its own. Present used to hide the gap by draining the GPU (see frame-pipeline.md "Present").
 - First-view compute waits the previous frame's last compute value (`COMPUTE_SHADER | ACCELERATION_STRUCTURE_BUILD`), so frame K's in-place BLAS refit cannot overlap frame K-1's ray tracing reading that BLAS.
 
 ## Cross-queue barrier rule (TOP_OF_PIPE substitution)
@@ -154,7 +154,7 @@ if (b.crossQueueSrc) {
 
 Rationale: a graphics-only src stage emitted on the compute primary violates VUID-vkCmdPipelineBarrier2-srcStageMask, so the src is dropped to the empty `TOP_OF_PIPE` / `NONE` scope and the cross-queue *semaphore* carries the dependency.
 
-**Wait-stage pairing (this was a real bug).** An empty source scope forms an execution-dependency chain with the carrying semaphore *only* when the wait's dst stage covers it, i.e. the cross-queue wait must be `ALL_COMMANDS` (logically later than every stage). A narrower wait (`COMPUTE_SHADER` / `FRAGMENT_SHADER`) leaves the reader's layout-transition *write* ungated and races the cross-queue producer (sync-val `WRITE_AFTER_WRITE`). The per-view cross-queue waits above are therefore `ALL_COMMANDS`; cross-*frame* reuse of a persistent resource on two queues (written on graphics, read on async-compute) is closed by the first-view gA → prev-frame-compute wait. Ref: Khronos cross-queue layout-transition example (its `srcStage=NONE` assumes `pWaitDstStageMask=TOP_OF_PIPE`). N-buffering those resources would let the cross-frame wait relax (deferred); `lastReader`/first-consumer sync placement (UE5 RDG) needs per-pass semaphores, also deferred.
+**Wait-stage pairing (this was a real bug).** An empty source scope forms an execution-dependency chain with the carrying semaphore *only* when the wait's dst stage covers it, i.e. the cross-queue wait must be `ALL_COMMANDS` (logically later than every stage). A narrower wait (`COMPUTE_SHADER` / `FRAGMENT_SHADER`) leaves the reader's layout-transition *write* ungated and races the cross-queue producer (sync-val `WRITE_AFTER_WRITE`). The per-view cross-queue waits above are therefore `ALL_COMMANDS`; cross-*frame* reuse of a persistent resource on two queues (written on graphics, read on async-compute) is closed by the first-view gA → previous-frame gB wait. Ref: Khronos cross-queue layout-transition example (its `srcStage=NONE` assumes `pWaitDstStageMask=TOP_OF_PIPE`). N-buffering those resources would let the cross-frame wait relax (deferred); `lastReader`/first-consumer sync placement (UE5 RDG) needs per-pass semaphores, also deferred.
 
 Same logic for buffer barriers and external `finalState` post-barriers when the consumer is on a different queue (today only swapchain Present, which stays on graphics — no cross-queue case exercised yet).
 
@@ -166,9 +166,11 @@ Same logic for buffer barriers and external `finalState` post-barriers when the 
 |---|---|---|
 | `GPUTaggedPageAllocator` 64 MB backings + large-one-shot | `GrowBackingPoolLocked` / `AllocateLargeTagged` | CONCURRENT: universal CPU→GPU data path, read by async-compute passes |
 | RG transient images + buffers | `RenderResourceCache::GetTexture` / `GetBuffer` | CONCURRENT |
-| Persistent `VKTexture` | `VKTexture::CreateImage` | CONCURRENT iff `STORAGE_BIT` (compute outputs) **OR** (`DEPTH_STENCIL_ATTACHMENT_BIT` + `SAMPLED_BIT`) (depth sampled by compute — SceneDepth → GTAODepthPrefilter); else EXCLUSIVE |
+| Persistent `VKTexture` | `VKTexture::CreateImage` | CONCURRENT iff `STORAGE_BIT` (compute outputs) **OR** (`DEPTH_STENCIL_ATTACHMENT_BIT` + `SAMPLED_BIT`) (depth sampled by compute — SceneDepth → GTAODepthPrefilter) **OR** uploaded data (written on transfer or graphics, sampled by raster and by RT shading on compute) **OR** the `crossQueue` constructor flag; else EXCLUSIVE |
+| Slim G-buffer (normal, roughness, motion, material ID, specular F0) | `FrameTargets::Allocate` (and the black fallback sky cubes in `IBLPrecompute`) | CONCURRENT via `crossQueue`: written by raster, read by the async RT and denoise passes. A new color target that an AsyncCompute pass reads needs the same flag |
+| Frame-debugger archives | `AllocateArchiveImage` | CONCURRENT: copied on the pass's own queue, sampled on graphics |
 | `UploadContext` staging | `CreateResources` | EXCLUSIVE — transfer-queue-only |
-| Color RTs (RGBA16F SceneColor, RGBA8 LDR) | per-format VKTexture path | EXCLUSIVE — preserves AMD Delta Color Compression |
+| Other color RTs (RGBA16F SceneColor, RGBA8 LDR) | per-format VKTexture path | EXCLUSIVE — preserves AMD Delta Color Compression |
 | Geometry vertex/index buffers | `GeometryPool::AddChunk` (pooled static) + `VulkanBuffer` (dedicated skinned) | CONCURRENT: read cross-queue by the AsyncCompute BLAS build (index on the skinned refit, vertex on the deferred static build) and the deform compute; NVIDIA ignores sharing, VBs carry no DCC |
 | AS storage, deformed vertex buffers | `TlasBuilder`, `VKAccelerationStructure`, `RtSubsystem` | CONCURRENT: written on async compute (AS builds, deform compute), read across queues (RT trace, raster draws of deformed meshes) |
 | Swapchain images | `VulkanSwapchain` | EXCLUSIVE — graphics presents |
@@ -201,7 +203,7 @@ The per-frame `TlasBuild` pass (which orchestrates skinning compute dispatch + s
 
 ## Blocking submit paths
 
-`VulkanContext::ImmediateSubmit` records into its own pool, submits on the graphics queue and blocks on `vkWaitForFences`. This is a documented deviation from the no-fence-wait rule, allowed only off the per-frame path. Callers: IBL/sky bakes (`IBLPrecompute`, main thread via `SyncSkyEnvironment`), picking readback (main thread, on a click), harness and frame-debugger captures, the thumbnail preview scene, init-time work (bindless white pixel, empty TLAS seed, volumetric noise bakes), per-view history clears, and the initial layout transition of data-less `VKTexture`s. The history clears in `RenderPipeline::RecreateViewTextures` run inside the render stage when a view is resized (`EnsureViewResources` from `PrepareForTargets`), so a resize blocks a worker for one fence wait. Whether a render-stage path also creates data-less `VKTexture`s has not been checked.
+`VulkanContext::ImmediateSubmit` records into its own pool, submits on the graphics queue and blocks on `vkWaitForFences`. This is a documented deviation from the no-fence-wait rule, allowed only off the per-frame path. Callers: IBL/sky bakes (`IBLPrecompute`, main thread via `SyncSkyEnvironment`), picking readback (main thread, on a click), harness and frame-debugger captures, the thumbnail preview scene, init-time work (bindless white pixel, empty TLAS seed, volumetric noise bakes), per-view history clears, and the initial clear and layout transition of data-less `VKTexture`s (color 0, depth 1, so no reader ever sees undefined texels). The history clears in `RenderPipeline::RecreateViewTextures` also create about 60 data-less `VKTexture`s, each with its own submit and fence wait. A panel resize runs this on the main thread; creating a view, or changing half-resolution, volumetric quality or the OIT layer budget, reaches it inside the render stage (`EnsureViewResources` from `PrepareForTargets`) and blocks a worker for all of them.
 
 `UploadContext::WaitForUpload` and a full staging ring also block the caller on the upload timeline.
 
@@ -233,9 +235,10 @@ Unchanged from the single-queue path. `UploadContext::PushPendingBind(outIndex, 
 ## Validation expectations
 
 - No `VUID-vkCmdPipelineBarrier2-srcStageMask-*` for cross-queue barriers — TOP_OF_PIPE substitution **plus** the `ALL_COMMANDS` cross-queue waits cover it (the substitution alone does *not* — see the cross-queue rule above).
-- No cross-queue `SYNC-HAZARD-WRITE_AFTER_WRITE`: the `ALL_COMMANDS` cross-queue waits gate the reader's empty-source-scope layout transition; the first-view gA → prev-frame-compute wait closes the cross-frame persistent-resource case.
+- No cross-queue `SYNC-HAZARD-WRITE_AFTER_WRITE`: the `ALL_COMMANDS` cross-queue waits gate the reader's empty-source-scope layout transition; the first-view gA → previous-frame gB wait closes the cross-frame persistent-resource case.
 - No `VUID-vkCmdBlitImage-commandBuffer-cmdpool` — `UploadImageMipped` stays on graphics queue.
-- No `VK_QUEUE_FAMILY_IGNORED` complaints on cross-queue resources — CONCURRENT applied per the opt-in policy.
+- No `VK_QUEUE_FAMILY_IGNORED` complaints on cross-queue resources — CONCURRENT applied per the opt-in policy. The layer only tracks queue-family use through copies and dispatches, so a wrong EXCLUSIVE color target stays silent until something copies it (the frame debugger did).
+- No `WRITE_AFTER_PRESENT` / `WRITE_AFTER_READ` against a swapchain image: every acquire wait is `ALL_COMMANDS` and gates the submit holding the image's first transition. Popped-out editor windows get the same rule from `Editor.cpp` (see editor.md).
 - No `VUID-vkCmdDraw-None-09600` from descriptor layout-mismatch — per-frame descriptor cycling preserved (game frame K writes slot K%3; render reads (K-1)%3 — distinct), and UAB on BoneMatrix + GTAOMain handles the pipeline-depth race that per-view 3-submit overhead exposes.
 
 ## Single-family fallback

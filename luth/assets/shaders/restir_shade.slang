@@ -9,6 +9,7 @@
 // Both outputs' ALPHA carries reservoir confidence saturate(M / confidenceNorm) for the SVGF reproject.
 // Keep this contract in lockstep with pbr_shade.slang's read. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import clamp_stats;
 import restir_common;
 import restir_di_target;
@@ -42,10 +43,7 @@ struct PC
 
 int2 GbufCoord(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 [shader("compute")]

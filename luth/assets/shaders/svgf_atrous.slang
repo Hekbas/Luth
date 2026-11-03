@@ -7,6 +7,7 @@
 // Pure post-filter: temporal feedback is the reproject's integrated color (feedbackTap = -1); the final
 // level writes the consumed image. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import svgf_common;
 
 [[vk::binding(0, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> u_AtrousIn;    // color (rgb) + variance (a)
@@ -32,10 +33,7 @@ struct PC
 
 int2 SvgfGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 static const float kKernel[3] = { 1.0, 2.0 / 3.0, 1.0 / 6.0 };  // unnormalized 5-tap B-spline half

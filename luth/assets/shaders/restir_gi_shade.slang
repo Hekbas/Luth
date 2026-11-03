@@ -8,6 +8,7 @@
 // cosine (NdotL_v) and W are applied here. Reads the spatial-reuse output at b6.
 // see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import restir_common;        // OctDecode
 import restir_gi_common;     // GIReservoir
 
@@ -32,10 +33,7 @@ struct PC
 
 int2 GiGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 [shader("compute")]

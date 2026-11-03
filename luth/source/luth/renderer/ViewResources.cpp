@@ -87,7 +87,7 @@ namespace Luth
             const u32 halfW = std::max(newW / 2, 1u);
             const u32 halfH = std::max(newH / 2, 1u);
             RecreateViewTextures(vr, newW, newH, halfW, halfH);
-            vr.history.Request(HistoryReset::Realloc);   // fresh, uncleared images behind every history
+            vr.history.Request(HistoryReset::Realloc);   // fresh images behind every history
             m_PostProcess.WriteView(vr, targets);
             m_PostProcess.WriteBloomView(vr);
             m_PostProcess.WriteTaaResolveView(vr, targets);
@@ -622,10 +622,8 @@ namespace Luth
             namePair(vr.svgfDiSpecAtrous, "SvgfDiSpecAtrous");
         }
 
-        // Bootstrap clear: freshly-allocated VMA storage images have UNDEFINED layout and undefined
-        // pixel content. The volumetric resolve samples volInScatterHist{A,B} and the SVGF reproject
-        // imageLoads its prev history on frame 0; without this clear the first read is NaN-prone garbage
-        // (and imageLoad needs GENERAL). One-shot submit per view-resize only.
+        // Bootstrap clear: frame 0 reads these histories with imageLoad, which needs GENERAL, and oitHeads starts at
+        // 0xFFFFFFFF. VKTexture's creation clear leaves zeros in a read-only layout. One submit per view build.
         VkImage clearTargets[36] = {
             std::static_pointer_cast<VKTexture>(vr.volInScatter)->GetImage(),
             std::static_pointer_cast<VKTexture>(vr.volInScatterHistA)->GetImage(),
