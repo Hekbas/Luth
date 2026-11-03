@@ -3,7 +3,7 @@
 namespace Luth::CrashHandler
 {
     // Exit code of a run that died on an assert, abort, CRT error or unhandled exception. Distinct from the
-    // harness codes (1 capture failed, 2 errors logged, 3 validation errors) so a script can void it.
+    // harness codes (1 capture failed, 2 errors logged, 3 validation errors, 5 dead asset links) so a script can void it.
     inline constexpr int FatalExitCode = 4;
 
     using FlushFn = void (*)();

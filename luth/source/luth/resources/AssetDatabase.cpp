@@ -25,6 +25,42 @@ namespace Luth
         return ts.is_object() && ts.contains("bake") && ts["bake"].is_object();
     }
 
+    std::atomic<bool> AssetDatabase::s_SourcesReadOnly{ false };
+    std::atomic<u64>  AssetDatabase::s_Revision{ 0 };
+
+    // The id a model import would give this file, for one found without a sidecar in a model's extraction folder
+    // ("<model>_Materials", "<model>_Animations"). Invalid elsewhere, or when the model cannot be told.
+    static UUID ExtractedAssetId(const fs::path& path, AssetType type)
+    {
+        const std::string suffix = type == AssetType::Material ? "_Materials" : type == AssetType::Animation ? "_Animations" : "";
+        const std::string dir = path.parent_path().filename().string();
+        if (suffix.empty() || dir.size() <= suffix.size() || !dir.ends_with(suffix)) return UUID::Invalid();
+
+        const std::string stem = dir.substr(0, dir.size() - suffix.size());
+        UUID owner = UUID::Invalid();
+        u32 models = 0;
+        std::error_code ec;
+        for (const char* ext : { ".fbx", ".obj", ".gltf", ".glb", ".dae", ".blend", ".md5mesh" })
+        {
+            const fs::path model = path.parent_path().parent_path() / (stem + ext);
+            if (!fs::exists(model, ec)) continue;
+            ++models;
+            MetaFile meta(UUID::Invalid());
+            if (meta.Load(model.string() + ".meta")) owner = meta.GetUUID();
+        }
+        if (models != 1 || !owner.IsValid()) return UUID::Invalid();
+        return MetaFile::Derive(owner, (type == AssetType::Material ? "material:" : "") + path.stem().string());
+    }
+
+    // Every new path gets its id here. A derived id can belong to a file the user moved or renamed: that file keeps
+    // it and the new one gets another.
+    UUID AssetDatabase::MintUUID_Unlocked(const fs::path& path, AssetType type, UUID minted)
+    {
+        if (!minted.IsValid()) minted = ExtractedAssetId(path, type);
+        if (auto it = s_Assets.find(minted); it != s_Assets.end() && it->second.Path != path) minted = UUID::Invalid();
+        return MetaFile::Create(path, type, minted);
+    }
+
     std::unique_ptr<FileWatcher> AssetDatabase::s_FileWatcher;
     std::vector<std::pair<fs::path, FileWatcher::FileStatus>> AssetDatabase::s_PendingChanges;
     std::mutex AssetDatabase::s_PendingMutex;
@@ -161,6 +197,22 @@ namespace Luth
             }
         }
 
+        // Files with a sidecar first: their ids are fixed, and a file without one must not take an id in use. Then
+        // models, whose ids the extracted files' ids derive from.
+        {
+            const std::unordered_set<fs::path> sidecars(metaFiles.begin(), metaFiles.end());
+            auto rank = [&](const fs::path& p) {
+                fs::path meta = p;
+                meta += ".meta";
+                return sidecars.contains(meta) ? 0 : FileSystem::ClassifyFileType(p) == AssetType::Model ? 1 : 2;
+            };
+            std::vector<fs::path> ordered;
+            ordered.reserve(assetFiles.size());
+            for (int r = 0; r < 3; ++r)
+                for (const fs::path& p : assetFiles) if (rank(p) == r) ordered.push_back(p);
+            assetFiles = std::move(ordered);
+        }
+
         u32 projectAssetCount = 0;
 
         // Phase 2: Process asset files; create .meta if missing, register in DB.
@@ -188,7 +240,7 @@ namespace Luth
 
             if (!uuid.IsValid())
             {
-                uuid = MetaFile::Create(path, type);
+                uuid = MintUUID_Unlocked(path, type);
                 LH_LOG(Assets, debug, "AssetDatabase: Generated meta file for {} -> UUID {}", path.filename().string(), uuid.ToString());
             }
 
@@ -214,6 +266,7 @@ namespace Luth
         // Phase 3: Delete orphaned .meta files (source asset was deleted)
         for (const auto& path : metaFiles)
         {
+            if (SourcesReadOnly()) break;
             fs::path assetPath = path;
             assetPath.replace_extension("");
             if (!fs::exists(assetPath))
@@ -224,6 +277,7 @@ namespace Luth
         }
 
         QueueStaleBakes_Unlocked();
+        s_Revision.fetch_add(1, std::memory_order_release);
 
         LH_LOG(Assets, info, "AssetDatabase: Scanned {} project assets", projectAssetCount);
         SaveLibraryState_Unlocked();
@@ -258,6 +312,7 @@ namespace Luth
         s_ArtifactHashes.clear();
         s_Bakes.clear();
         s_ProjectRoot.clear();
+        s_Revision.fetch_add(1, std::memory_order_release);
 
         LH_LOG(Assets, info, "AssetDatabase: Project unloaded, {} engine assets remain", s_Assets.size());
     }
@@ -384,9 +439,15 @@ namespace Luth
                 const auto inputTime = fs::last_write_time(inIt->second.Path, ec);
                 if (!ec && inputTime > bakedTime)
                 {
-                    LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again",
-                           bakedIt->second.Path.filename().string(), inIt->second.Path.filename().string());
-                    QueueRebake(baked);
+                    const std::string map = bakedIt->second.Path.filename().string(), in = inIt->second.Path.filename().string();
+                    if (SourcesReadOnly())   // a bake writes a PNG beside the model
+                        LH_LOG(Assets, warn, "AssetDatabase: '{}' is older than its input '{}' and the sources are read-only:"
+                               " this run uses the old bake", map, in);
+                    else
+                    {
+                        LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again", map, in);
+                        QueueRebake(baked);
+                    }
                     break;
                 }
                 ec.clear();
@@ -398,7 +459,7 @@ namespace Luth
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if (UUID known = GetUUID_Unlocked(path); known.IsValid()) return known;
-        const UUID uuid = MetaFile::Create(path, type, minted);
+        const UUID uuid = MintUUID_Unlocked(path, type, minted);
         RegisterAsset_Unlocked(path, uuid, type);
         return uuid;
     }
@@ -407,6 +468,7 @@ namespace Luth
     {
         s_Assets[uuid] = { path, type };
         s_PathToUuid[path] = uuid;
+        s_Revision.fetch_add(1, std::memory_order_release);
     }
 
     void AssetDatabase::UnregisterAsset(UUID uuid)
@@ -422,6 +484,7 @@ namespace Luth
         {
             s_PathToUuid.erase(it->second.Path);
             s_Assets.erase(it);
+            s_Revision.fetch_add(1, std::memory_order_release);
         }
     }
 
@@ -734,6 +797,12 @@ namespace Luth
         s_ChangeCallbacks.push_back(std::move(cb));
     }
 
+    void AssetDatabase::ForgetArtifactKey(UUID uuid)
+    {
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        if (s_ArtifactHashes.erase(uuid) > 0) SaveLibraryState_Unlocked();
+    }
+
     void AssetDatabase::SuppressNextReimport(const UUID& uuid)
     {
         std::lock_guard<std::mutex> lock(s_SelfWriteMutex);
@@ -763,6 +832,11 @@ namespace Luth
 
             for (auto& [path, status] : batch)
             {
+                // Replaced, not deleted (an editor or git swapping the file between two polls): dropping the sidecar
+                // here would give the same file a new identity.
+                std::error_code existsEc;
+                if (status == FileWatcher::FileStatus::Deleted && fs::exists(path, existsEc))
+                    status = FileWatcher::FileStatus::Modified;
                 if (status == FileWatcher::FileStatus::Created)
                 {
                     AssetType type = FileSystem::ClassifyFileType(path);
@@ -777,7 +851,7 @@ namespace Luth
                             uuid = meta.GetUUID();
                     }
                     if (!uuid.IsValid())
-                        uuid = MetaFile::Create(path, type);
+                        uuid = MintUUID_Unlocked(path, type);
 
                     RegisterAsset_Unlocked(path, uuid, type);
                     LH_LOG(Assets, info, "AssetDatabase: Hot-added '{}'", path.filename().string());
@@ -818,6 +892,12 @@ namespace Luth
                     // A texture other maps were baked from: redo those bakes from their recipes.
                     for (const UUID& baked : BakesUsing_Unlocked(uuid))
                     {
+                        if (SourcesReadOnly())
+                        {
+                            LH_LOG(Assets, warn, "AssetDatabase: '{}' feeds a baked map and the sources are read-only: this "
+                                   "run uses the old bake", path.filename().string());
+                            break;
+                        }
                         LH_LOG(Assets, info, "AssetDatabase: '{}' feeds a baked map; baking it again",
                                path.filename().string());
                         QueueRebake(baked);
@@ -834,7 +914,7 @@ namespace Luth
                     if (fs::exists(artifact)) fs::remove(artifact);
 
                     fs::path metaPath = path; metaPath += ".meta";
-                    if (fs::exists(metaPath)) fs::remove(metaPath);
+                    if (!SourcesReadOnly() && fs::exists(metaPath)) fs::remove(metaPath);
 
                     UnregisterAsset_Unlocked(uuid);
                     LH_LOG(Assets, info, "AssetDatabase: Hot-removed '{}'", path.filename().string());

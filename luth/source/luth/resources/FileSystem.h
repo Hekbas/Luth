@@ -24,6 +24,11 @@ namespace Luth
             Vec4 color;
         };
 
+        // Same bytes. False when either file cannot be read.
+        static bool SameContent(const fs::path& a, const fs::path& b);
+        // tmp + rename: a reader, or a crash mid-write, never sees a truncated file.
+        static bool WriteTextAtomic(const fs::path& path, const std::string& text);
+
         // Engine-only init: pin the engine root. Call at startup before any project is loaded.
         static void InitEngine(const fs::path& engineRoot);
 

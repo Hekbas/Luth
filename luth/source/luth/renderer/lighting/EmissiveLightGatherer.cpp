@@ -110,7 +110,7 @@ namespace Luth
         const MapInfo* EmissiveMap(const Material& mat)
         {
             for (const MapInfo& m : mat.GetTextures())
-                if (m.type == MapType::Emissive && m.Uuid.IsValid()) return &m;
+                if (m.type == MapType::Emissive && m.Uuid.IsValid()) return mat.IsUseMapEnabled(m.type) ? &m : nullptr;
             return nullptr;
         }
 
@@ -174,7 +174,7 @@ namespace Luth
             lights.tris.clear();
             lights.emitterEntities.clear();
             m_LastHash = 0;
-            BuildLightAliasTable(lights);
+            RefreshTable(lights);
             return;
         }
 
@@ -188,7 +188,7 @@ namespace Luth
                  * HarnessRenderSettings::Get().scale;
         };
 
-        // Triangle-list hash (transforms, radiance, residency, cutoff); the alias table is rebuilt regardless.
+        // Triangle-list hash (transforms, radiance, residency, cutoff).
         u64 h = 0xcbf29ce484222325ull;
         auto mix  = [&h](u64 v) { h ^= v; h *= 0x100000001b3ull; };
         auto mixF = [&](f32 f) { u32 u; std::memcpy(&u, &f, 4); mix(u); };
@@ -215,7 +215,7 @@ namespace Luth
         // Static emitters keep their cached tris. So does the one render whose rows predate a model reload (their
         // mesh indices may name other meshes in the new model): its emitters change on the next render instead of
         // dropping out for one.
-        if (h == m_LastHash || stale) { BuildLightAliasTable(lights); return; }
+        if (h == m_LastHash || stale) { RefreshTable(lights); return; }
         m_LastHash = h;
         ++lights.triEpoch;   // triangle indices move: ReSTIR drops history that names a triangle
 
@@ -258,7 +258,7 @@ namespace Luth
         }
         std::sort(lights.emitterEntities.begin(), lights.emitterEntities.end());
 
-        BuildLightAliasTable(lights);
+        RefreshTable(lights);
     }
 
     Vec3 MeanTexelRgb(const u8* rgba, size_t texels, bool srgb)
@@ -272,8 +272,42 @@ namespace Luth
         return Vec3(f32(sum[0] / texels), f32(sum[1] / texels), f32(sum[2] / texels));
     }
 
+    // Alias weight of a local light: its power in lumens, up to the shared luminance scale.
+    static f32 LocalLightPower(const LocalLightData& l)
+    {
+        const u32 type = l.flags & k_LocalLightTypeMask;
+        if (type == static_cast<u32>(LocalLightType::None)) return 0.0f;
+        f32 emit = 4.0f * Math::Pi<f32>;   // a point's 4 pi I; a one-sided Lambertian plane's pi L A
+        if (type == static_cast<u32>(LocalLightType::Rect) || type == static_cast<u32>(LocalLightType::Disk))
+        {
+            u32 hBits; std::memcpy(&hBits, &l.cosInner, sizeof(u32));
+            const Vec2 h = Math::UnpackHalf2x16(hBits);
+            const f32 area = type == static_cast<u32>(LocalLightType::Disk) ? Math::Pi<f32> * h.x * h.x : 4.0f * h.x * h.y;
+            emit = Math::Pi<f32> * area;
+        }
+        return emit * LumOf(l.intensity);
+    }
+
+    void EmissiveLightGatherer::RefreshTable(GatheredLights& lights)
+    {
+        u64 h = 0xcbf29ce484222325ull;
+        auto mix = [&h](u64 v) { h ^= v; h *= 0x100000001b3ull; };
+        mix(lights.triEpoch); mix(lights.tris.size()); mix(lights.locals.size());
+        for (const LocalLightData& l : lights.locals)
+        {
+            const f32 p = LocalLightPower(l);
+            u32 bits; std::memcpy(&bits, &p, sizeof(u32));
+            mix(bits);
+        }
+        if (h == m_TableHash) return;
+        m_TableHash = h;
+        ++lights.tableEpoch;
+        BuildLightAliasTable(lights);
+    }
+
     void BuildLightAliasTable(GatheredLights& lights)
     {
+        LH_PROFILE_FUNCTION();
         // invariant: the one alias table every light consumer draws from; None slots have zero power.
         const u32 lc = static_cast<u32>(lights.locals.size());
         const u32 tc = static_cast<u32>(lights.tris.size());
@@ -281,18 +315,7 @@ namespace Luth
         bool any = false;
         for (u32 i = 0; i < lc; ++i)
         {
-            const LocalLightData& l = lights.locals[i];
-            const u32  type = l.flags & k_LocalLightTypeMask;
-            const bool live = type != static_cast<u32>(LocalLightType::None);
-            f32 emit = 4.0f * Math::Pi<f32>;   // a point's 4 pi I; a one-sided Lambertian plane's pi L A
-            if (type == static_cast<u32>(LocalLightType::Rect) || type == static_cast<u32>(LocalLightType::Disk))
-            {
-                u32 hBits; std::memcpy(&hBits, &l.cosInner, sizeof(u32));
-                const Vec2 h = Math::UnpackHalf2x16(hBits);
-                const f32 area = type == static_cast<u32>(LocalLightType::Disk) ? Math::Pi<f32> * h.x * h.x : 4.0f * h.x * h.y;
-                emit = Math::Pi<f32> * area;
-            }
-            power[i] = live ? emit * LumOf(l.intensity) : 0.0f;
+            power[i] = LocalLightPower(lights.locals[i]);
             any = any || power[i] > 0.0f;
         }
         for (u32 i = 0; i < tc; ++i)
