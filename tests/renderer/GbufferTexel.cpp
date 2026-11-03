@@ -143,17 +143,20 @@ TEST_CASE("Shaders: working-resolution passes read the G-buffer through GbufferT
 
 TEST_CASE("Shaders: ReSTIR DI merges weigh every sample with a recomputed target [renderer]")
 {
-    // A targetPdf stored by an earlier pass divides by a target recomputed here: any difference compounds in W.
+    // A targetPdf stored by an earlier pass divides by a target recomputed here: any difference compounds in W. The
+    // merge passes may not read the stored value at all, so no alias can carry it into a weight.
+    const std::regex stored(R"(\.\s*targetPdf\b(?!\s*=[^=]))");
+    CHECK(std::regex_search(std::string("ReservoirMergeSel(c, r.lightIndex, r.uvPacked, r.targetPdf, r.W, r.M, x);"), stored));
+    CHECK(std::regex_search(std::string("float t = r.targetPdf;"), stored));
+    CHECK(!std::regex_search(std::string("r.targetPdf = 0.0; float targetPdfAtCurr = canonTgt;"), stored));
+
     u32 merges = 0;
     for (const char* name : { "restir_temporal.slang", "restir_spatial.slang" })
     {
         const std::string src = ReadCode(ShaderDir() / name);
         const std::regex call(R"(\bReservoirMerge(?:Sel)?\s*\()");
-        for (std::sregex_iterator it(src.begin(), src.end(), call), end; it != end; ++it, ++merges)
-        {
-            const std::string arg = Balanced(src, size_t(it->position()) + it->length() - 1);
-            CHECK_MESSAGE(arg.find(".targetPdf") == std::string::npos, name << " merges with a stored target: " << arg);
-        }
+        merges += u32(std::distance(std::sregex_iterator(src.begin(), src.end(), call), std::sregex_iterator()));
+        CHECK_MESSAGE(!std::regex_search(src, stored), name << " reads a stored targetPdf");
         CHECK_MESSAGE(src.find("RestirBoundedW(") != std::string::npos, name << " finalizes W without the bound");
     }
     CHECK(merges == 4);

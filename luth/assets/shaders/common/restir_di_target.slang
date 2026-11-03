@@ -27,8 +27,12 @@ public float RestirSampleTarget(ByteAddressBuffer lights, uint lightIndex, uint 
     return RestirTargetPdf(N, V, s.L, s.Li, roughness);
 }
 
-// BASIC W, finite and bounded: target x W is the pixel's light estimate, which the shade pass stores in fp16 anyway.
-public float RestirBoundedW(float wSum, float selPi, float selTgt, float piSum)
+// BASIC W, finite and bounded by what the shade pass can store: E = Li NoL W in fp16. `s` is the winner at this pixel.
+// invariant: the bound never includes the target's specular factor, which reaches 1e4 at a glossy highlight: capping
+// target x W would darken the diffuse light around it.
+public float RestirBoundedW(float wSum, float selPi, float selTgt, float piSum, LightSample s, float3 N)
 {
-    return min(BasicW(wSum, selPi, selTgt, piSum), 65504.0 / selTgt);
+    const float unitE = max(s.Li.x, max(s.Li.y, s.Li.z)) * max(dot(N, s.L), 0.0);
+    const float W = BasicW(wSum, selPi, selTgt, piSum);
+    return unitE > 0.0 ? min(W, 65504.0 / unitE) : W;
 }

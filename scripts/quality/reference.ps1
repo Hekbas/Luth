@@ -413,6 +413,18 @@ if ($Suites -contains 'contracts') {
     else    { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
     if ($d) { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' ([math]::Round($d.meanLumRatio, 4)) 'record' (Status-For ([math]::Max($c1, $c3)) $true) ("relMSE {0:N4}" -f $d.relMSE) }
 
+    # Glossy floor, one point light at a shallow angle: the denoised DI irradiance (shade mode 19) against I NoL / d^2, on
+    # the specular highlight, where the reservoir target is ~1e4 times the irradiance, and beside it.
+    $sh  = "$Out\qa_di_shallow.di.pfm"
+    $csh = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir 'qa_di_shallow.luth'), '--width', '480', '--height', '360',
+                         '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'postProcess.taaEnabled=0',
+                         '--shade', '19', '--frames', '48', '--hdr', $sh) "$Out\qa_di_shallow.log"
+    foreach ($k in 'highlight', 'beside') {
+        $r = $rois.shallow.$k
+        $v = if (Test-Path $sh) { (Roi-Lum $sh @(($r.roi -join ',')))[0].meanLum / $r.irradiance } else { $null }
+        Add-Row 'contracts' "DI irradiance, shallow point light: $k" 'raster / closed form' $(if ($null -ne $v) { [math]::Round($v, 4) }) '1+/-0.03' (Status-For $csh ($null -ne $v -and [math]::Abs($v - 1) -le 0.03))
+    }
+
     # Long horizon: the default pipeline time-averaged over 512 frames after a 64-frame warm-up. ReSTIR's reuse
     # chain makes the whole image's mean swing by several percent over ~100-frame periods, so one frame (or a
     # short average) cannot see a steady bias under that swing. The energy rows pair a run with the same run, its

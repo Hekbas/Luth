@@ -156,7 +156,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             piSum += piPrev * float(Mprev);
             if (selDomain == 1) selPi = piPrev;
         }
-        Wout = (psCurr > 0.0 && piSum > 0.0) ? RestirBoundedW(c.wSum, selPi, psCurr, piSum) : 0.0;
+        Wout = (psCurr > 0.0 && piSum > 0.0) ? RestirBoundedW(c.wSum, selPi, psCurr, piSum, sc, N) : 0.0;
     }
     c.W = Wout;
     // Geometry self-carry moved to the spatial pass tail: THAT buffer is the history now, not this one.
