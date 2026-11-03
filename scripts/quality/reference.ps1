@@ -723,6 +723,20 @@ if ($Suites -contains 'materials') {
         }
     }
 
+    # A whole board reflected in x (every instance det < 0) renders as the reflected image: cutout, blended and glass.
+    foreach ($b in @(@{ Scene = 'khronos_AlphaBlendModeTest'; Cam = '0,1.7977,5.1363,0,0.05,0,14'; What = 'cutout + blend' },
+                     @{ Scene = 'khronos_TransmissionRoughnessTest'; Cam = '0,0,3.23198,0,0,0,30'; What = 'closed glass' })) {
+        $mirrored = "$Out\$($b.Scene)_mirrored.luth"
+        & python (Join-Path $PSScriptRoot 'mirror_board.py') make (Join-Path $sceneDir "$($b.Scene).luth") $mirrored
+        $margs = $mw + @('--hdr-exposed', '--set', 'harness.sun=0', '--set', 'renderMode=0', '--frames', '48', '--camera', $b.Cam)
+        $fo = "$Out\mat_$($b.Scene)_original.pfm"; $fm = "$Out\mat_$($b.Scene)_mirrored.pfm"
+        $c1 = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($b.Scene).luth")) + $margs + @('--hdr', $fo)) "$Out\mat_$($b.Scene)_original.log"
+        $c2 = Invoke-Shot (@($Project, '--scene', $mirrored) + $margs + @('--hdr', $fm)) "$Out\mat_$($b.Scene)_mirrored.log"
+        $code = [math]::Max($c1, $c2); $diff = 1.0
+        if ((Test-Path $fo) -and (Test-Path $fm)) { $diff = ((& python (Join-Path $PSScriptRoot 'mirror_board.py') compare $fo $fm) | ConvertFrom-Json).meanBlockDiff }
+        Add-Row 'materials' "mirrored board, $($b.What) (raster)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = a pass ignores the winding flip'
+    }
+
     # Feature boards lit by the uniform environment alone, so each gate is a ratio on the board or the furnace bound.
     $fc = @{ NegativeScaleTest = '0,0,18.14809,0,0,0,30'; VertexColorTest = '0,0,3.99525,0,0,0,30'; SpecularTest = '0,0,1.72318,0,0,0,30'
              TextureEncodingTest = '0,0,24.79584,0,0,0,30'; TransmissionThinwallTestGrid = '0,0,29.06013,0,0,0,30'

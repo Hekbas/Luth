@@ -164,6 +164,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 | `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog, glass and blend fixtures and their closed-form expectations |
 | `seq_compare.py` | Per-frame relMSE between two `--seq-dump` runs (history-reset gates) |
 | `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate) |
+| `mirror_board.py` | Reflects a scene in x and scores the render against the reflected original (winding gate) |
 | `hdr_stats.py` | ROI statistics on, or a comparison of, `--hdr` captures |
 | `fit_ltc.py` | Fits the LTC table area lights use to the engine's GGX lobe |
 
