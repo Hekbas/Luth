@@ -41,6 +41,7 @@ namespace Luth
             MaterialLayoutGuard::CppField{ "cacheParams", offsetof(GlobalUniforms, cacheCapacity) },
             LH_GU(cacheAnchor),
             MaterialLayoutGuard::CppField{ "envTable", offsetof(GlobalUniforms, envTableLo) },
+            LH_GU(internalSize), LH_GU(outputSize), LH_GU(upscaleParams),
         };
         #undef LH_GU
         MaterialLayoutGuard::Validate(FileSystem::EngineAssetsPath("shaders/common/globals.slang"),
@@ -183,12 +184,15 @@ namespace Luth
         // Also disabled in PathTrace mode: the reference accumulates over a STATIC view-projection (the
         // megakernel does its own per-sample jitter), so a moving Halton jitter would restart the
         // accumulation every frame (it feeds the PT reset hash via m_CachedViewProj).
-        const bool ptMode = m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace;
+        const bool ptMode   = m_Pipeline->ViewPathTraced();
+        const bool jittered = m_Pipeline->ViewJitteredKernel();
         Vec2 thisFrameJitter{ 0.0f, 0.0f };
         if (vr && (pps.taaEnabled || iso.jitterPhases > 0) && iso.jitter != 0 && !ptMode && vr->width > 0 && vr->height > 0)
         {
             const u64 seedFrame = Renderer::GetFrameData()->GetSeedFrameIndex();
-            thisFrameJitter    = iso.jitterPhases > 0 ? TAA::SampleHaltonN(seedFrame, iso.jitterPhases) : TAA::SampleHalton(seedFrame);
+            const u32 phases    = iso.jitterPhases > 0 ? iso.jitterPhases
+                                : jittered ? TAA::PhaseCount(vr->width, vr->outputWidth) : 0u;
+            thisFrameJitter    = phases > 0 ? TAA::SampleHaltonN(seedFrame, phases) : TAA::SampleHalton(seedFrame);
             ubo.projection     = TAA::ApplyJitter(ubo.projection, thisFrameJitter, vr->width, vr->height);
         }
         ubo.viewProjection    = ubo.projection * ubo.view;
@@ -228,6 +232,16 @@ namespace Luth
             ubo.prevCameraPos      = Vec4(camera.position, 0.0f);
             ubo.viewportSize       = Vec2(0.0f);
             ubo.prevJitter         = Vec4(0.0f);
+        }
+        if (vr && vr->width > 0 && vr->outputWidth > 0)
+        {
+            const Vec2 in(static_cast<f32>(vr->width), static_cast<f32>(vr->height));
+            const Vec2 out(static_cast<f32>(vr->outputWidth), static_cast<f32>(vr->outputHeight));
+            ubo.internalSize  = Vec4(in, 1.0f / in);
+            ubo.outputSize    = Vec4(out, 1.0f / out);
+            // Texture footprints follow the output pixel, or an upscaled image keeps the internal extent's blur.
+            const f32 bias    = vr->width < vr->outputWidth ? std::log2(in.x / out.x) + m_Pipeline->GetSystem().GetUpscalerSettings().mipOffset : 0.0f;
+            ubo.upscaleParams = Vec4(bias, 0.0f, 0.0f, 0.0f);
         }
         ubo.nearZ = camera.nearZ;
         ubo.farZ  = camera.farZ;
@@ -343,7 +357,7 @@ namespace Luth
 
         // Path-traced reference mode (informational: PT bypasses pbr.frag; the megakernel reads its own
         // push constants). x gates nothing in pbr.frag; carried for debug viz + frame-debugger UBO dumps.
-        const bool ptActive = m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace;
+        const bool ptActive = m_Pipeline->ViewPathTraced();
         const PathTraceSettings& ptS = m_Pipeline->GetSystem().GetPathTraceSettings();
         const u32 ptSamples = (ptActive && vr) ? vr->ptSampleCount : 0u;
         ubo.pathTraceParams = Vec4(ptActive ? 1.0f : 0.0f, static_cast<f32>(ptS.samplesPerFrame),
@@ -352,7 +366,7 @@ namespace Luth
         // RT reflections: gate the pbr.frag composite on enabled AND a valid TLAS (the reflection
         // pass + denoiser no-op before the first build, leaving svgfSpecDenoised stale).
         const ReflectionsSettings& reflS = m_Pipeline->GetSystem().GetReflectionsSettings();
-        const bool reflActive = reflS.enabled && m_Pipeline->GetRt().GetTlas() != VK_NULL_HANDLE;
+        const bool reflActive = m_Pipeline->GetReflections().IsEnabled() && m_Pipeline->GetRt().GetTlas() != VK_NULL_HANDLE;
         ubo.reflParams = Vec4(reflActive ? 1.0f : 0.0f, reflS.roughnessFadeStart, reflS.roughnessFadeEnd, 0.0f);
 
         // m_CachedViewProj is read this frame by cull-compute (frustum) and the frame debugger.

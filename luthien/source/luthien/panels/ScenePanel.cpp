@@ -113,6 +113,7 @@ namespace Luth
         std::string scene = ICON_VIEWPORT + std::string("  Scene");
 
         if (BeginWindow(scene.c_str(), ImGuiWindowFlags_NoScrollbar)) {
+            m_RenderingSystem->MarkSceneViewVisible();
             // Toolbar: Left (gizmos + grid) | Transport | Right (render + dropdowns)
             {
                 auto& settings = Editor::GetSettings();

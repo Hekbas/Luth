@@ -14,6 +14,8 @@
 #include "luth/renderer/settings/GTAOSettings.h"
 #include "luth/renderer/settings/PostProcessSettings.h"
 #include "luth/renderer/settings/VolumetricSettings.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
+#include "luth/renderer/Renderer.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
 #include "luth/core/diagnostics/Log.h"
 
@@ -26,7 +28,7 @@ namespace Luth
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
     static constexpr u32 k_ViewPoolStorageImageCount    = 254;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips + GTAO temporal b3-b5 x2
     static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 332;  // + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 335;  // + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3 + TAA reactive x3
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -78,6 +80,7 @@ namespace Luth
             AllocateViewResources(vr, targets);
         }
         else if (vr.width != newW || vr.height != newH ||
+                 vr.outputWidth != targets.GetOutputWidth() || vr.outputHeight != targets.GetOutputHeight() ||
                  vr.volQualityCached != static_cast<u32>(m_System.GetVolumetricSettings().quality) ||
                  vr.oitLayersCached != m_System.GetTransparencySettings().avgLayersBudget ||
                  vr.giHalfCached != (m_System.GetRestirGiSettings().halfResolution ? 1u : 0u) ||
@@ -86,6 +89,8 @@ namespace Luth
         {
             const u32 halfW = std::max(newW / 2, 1u);
             const u32 halfH = std::max(newH / 2, 1u);
+            vr.outputWidth  = targets.GetOutputWidth();
+            vr.outputHeight = targets.GetOutputHeight();
             RecreateViewTextures(vr, newW, newH, halfW, halfH);
             vr.history.Request(HistoryReset::Realloc);   // fresh, uncleared images behind every history
             m_PostProcess.WriteView(vr, targets);
@@ -130,7 +135,42 @@ namespace Luth
         auto it = m_ViewResources.find(&targets);
         if (it == m_ViewResources.end()) return;
         DestroyViewResources(it->second);
+        if (m_CurrentViewResources == &it->second) m_CurrentViewResources = nullptr;
         m_ViewResources.erase(it);
+    }
+
+    void RenderPipeline::PrepareExtents(FrameTargets& targets, ViewTier tier)
+    {
+        if (!targets.IsAllocated()) return;
+        // The path tracer and the accumulation reference are scored at the output extent; a reduced view never upscales.
+        const bool native = tier != ViewTier::Full || m_System.GetRenderMode() == RenderMode::PathTrace
+                         || HarnessRenderSettings::Get().jitterPhases > 0;
+        const f32 scale = native ? 1.0f : m_System.GetUpscalerSettings().Scale();
+        if (targets.GetTier() == tier && targets.GetInternalScale() == scale) return;
+
+        Renderer::WaitForSubmittedFrames();
+        ReleaseViewResources(targets);
+        targets.SetTier(tier);
+        targets.SetInternalScale(scale);
+        LH_LOG(Renderer, info, "View extents: output {}x{}, internal {}x{}, tier {}", targets.GetOutputWidth(), targets.GetOutputHeight(),
+               targets.GetSceneColor()->GetWidth(), targets.GetSceneColor()->GetHeight(),
+               tier == ViewTier::Full ? "Full" : "Reduced (no ReSTIR, reflection, denoiser, AO history or path tracer images)");
+        if (&targets == &m_System.GetSceneTargets())
+        {
+            EnsureViewResources(targets);
+            RegisterNamedTextures();
+        }
+    }
+
+    bool RenderPipeline::ViewPathTraced() const
+    {
+        return ViewFull() && m_System.GetRenderMode() == RenderMode::PathTrace;
+    }
+
+    bool RenderPipeline::ViewJitteredKernel() const
+    {
+        const ViewResources* vr = m_CurrentViewResources;
+        return m_System.GetUpscalerSettings().kernel == UpscalerKernel::Jittered || (vr && vr->width < vr->outputWidth);
     }
 
     bool RenderPipeline::HasViewResources(FrameTargets* targets, u64 expectedId) const
@@ -184,6 +224,9 @@ namespace Luth
         const u32 fullH = targets.GetSceneColor()->GetHeight();
         const u32 halfW = std::max(fullW / 2, 1u);
         const u32 halfH = std::max(fullH / 2, 1u);
+        vr.tier         = targets.GetTier();
+        vr.outputWidth  = targets.GetOutputWidth();
+        vr.outputHeight = targets.GetOutputHeight();
         RecreateViewTextures(vr, fullW, fullH, halfW, halfH);
 
         auto allocSingle = [&](VkDescriptorSetLayout layout, VkDescriptorSet& outSet, const char* tag) {
@@ -298,28 +341,33 @@ namespace Luth
         m_Global.WriteView(vr, MakeGlobalCtx(*this, vr));
     }
 
+    // full / half = the internal extent; vr.output* = the upscaler's output.
     void RenderPipeline::RecreateViewTextures(ViewResources& vr, u32 fullW, u32 fullH, u32 halfW, u32 halfH)
     {
+        // A reduced view never runs the ray-traced lighting chain: 1x1 images keep its descriptors writable.
+        const bool full = vr.tier == ViewTier::Full;
+        const u32  rtW = full ? fullW : 1u, rtH = full ? fullH : 1u, rtHalfW = full ? halfW : 1u, rtHalfH = full ? halfH : 1u;
+
         // Half-res GI (RestirGiSettings::halfResolution): GI reservoirs + restirGiDI + svgfGi* history
         // allocate at half extent; svgfGiDenoised stays full (the bilateral-upscale output). giHalfCached
         // lets EnsureViewResources detect a runtime toggle and realloc (mirrors volQualityCached).
         const bool giHalf = m_System.GetRestirGiSettings().halfResolution;
-        const u32  giW    = giHalf ? halfW : fullW;
-        const u32  giH    = giHalf ? halfH : fullH;
+        const u32  giW    = giHalf ? rtHalfW : rtW;
+        const u32  giH    = giHalf ? rtHalfH : rtH;
         vr.giHalfCached   = giHalf ? 1u : 0u;
 
         // Half-res DI (RestirSettings::halfResolution): both DI channels (diffuse + specular) trace +
         // denoise at half; svgfDenoised + svgfDiSpecDenoised stay full (the bilateral-upscale outputs).
         const bool diHalf = m_System.GetRestirSettings().halfResolution;
-        const u32  diW    = diHalf ? halfW : fullW;
-        const u32  diH    = diHalf ? halfH : fullH;
+        const u32  diW    = diHalf ? rtHalfW : rtW;
+        const u32  diH    = diHalf ? rtHalfH : rtH;
         vr.diHalfCached   = diHalf ? 1u : 0u;
 
         // Half-res reflections (ReflectionsSettings::halfResolution): reflRadiance trace output + svgfSpec*
         // history allocate at half; svgfSpecDenoised stays full (the bilateral-upscale output).
         const bool reflHalf = m_System.GetReflectionsSettings().halfResolution;
-        const u32  reflW    = reflHalf ? halfW : fullW;
-        const u32  reflH    = reflHalf ? halfH : fullH;
+        const u32  reflW    = reflHalf ? rtHalfW : rtW;
+        const u32  reflH    = reflHalf ? rtHalfH : rtH;
         vr.reflHalfCached   = reflHalf ? 1u : 0u;
 
         // Bloom pyramid mips: RGBA16F STORAGE+SAMPLED, mip[0] at half-res then halving each level.
@@ -329,20 +377,21 @@ namespace Luth
         // (every mip is fully written before read each frame; no cross-frame dependency).
         for (u32 i = 0; i < ViewResources::kBloomMipCount; ++i)
         {
-            const u32 mipW = std::max(halfW >> i, 1u);
-            const u32 mipH = std::max(halfH >> i, 1u);
+            const u32 mipW = std::max((vr.outputWidth  / 2) >> i, 1u);
+            const u32 mipH = std::max((vr.outputHeight / 2) >> i, 1u);
             vr.bloomMip[i] = std::make_shared<VKTexture>(
                 mipW, mipH, TextureFormat::RGBA16F,
                 /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
                 VK_IMAGE_USAGE_STORAGE_BIT);
         }
 
-        // TAA history (Karis14 YCoCg-clip recipe): viewport-sized RGBA16F HDR. Persistent across
+        // TAA / TAAU history: output-sized RGBA16F HDR, a = accumulated sample count (Jittered kernel). Persistent across
         // frames; ping-pong via frameAbs parity. SAMPLED for the resolve's history read; COLOR
         // attachment for the resolve's write. Frame 0 settles via off-screen UV rejection in
         // the resolve shader (motion vectors land outside [0,1] when prevViewProj is identity).
-        vr.taaHistoryA = Texture::Create(fullW, fullH, TextureFormat::RGBA16F);
-        vr.taaHistoryB = Texture::Create(fullW, fullH, TextureFormat::RGBA16F);
+        vr.taaHistoryA = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
+        vr.taaHistoryB = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
+        vr.reactiveMask = Texture::Create(fullW, fullH, TextureFormat::R8);
 
         // Screen-space refraction backdrop: pre-transparent scene-color copy target. Same RGBA16F color
         // format as SceneColor (vkCmdCopyImage is layout-compatible); the default usage carries TRANSFER_DST
@@ -381,12 +430,12 @@ namespace Luth
         // progressive running mean, kept GENERAL, only ever touched by the PT megakernel (read-before-write
         // cross-frame, so bootstrap-cleared below). ptColor = RGBA16F STORAGE+SAMPLED display copy the post
         // chain samples; fully written each frame, so no clear (svgfDenoised pattern).
-        vr.ptAccum = std::make_shared<VKTexture>(
-            fullW, fullH, TextureFormat::RGBA32F,
+        vr.ptAccum = std::make_shared<VKTexture>(   // path tracing forces internal == output
+            rtW, rtH, TextureFormat::RGBA32F,
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
             VK_IMAGE_USAGE_STORAGE_BIT);
         vr.ptColor = std::make_shared<VKTexture>(
-            fullW, fullH, TextureFormat::RGBA16F,
+            rtW, rtH, TextureFormat::RGBA16F,
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
             VK_IMAGE_USAGE_STORAGE_BIT);
 
@@ -401,7 +450,7 @@ namespace Luth
         // SVGF denoiser output: same shape as restirDI. The denoiser reads restirDI and writes the denoised
         // result here; pbr.frag Set 3 b5 samples this. Written before read each frame, so no bootstrap clear.
         vr.svgfDenoised = std::make_shared<VKTexture>(
-            fullW, fullH, TextureFormat::RGBA16F,
+            rtW, rtH, TextureFormat::RGBA16F,
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
             VK_IMAGE_USAGE_STORAGE_BIT);
 
@@ -425,7 +474,7 @@ namespace Luth
         // GI SVGF: flat parallel set to the DI history above. History + a-trous run at the GI working res
         // (half when halfResolution); svgfGiDenoised stays FULL (the bilateral-upscale output). svgfGiHalf
         // is the half a-trous final the upscale reads; written each frame, so no clear.
-        vr.svgfGiDenoised = std::make_shared<VKTexture>(fullW, fullH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+        vr.svgfGiDenoised = std::make_shared<VKTexture>(rtW, rtH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
         vr.svgfGiHalf     = std::make_shared<VKTexture>(giW, giH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
         for (u32 i = 0; i < 2; ++i)
         {
@@ -441,7 +490,7 @@ namespace Luth
         // bilateral-upscale output). svgfSpecGeom carries hitDist in its .a (vs GI's unused .a) for
         // reflected-depth disocclusion. svgfSpecHalf is the half a-trous final the upscale reads; written
         // each frame, so no clear. Cross-frame history below is bootstrap-cleared (at reflW/reflH).
-        vr.svgfSpecDenoised = std::make_shared<VKTexture>(fullW, fullH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+        vr.svgfSpecDenoised = std::make_shared<VKTexture>(rtW, rtH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
         vr.svgfSpecHalf     = std::make_shared<VKTexture>(reflW, reflH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
         for (u32 i = 0; i < 2; ++i)
         {
@@ -454,7 +503,7 @@ namespace Luth
 
         // ReSTIR-DI specular SVGF history: flat parallel to the reflection-spec SVGF above.
         // Bootstrap-cleared below (cross-frame temporal read).
-        vr.svgfDiSpecDenoised = std::make_shared<VKTexture>(fullW, fullH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+        vr.svgfDiSpecDenoised = std::make_shared<VKTexture>(rtW, rtH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
         for (u32 i = 0; i < 2; ++i)
         {
             vr.svgfDiSpecColorHist[i] = std::make_shared<VKTexture>(diW, diH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
@@ -551,8 +600,10 @@ namespace Luth
         vr.gtaoLinearDepth = makeStorage(TextureFormat::R32_Float);
         vr.gtaoRawAO       = makeStorage(TextureFormat::R8);
         vr.gtaoSpatial     = makeStorage(TextureFormat::R8);
-        vr.gtaoFinal       = makeStorage(TextureFormat::R8);
-        for (auto& h : vr.gtaoHistory) h = makeStorage(TextureFormat::RGBA16F);
+        // Without the temporal pass the spatial result is the final AO: one image, both names.
+        vr.gtaoFinal       = full ? makeStorage(TextureFormat::R8) : vr.gtaoSpatial;
+        for (auto& h : vr.gtaoHistory)
+            h = std::make_shared<VKTexture>(rtHalfW, rtHalfH, TextureFormat::RGBA16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
 
         // Volumetric fog atlas dims from current quality preset (Low / Medium / High). View-aligned
         // but dimensions are independent of viewport pixels; they don't scale with halfW/halfH.
@@ -584,6 +635,7 @@ namespace Luth
             name(vr.taaHistoryA, "TaaHistoryA");
             name(vr.taaHistoryB, "TaaHistoryB");
             name(vr.refractionBackdrop, "RefractionBackdrop");
+            name(vr.reactiveMask, "ReactiveMask");
             name(vr.sunShadowMask, "SunShadowMask");
             name(vr.restirDI, "RestirDI");
             name(vr.restirDISpec, "RestirDISpec");

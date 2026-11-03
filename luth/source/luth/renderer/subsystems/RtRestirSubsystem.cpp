@@ -96,7 +96,7 @@ namespace Luth
 
     bool RtRestirSubsystem::IsEnabled() const
     {
-        return m_Pipeline && m_Pipeline->GetSystem().GetRestirSettings().enabled;
+        return m_Pipeline && m_Pipeline->GetSystem().GetRestirSettings().enabled && m_Pipeline->ViewFull();
     }
 
     void RtRestirSubsystem::SetEnabled(bool e)

@@ -46,7 +46,7 @@ namespace Luth
 
     bool PathTraceSubsystem::IsEnabled() const
     {
-        return m_Pipeline && m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace;
+        return m_Pipeline && m_Pipeline->ViewPathTraced();
     }
 
     void PathTraceSubsystem::Init(RenderPipeline& pipeline)

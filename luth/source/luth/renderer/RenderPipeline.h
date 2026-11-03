@@ -34,6 +34,7 @@
 #include "luth/renderer/subsystems/ReflectionsSubsystem.h"
 #include "luth/renderer/subsystems/SkinningSubsystem.h"
 #include "luth/renderer/subsystems/IDenoiser.h"
+#include "luth/renderer/FrameTargets.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
 
 #include <entt/entt.hpp>
@@ -47,7 +48,6 @@
 namespace Luth
 {
     class Entity;
-    class FrameTargets;
     class Material;
     class RenderingSystem;
     class FrameDebuggerContext;
@@ -86,8 +86,11 @@ namespace Luth
         // Identity token minted at creation; survives resize, dies with ReleaseViewResources.
         // invariant: replay validates against this to catch FrameTargets-pointer reuse after panel close.
         u64 id     = 0;
-        u32 width  = 0;
+        u32 width  = 0;          // internal extent: G-buffer, lighting, RT, everything before the upscaler
         u32 height = 0;
+        u32 outputWidth  = 0;    // upscaler history, bloom, composite, overlays, path tracer
+        u32 outputHeight = 0;
+        ViewTier tier = ViewTier::Full;
 
         // Reset event + per-consumer validity for every history below. see arch/rendering-pipeline.md "Persistence"
         ViewHistory history;
@@ -270,6 +273,8 @@ namespace Luth
         Vec2 prevJitter{ 0.0f, 0.0f };
         std::shared_ptr<Texture> taaHistoryA;
         std::shared_ptr<Texture> taaHistoryB;
+        // R8, internal extent: transparent coverage of the pixel. Written by the transparent tier when it draws.
+        std::shared_ptr<Texture> reactiveMask;
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> taaResolveDescSet{};
 
         // Screen-space refraction backdrop: viewport-sized RGBA16F snapshot of the pre-transparent scene
@@ -468,6 +473,16 @@ namespace Luth
         // Cache m_CurrentViewResources before the per-view UBO writes in RenderingSystem::RecordView run
         // (they read it). Safe to call every frame; only re-allocates on target-size change.
         void PrepareForTargets(FrameTargets& targets);
+
+        // Once per view per frame, before anything records: applies the view's tier and the upscaler's internal extent.
+        // A change drains the GPU and reallocates, so every history of the view starts over.
+        void PrepareExtents(FrameTargets& targets, ViewTier tier);
+
+        // What the current view renders. Reduced views never run ReSTIR, reflections, denoisers or the path tracer.
+        bool ViewFull()       const { return !m_CurrentViewResources || m_CurrentViewResources->tier == ViewTier::Full; }
+        bool ViewPathTraced() const;
+        // The TAAU kernel; always on when the view upscales, since the legacy kernel has no output-extent samples.
+        bool ViewJitteredKernel() const;
 
         // Reload the environment HDR -> irradiance + prefiltered cubemaps + BRDF LUT.
         void ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold = 0.0f);

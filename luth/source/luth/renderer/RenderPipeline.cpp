@@ -315,7 +315,7 @@ namespace Luth
         // The TLAS-ready term makes ptEnabled imply ptActive below: a cold boot with PT pre-enabled renders
         // one real-time frame (which builds the TLAS) before PT takes over; never a black frame / invalid
         // geoOutput for the !ptActive overlays.
-        const bool ptEnabled = m_PathTrace.IsEnabled() && m_CurrentViewResources
+        const bool ptEnabled = ViewPathTraced() && m_CurrentViewResources
                             && m_Rt.GetTlas() != VK_NULL_HANDLE;
 
         // Real-time geometry inputs, hoisted so the post chain + overlays can reference them; produced only
@@ -380,9 +380,9 @@ namespace Luth
         AddSceneProbePass(rg);
         // Before every ray-traced consumer of this graph: GI, reflections (same queue, ordered by the resolve's
         // trailing barrier) and the transparent pass (graphics-B, ordered by the queue semaphores).
-        if (!ptEnabled && m_CurrentViewResources)
+        if (!ptEnabled && m_CurrentViewResources)   // the full view drives the scene-global update, whichever panel it is
             m_RadianceCache.AddPasses(rg, m_CurrentViewResources->width, m_CurrentViewResources->height,
-                                      view.viewIndex == 0, view.camera.position, m_CurrentViewResources->exposure.preExposure);
+                                      ViewFull(), view.camera.position, m_CurrentViewResources->exposure.preExposure);
 
         // Volumetric chain: inject (raw per-froxel sample) -> resolve (temporal filter) -> integrate (written over
         // the inject atlas). Composite, transparents and viz read the integrated atlas.
@@ -509,7 +509,9 @@ namespace Luth
             RG::ResourceHandle gtaoLinearDepth = m_GTAO.AddPrefilterPass(rg, prepassDepth);
             RG::ResourceHandle gtaoRawAO       = m_GTAO.AddMainPass(rg, gtaoLinearDepth);
             RG::ResourceHandle gtaoSpatialAO   = m_GTAO.AddDenoisePass(rg, gtaoRawAO, gtaoLinearDepth);
-            gtaoFinalAO                        = m_GTAO.AddTemporalPass(rg, gtaoSpatialAO, gtaoLinearDepth, slimGB.motion);
+            gtaoFinalAO                        = ViewFull()
+                                               ? m_GTAO.AddTemporalPass(rg, gtaoSpatialAO, gtaoLinearDepth, slimGB.motion)
+                                               : gtaoSpatialAO;   // vr.gtaoFinal aliases the spatial image
         }
 
         // Real-time lit chain (geometry -> skybox -> fog composite -> transparent -> TAA). Skipped in PT; the
@@ -570,12 +572,13 @@ namespace Luth
             // Transparent tier: after the fog composite so glass blends over the fogged background (its own
             // fog is per-fragment at the glass depth, sampled from the integrated atlas in pbr_transparent_shading.slang).
             RG::ResourceHandle transparentColor = fogColor;
+            RG::ResourceHandle reactiveMask{};   // valid only when transparents drew
             if (m_CurrentViewResources)
             {
                 const u32 frameAbsT = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
                 m_Transparency.WritePerFrame(*m_CurrentViewResources, frameAbsT);
                 transparentColor = m_Transparency.AddPasses(rg, fogColor, geoOutput.entityID, geoOutput.depth,
-                    volumetricEnabled ? volResolvedHandle : RG::ResourceHandle{}, backdropHandle, hIndirectBuf);
+                    volumetricEnabled ? volResolvedHandle : RG::ResourceHandle{}, backdropHandle, hIndirectBuf, reactiveMask);
             }
             transparentColor = m_PostProcess.AddNonFiniteInjectPass(rg, transparentColor);
             // TAA Resolve: Karis14 YCoCg-clip, HDR-domain, after the fog composite + before bloom/grid.
@@ -586,7 +589,7 @@ namespace Luth
                 m_PostProcess.WriteTaaResolvePerFrame(*m_CurrentViewResources,
                     static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()));
             taaColor = taaEnabled
-                       ? m_PostProcess.AddTaaResolvePass(rg, transparentColor, slimGB.motion, prepassDepth)
+                       ? m_PostProcess.AddTaaResolvePass(rg, transparentColor, slimGB.motion, prepassDepth, reactiveMask)
                        : transparentColor;
         }
         // Bloom/composite source rebind runs in BOTH paths: PT -> the ptColor display image; else the TAA
@@ -598,7 +601,7 @@ namespace Luth
         // is active (the raster chain above is then dead-pass-culled). Grid is editor-overlay-only -> off in PT.
         RG::ResourceHandle hdrForPost  = ptActive ? ptColorHandle : taaColor;
         // Resolve the active shade mode once (PT forces Lit). Hoisted here so the bloom gate and the slim-viz dispatch below share it.
-        const ShadeMode shadeMode = ptActive ? ShadeMode::Lit : m_System.GetShadeMode();
+        const ShadeMode shadeMode = (ptActive || (!ViewFull() && m_System.GetShadeMode() == ShadeMode::RestirGiReservoir)) ? ShadeMode::Lit : m_System.GetShadeMode();
         // Bloom is skipped at strength 0 (composite adds bloom x strength; AddCompositePass guards an
         // invalid handle) and for every non-Lit mode: bloom is a radiance effect that smears over data
         // views and clutters radiance debug. Reads PRE-grid color so grid lines don't bloom.
@@ -799,10 +802,10 @@ namespace Luth
             cf.capturedView.targets         = view.targets;
             cf.capturedView.viewResourcesId = m_CurrentViewResources ? m_CurrentViewResources->id : 0;
             cf.capturedView.viewIndex       = view.viewIndex;
-            if (view.targets && view.targets->GetSceneColor())
+            if (view.targets && view.targets->GetLDROutput())
             {
-                cf.capturedView.width  = view.targets->GetSceneColor()->GetWidth();
-                cf.capturedView.height = view.targets->GetSceneColor()->GetHeight();
+                cf.capturedView.width  = view.targets->GetLDROutput()->GetWidth();
+                cf.capturedView.height = view.targets->GetLDROutput()->GetHeight();
             }
             m_Global.GetLastUboBytes(cf.capturedGlobalUboBytes);
             cf.capturedIrradiance     = m_Lighting.GetIrradianceMap();
@@ -1119,6 +1122,7 @@ namespace Luth
         mix(static_cast<u64>(s.GetRenderMode()));
         mix(static_cast<u64>(s.GetShadeMode()));
         mix(s.GetPostProcessSettings().taaEnabled);
+        mix(static_cast<u64>(s.GetUpscalerSettings().kernel));   // the history alpha means something else
         mix(s.GetRestirSettings().enabled);   mix(s.GetRestirSettings().halfResolution);   mix(s.GetRestirSettings().specular);
         mix(s.GetRestirGiSettings().enabled); mix(s.GetRestirGiSettings().halfResolution);
         mix(s.GetRadianceCacheSettings().enabled);

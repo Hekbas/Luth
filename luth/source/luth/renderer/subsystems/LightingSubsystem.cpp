@@ -1111,7 +1111,7 @@ namespace Luth
                     float nearZ;
                     float farZ;
                 } pc{};
-                pc.viewport = Vec2(static_cast<float>(vr->width), static_cast<float>(vr->height));
+                pc.viewport = Vec2(static_cast<float>(vr->outputWidth), static_cast<float>(vr->outputHeight));
                 pc.nearZ    = view->camera.nearZ;
                 pc.farZ     = view->camera.farZ;
                 vkCmdPushConstants(cmd, m_ClusterVizPipeline->GetLayout(),

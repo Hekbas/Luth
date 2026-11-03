@@ -30,7 +30,14 @@ namespace Luth::TAA
         return k_HaltonJitter[frameAbs % k_HaltonJitter.size()];
     }
 
-    // N-phase Halton(2,3) for reference accumulation (--accumulate); N = 8 reproduces k_HaltonJitter.
+    // Phases that give every output pixel the same sample count whatever the upscale ratio: 8 (out / in)^2.
+    inline u32 PhaseCount(u32 internalW, u32 outputW)
+    {
+        const f32 r = static_cast<f32>(outputW) / static_cast<f32>(internalW);
+        return static_cast<u32>(std::ceil(8.0f * r * r - 0.05f));   // the extents round to whole pixels
+    }
+
+    // N-phase Halton(2,3) for upscaling and reference accumulation (--accumulate); N = 8 reproduces k_HaltonJitter.
     inline Vec2 SampleHaltonN(u64 frameAbs, u32 phases)
     {
         auto radicalInverse = [](u32 base, u32 i) {

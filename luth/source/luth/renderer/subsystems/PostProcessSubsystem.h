@@ -55,7 +55,8 @@ namespace Luth
         // parity-picked history-prev (bound by WriteTaaResolvePerFrame); writes the parity-picked
         // history-curr. Returned handle is what downstream bloom + grid + composite consume.
         RG::ResourceHandle AddTaaResolvePass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor,
-                                             RG::ResourceHandle motion, RG::ResourceHandle sceneDepth);
+                                             RG::ResourceHandle motion, RG::ResourceHandle sceneDepth,
+                                             RG::ResourceHandle reactive);
         // Harness finite-scrub gate: copies a 4x4 block of NaN, +Inf or zeros (harness.injectNonFinite) into scene
         // colour at the view centre, ahead of the upscaler input. Returns the input handle when the inject is off.
         RG::ResourceHandle AddNonFiniteInjectPass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor);

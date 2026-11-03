@@ -46,14 +46,15 @@ namespace Luth
         // Contributes the transparent pass(es) after the volumetric composite. sceneColor/entityID/
         // sceneDepth are GeometryPass-chain handles (same nodes; never re-imported); fogResolved is
         // the post-resolve atlas handle (invalid when volumetric is off -> fog flag cleared).
-        // Returns the sceneColor handle downstream passes consume.
+        // Returns the sceneColor handle downstream passes consume; reactive receives this frame's coverage mask.
         RG::ResourceHandle AddPasses(RG::RenderGraph& rg,
                                      RG::ResourceHandle sceneColor,
                                      RG::ResourceHandle entityID,
                                      RG::ResourceHandle sceneDepth,
                                      RG::ResourceHandle fogResolved,
                                      RG::ResourceHandle refractionBackdrop,
-                                     RG::BufferHandle indirectBufferHandle);
+                                     RG::BufferHandle indirectBufferHandle,
+                                     RG::ResourceHandle& reactive);
 
         VkDescriptorSetLayout GetSetLayout()        const { return m_TransparentSetLayout; }
         VkDescriptorSetLayout GetResolveSetLayout() const { return m_ResolveSetLayout; }
@@ -65,7 +66,10 @@ namespace Luth
                                          RG::ResourceHandle sceneDepth,
                                          RG::ResourceHandle fogResolved,
                                          RG::ResourceHandle refractionBackdrop,
-                                         RG::BufferHandle indirectBufferHandle);
+                                         RG::BufferHandle indirectBufferHandle,
+                                         RG::ResourceHandle& reactive);
+
+        RG::ResourceHandle ImportReactiveMask(RG::RenderGraph& rg);
 
         // OITClear (transfer: heads -> OIT_EMPTY, node count -> 0) -> OITStore (shade + list push) ->
         // OITResolve (fullscreen sort-K + composite). Heads/nodes are imported once in OITClear in
@@ -77,7 +81,8 @@ namespace Luth
                                         RG::ResourceHandle sceneDepth,
                                         RG::ResourceHandle fogResolved,
                                         RG::ResourceHandle refractionBackdrop,
-                                        RG::BufferHandle indirectBufferHandle);
+                                        RG::BufferHandle indirectBufferHandle,
+                                        RG::ResourceHandle& reactive);
 
         void BuildResolvePipeline();
 

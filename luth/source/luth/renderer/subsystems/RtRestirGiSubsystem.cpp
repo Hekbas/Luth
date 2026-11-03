@@ -86,7 +86,7 @@ namespace Luth
 
     bool RtRestirGiSubsystem::IsEnabled() const
     {
-        return m_Pipeline && m_Pipeline->GetSystem().GetRestirGiSettings().enabled;
+        return m_Pipeline && m_Pipeline->GetSystem().GetRestirGiSettings().enabled && m_Pipeline->ViewFull();
     }
 
     void RtRestirGiSubsystem::SetEnabled(bool e)
@@ -842,8 +842,8 @@ namespace Luth
                     m_ReservoirVizPipeline->GetLayout(), 0, 1, sets, 0, nullptr);
 
                 struct VizPC { float vx, vy, resW, resH, mCap, ageCap; } pc{};
-                pc.vx     = static_cast<float>(vr->width);
-                pc.vy     = static_cast<float>(vr->height);
+                pc.vx     = static_cast<float>(vr->outputWidth);
+                pc.vy     = static_cast<float>(vr->outputHeight);
                 auto giTex = std::static_pointer_cast<VKTexture>(vr->restirGiDI);
                 pc.resW   = giTex ? static_cast<float>(giTex->GetWidth())  : static_cast<float>(vr->width);
                 pc.resH   = giTex ? static_cast<float>(giTex->GetHeight()) : static_cast<float>(vr->height);
@@ -852,9 +852,9 @@ namespace Luth
                 vkCmdPushConstants(cmd, m_ReservoirVizPipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(VizPC), &pc);
 
-                VkViewport vp{}; vp.width = (float)vr->width; vp.height = (float)vr->height; vp.maxDepth = 1.0f;
+                VkViewport vp{}; vp.width = (float)vr->outputWidth; vp.height = (float)vr->outputHeight; vp.maxDepth = 1.0f;
                 vkCmdSetViewport(cmd, 0, 1, &vp);
-                VkRect2D sc{}; sc.extent = { vr->width, vr->height };
+                VkRect2D sc{}; sc.extent = { vr->outputWidth, vr->outputHeight };
                 vkCmdSetScissor(cmd, 0, 1, &sc);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             });

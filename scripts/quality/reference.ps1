@@ -1393,6 +1393,65 @@ if ($Suites -contains 'reconstruct') {
     Add-Row 'reconstruct' 'ghost: camera move, TAA' 'ghost frames' $gMove 'record' (Status-For $gCode ($null -ne $gMove))
     $gC = Ghost-Frames $gCtl $gCtlR
     Add-Row 'reconstruct' 'ghost control: TAA history unclamped' 'ghost frames' $gC '>=8' (Status-For $gCode ($gC -ge 8))
+
+    # Presets: the motion dump is internal-sized, so its NDC maximum is scaled by the output extent (an upper bound).
+    foreach ($p in @(@{ N = 'Quality'; V = 1 }, @{ N = 'Balanced'; V = 2 }, @{ N = 'Performance'; V = 3 })) {
+        $m = Mv-MaxPx "zero_motion.$($p.N)" @('--set', "upscaler.preset=$($p.V)")
+        Add-Row 'reconstruct' "zero motion, $($p.N)" 'max |mv| px' $m.px '<1e-3' (Status-For $m.code ($null -ne $m.px -and $m.px -lt 1e-3))
+    }
+
+    # Preset switch inside a run against the same run resetting at that frame in the destination preset.
+    $hist = @('--set', 'upscaler.preset=0', '--seq-event', '10:set:upscaler.preset=1')
+    $pa = Run-Ghost 'preset.A' $hist
+    $pb = Run-Ghost 'preset.B' @('--set', 'upscaler.preset=1', '--seq-event', '10:reset')
+    $pj = (& python (Join-Path $PSScriptRoot 'seq_compare.py') $pa.dir $pb.dir 11 28) | ConvertFrom-Json
+    $pv = if ($pj -and $pj.relMSE.Count) { ($pj.relMSE | Measure-Object -Maximum).Maximum } else { $null }
+    Add-Row 'reconstruct' 'preset switch == reset at destination' 'max relMSE' $pv '<=1e-6' (Status-For ([math]::Max($pa.code, $pb.code)) ($null -ne $pv -and $pv -le 1e-6))
+
+    # Reactive mask: the camera moves past a glass block refracting emissive bars; the bars do not follow the block's
+    # motion vectors. Scored inside the glass against the run that resets at the destination.
+    $gs = Join-Path $sceneDir 'qa_glass_motion.luth'
+    $groi = ((Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_glass_rois.json') -Raw | ConvertFrom-Json).rois.qa_glass_motion.glass) -join ','
+    $gcam = '0.12,1.0,4.5,0.12,1.0,0.0,40'
+    $rf = @{}
+    foreach ($v in @(@{ N = 'on'; S = 'upscaler.reactiveMask=1' }, @{ N = 'off'; S = 'upscaler.reactiveMask=0' })) {
+        $runs = @{}
+        foreach ($e in 'move', 'cut') {
+            $dir = Join-Path $rDir "reactive.$($v.N).$e"
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $c = Invoke-Shot @($Project, '--scene', $gs, '--width', "$rw", '--height', "$rh", '--frames', '32', '--seq-frames', '40',
+                               '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '8', '--set', 'renderMode=0', '--set', $v.S,
+                               '--sequence', "$dir\seq.json", '--seq-event', "10:${e}:$gcam") "$dir\run.log"
+            $runs[$e] = @{ code = $c; dir = $dir }
+        }
+        $j = (& python $ghostPy $runs.move.dir $runs.cut.dir 10 $groi) | ConvertFrom-Json
+        $rf[$v.N] = @{ f = $j.ghostFrames; code = [math]::Max($runs.move.code, $runs.cut.code) }
+    }
+    Add-Row 'reconstruct' 'reactive mask off: refracted bars ghost (control)' 'ghost frames' $rf.off.f '>=2' (Status-For $rf.off.code ($rf.off.f -ge 2))
+    Add-Row 'reconstruct' 'reactive mask on' 'ghost frames' $rf.on.f '<= half of off' (Status-For $rf.on.code ($null -ne $rf.on.f -and 2 * $rf.on.f -le $rf.off.f))
+
+    # The kernel and the upscale against a frozen 64-phase accumulation at the output extent (same scene, TAA off).
+    $views = @(@{ Name = 'smoke_helmet'; Proj = $Project; Path = $helmet })
+    if (Test-Path $TestProject) { foreach ($s in $scenes) { $views += @{ Name = $s.Name; Proj = $TestProject; Path = (Join-Path $testScenes $s.Scene) } } }
+    foreach ($s in $views) {
+        $base = @($s.Proj, '--scene', $s.Path, '--width', "$SceneWidth", '--height', "$SceneHeight", '--frames', '48') + $sceneCommon + $rasterOnly
+        $ref = "$rDir\$($s.Name).acc.pfm"
+        $worst = Invoke-Shot ($base + @('--accumulate', '64', '--hdr', $ref)) "$rDir\$($s.Name).acc.log"
+        $r = @{}
+        foreach ($v in @(@{ N = 'legacy'; S = 'upscaler.kernel=0' }, @{ N = 'jittered'; S = 'upscaler.kernel=1' }, @{ N = 'quality'; S = 'upscaler.preset=1' })) {
+            $f = "$rDir\$($s.Name).$($v.N)"
+            $c = Invoke-Shot ($base + @('--set', $v.S, '--seq-post-taa', '--sequence', "$f.seq.json", '--seq-frames', '60', '--hdr', "$f.pfm",
+                                        '--compare', $ref, '--metrics', "$f.json")) "$f.log"
+            $m = Read-Json "$f.json"; $q = Read-Json "$f.seq.json"
+            $r[$v.N] = @{ code = [math]::Max($c, $worst); mse = $(if ($m) { $m.relMSE }); cov = $(if ($q) { $q.temporalCoV.mean }) }
+        }
+        Add-Row 'reconstruct' "$($s.Name): Native, Jittered vs accumulation" 'relMSE' $r.jittered.mse ("<= Legacy's {0:E2}" -f $r.legacy.mse) `
+            (Status-For $r.jittered.code ($null -ne $r.jittered.mse -and $r.jittered.mse -le $r.legacy.mse)) ("CoV {0:N4}, Legacy {1:N4}" -f $r.jittered.cov, $r.legacy.cov)
+        Add-Row 'reconstruct' "$($s.Name): Quality vs accumulation" 'relMSE' $r.quality.mse '<=0.02' (Status-For $r.quality.code ($null -ne $r.quality.mse -and $r.quality.mse -le 0.02))
+        Add-Row 'reconstruct' "$($s.Name): Quality flicker" 'post-TAA CoV / Native' $(if ($r.jittered.cov) { [math]::Round($r.quality.cov / $r.jittered.cov, 3) }) '<=1.25' `
+            (Status-For $r.quality.code ($r.quality.cov -le 1.25 * $r.jittered.cov))
+    }
 }
 
 if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {

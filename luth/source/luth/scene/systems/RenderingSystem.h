@@ -17,6 +17,7 @@
 #include "luth/renderer/settings/VolumetricSettings.h"
 #include "luth/renderer/settings/RestirSettings.h"
 #include "luth/renderer/settings/RestirGiSettings.h"
+#include "luth/renderer/settings/UpscalerSettings.h"
 #include "luth/renderer/settings/RadianceCacheSettings.h"
 #include "luth/renderer/settings/SlangParitySettings.h"
 #include "luth/renderer/settings/TransparencySettings.h"
@@ -113,6 +114,10 @@ namespace Luth
         Vec4 cacheAnchor{ 0.0f };
         // Environment importance table (env_sampling.slang) address (lo, hi) and its equirect size; 0 when absent.
         u32  envTableLo = 0, envTableHi = 0, envTableW = 0, envTableH = 0;
+        // Internal extent (= viewportSize), output extent (both xy, zw = reciprocal); x = raster mip bias.
+        Vec4 internalSize{ 0.0f };
+        Vec4 outputSize{ 0.0f };
+        Vec4 upscaleParams{ 0.0f };
     };
 
     // Top-level render path selector. Raster = the clustered Forward+ / ReSTIR pipeline; PathTrace = the
@@ -203,6 +208,11 @@ namespace Luth
         // Update; views record in queued order ahead of the scene view's subgraph. Cleared each Update.
         void QueueView(const RenderView& view) { m_QueuedViews.push_back(view); }
 
+        // One view renders at full feature (ViewTier::Full): the scene view, unless a queued view is on screen and
+        // either the game is playing or the scene panel is hidden. Both marks last one Update.
+        void MarkViewsPlaying()     { m_ViewsPlaying = true; }
+        void MarkSceneViewVisible() { m_SceneViewVisible = true; }
+
         // Project lifecycle hooks: extend / restrict the shader hot-reload watcher to cover the active project's shaders directory.
         void OnProjectLoaded();
         void OnProjectUnloaded();
@@ -226,6 +236,8 @@ namespace Luth
         WindSettings& GetWindSettings() { return m_WindSettings; }
         const WindSettings& GetWindSettings() const { return m_WindSettings; }
 
+        UpscalerSettings& GetUpscalerSettings() { return m_UpscalerSettings; }
+        const UpscalerSettings& GetUpscalerSettings() const { return m_UpscalerSettings; }
         RestirGiSettings& GetRestirGiSettings() { return m_RestirGiSettings; }
         const RestirGiSettings& GetRestirGiSettings() const { return m_RestirGiSettings; }
         RadianceCacheSettings& GetRadianceCacheSettings() { return m_RadianceCacheSettings; }
@@ -368,6 +380,8 @@ namespace Luth
 
         // Extra views queued by editor panels; drained each Update.
         std::vector<RenderView> m_QueuedViews;
+        bool                    m_ViewsPlaying     = false;
+        bool                    m_SceneViewVisible = false;
 
         // Memory.
         std::unique_ptr<Memory::LinearAllocator> m_FrameAllocator;
@@ -389,6 +403,7 @@ namespace Luth
         TransparencySettings m_TransparencySettings;
         RestirSettings       m_RestirSettings;
         RestirGiSettings     m_RestirGiSettings;
+        UpscalerSettings     m_UpscalerSettings;
         RadianceCacheSettings m_RadianceCacheSettings;
         SlangParitySettings   m_SlangParitySettings;
         // DI denoisers: no firefly clamp (it removed ~half the direct light in an enclosed scene).

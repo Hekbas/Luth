@@ -13,6 +13,7 @@
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/renderer/RenderBackend.h"
+#include "luthien/PlayModeController.h"
 
 #include <imgui.h>
 
@@ -109,6 +110,7 @@ namespace Luth
                 gameView.captureRequested     = (m_RenderingSystem->GetDebuggerState() == DebuggerState::CaptureRequested
                                                  && m_RenderingSystem->GetCaptureSource() == CaptureSource::Game);
                 m_RenderingSystem->QueueView(gameView);
+                if (PlayModeController::GetState() != PlayState::Editing) m_RenderingSystem->MarkViewsPlaying();
 
                 // Frame Debugger viewport overlay (Unity-style): when Frozen
                 // and the panel is set to overlay in the Game viewport, render

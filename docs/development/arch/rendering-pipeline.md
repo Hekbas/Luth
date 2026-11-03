@@ -337,7 +337,7 @@ VolumetricComposite (fog over sceneColor, when the fog chain ran)
 RefractionBackdropCopy (transparent bucket non-empty)
 Transparent tier: Sorted TransparentPass | OIT: OITClear -> OITStore -> OITResolve
 HarnessNonFiniteInject (harness.injectNonFinite only)
-TaaResolve (taaEnabled; scrubs NaN/Inf per current tap, as do the bloom prefilter and the composite)
+TaaResolve (taaEnabled; internal in, output out; scrubs NaN/Inf per current tap, as do the bloom prefilter and the composite)
 BloomPrefilter -> BloomDown x5 -> BloomUp x5 (bloomIntensity > 0 and ShadeMode Lit)
 PostProcess (chromatic aberration, bloom lerp, exposure compensation, vignette, DisplayTransform, grain, dither)
 GridPass (view.drawGrid; over the LDR output, never into the TAA history)
@@ -496,6 +496,36 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
 - **Gates** (`reference.ps1 -Suites signal`): grey-patch decode, scale invariance (x128 / x100 / x1/100 with
   the matching EV shift, relMSE <= 1e-4), an EV step that must not transient, and the sun counted once
   against a closed form (with a PT negative control that counts it twice).
+
+### Extents, upscaling and view tiers
+
+- **Two extents per view.** Output is the panel or capture size: LDR, selection targets, bloom, composite, overlays, the
+  upscaler history, the path tracer. Internal is output x `UpscalerSettings::Scale()` (Native 1, Quality 2/3, Balanced
+  0.58, Performance 0.5): SceneColor, depth, EntityID, the slim G-buffer, all ray tracing, GTAO, OIT, the refraction
+  backdrop, the reactive mask. `ViewResources::width/height` and `ubo.viewportSize` are internal;
+  `outputWidth/outputHeight` and `ubo.outputSize` are output. A pass over LDR that reads an internal image samples by UV.
+- **Changes go through one door.** `RenderPipeline::PrepareExtents` runs per view at the top of `RenderingSystem::Update`,
+  before anything records. A new tier or scale waits for the submitted frames, releases the view's resources and
+  recreates the internal images, so every history starts over. The LDR image (what ImGui samples) survives. Path tracing
+  and `--accumulate` force Native.
+- **Output-domain CPU readers.** LOD pixels-per-radian (upscaling must not coarsen meshes), the composite viewport, the
+  frame debugger's captured size, and `PickingSystem`, which maps output pixels to the internal EntityID.
+- **TAAU** (`taa_resolve.slang`, `UpscalerKernel::Jittered`). Texel t holds the scene at `t + 0.5 + jitter`, so each of the
+  3x3 internal samples is weighted by its distance to the output pixel. The weight sum is the frame's confidence: the
+  history alpha accumulates it and the blend is per sample, capped at `0.785 / taaTemporalAlpha`. Pixels with little
+  history are filled by a wider spatial kernel. The jitter cycle is `ceil(8 (out / in)^2)`, so an output pixel sees 8
+  samples per cycle at every preset. `Legacy` is the constant-alpha Blackman-Harris resolve; it exists for regression and
+  only at Native.
+- **Reactive mask.** The transparent tier writes coverage `1 - prod(1 - a)` to an R8 target (third attachment of the sorted
+  pass and of the OIT resolve). Where the surface moves or the clip fires, TAAU drops that share of the history (cap 0.9):
+  refracted content does not follow the glass's motion vectors.
+- **Mip bias.** `RasterFetch.Sample` adds `ubo.upscaleParams.x = log2(in / out) + mipOffset`; 0 at Native. Ray-traced
+  fetches pick their own LOD and are unaffected.
+- **One full-feature view.** `ViewTier::Full` goes to the scene view, or to the game view while it is on screen and either
+  the game is playing or the scene panel is hidden. The others are `Reduced`: raster, IBL, cluster lights, sun shadows,
+  fog and native TAA. Reduced allocates 1x1 placeholders for the ReSTIR, reflection, denoiser, AO-history and
+  path-tracer images, so descriptor sets stay valid; the subsystems' `IsEnabled()` is false for it. The tier never
+  follows panel focus, which would reallocate on every click.
 
 ### Persistence: scene-global resources and history validity
 
@@ -796,7 +826,7 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Slim G-buffer | normal RG16F + rough R8 + motion RG16F + matID R16U + SurfaceF0 RGBA8 sRGB ≈ 31 MB |
 | HDR sceneColor | RGBA16F ≈ 16.6 MB |
 | Volumetric froxel volume | 160×90×128 RGBA16F, 14.7 MB per atlas × 3 (raw/integrated, history A/B) ≈ 44 MB, per view |
-| TAA history | RGBA16F A/B ping-pong, per view ≈ 33 MB |
+| TAA / TAAU history | RGBA16F A/B ping-pong at the output extent, per view ≈ 33 MB |
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
 | OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |
 | ReSTIR DI/GI reservoirs | device-local Garlic scratch + spatial/history (DI reservoir 36 B/px, GI reservoir 64 B/px), per view |

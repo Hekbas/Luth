@@ -50,7 +50,7 @@ namespace Luth
 
     bool ReflectionsSubsystem::IsEnabled() const
     {
-        return m_Pipeline && m_Pipeline->GetSystem().GetReflectionsSettings().enabled;
+        return m_Pipeline && m_Pipeline->GetSystem().GetReflectionsSettings().enabled && m_Pipeline->ViewFull();
     }
 
     void ReflectionsSubsystem::Init(RenderPipeline& pipeline)

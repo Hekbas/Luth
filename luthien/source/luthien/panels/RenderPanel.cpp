@@ -554,6 +554,16 @@ namespace Luth
 
             if (beginSection(Tab_Post, "Anti-Aliasing")) {
                 if (UI::BeginProperties("TaaProps", k_LabelWeight)) {
+                    auto& up = m_RS->GetUpscalerSettings();
+                    static const char* const kPresets[] = { "Native", "Quality (67%)", "Balanced (58%)", "Performance (50%)" };
+                    static const char* const kKernels[] = { "Legacy", "Jittered" };
+                    int preset = static_cast<int>(up.preset), kernel = static_cast<int>(up.kernel);
+                    if (UI::PropertyCombo("Upscaling", preset, kPresets, 4)) up.preset = static_cast<UpscalerPreset>(preset);
+                    Tip("Extent the scene is lit at, per axis, before the temporal upscaler.\nReallocates on change. Path tracing is always native.");
+                    if (UI::PropertyCombo("Resolve Kernel", kernel, kKernels, 2)) up.kernel = static_cast<UpscalerKernel>(kernel);
+                    Tip("Jittered weights samples by their sub-pixel position and is always used when upscaling.");
+                    UI::Property("Reactive Mask", up.reactiveMask);
+                    Tip("Moving glass and other transparents keep less history.");
                     UI::Property("TAA", pp.taaEnabled);
                     Tip("Karis14 temporal AA (YCoCg-clip + closest-depth velocity dilation + luma feedback).\nReads slim-G-buffer motion. Disables jitter when off.");
                     UI::Property("Temporal Blend (alpha)", pp.taaTemporalAlpha, 0.005f, 0.05f, 0.3f);

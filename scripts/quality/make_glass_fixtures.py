@@ -304,6 +304,20 @@ for tag, (x, cy) in CUBES.items():
             acc = [a + w * v for a, v in zip(acc, t)]; wsum += w
         expect['qa_glass_cube_' + key] = [a / wsum for a in acc]
 
+# qa_glass_motion: the closed block over half of a row of emissive bars. The refracted bars move against the block's own
+# motion vector when the camera moves, so history reprojected with it is stale (the reactive-mask ghost gate). Its ids sit
+# in their own range: the uid counters above must not shift when fixtures are added.
+bars = [material('qa_glass_bar%d' % i, 64 + i, [0.0, 0.0, 0.0], emissive=e) for i, e in enumerate([0.1, 1.0])]
+glass = mesh(0, 'Glass', CUBE, mats['block'], [-0.75, 1.0, 0.0], [0.0, 0.0, 0.0], [0.7, 0.9, 0.3])
+glass['uuid'] = uid(9, 0x400)
+ents = [entity(0x401, 'Camera', CAM_V, [PITCH_V, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+               {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V}), glass]
+for i in range(24):
+    ents.append(mesh(0x410 + i, 'Bar', PLANE, bars[i % 2], [-2.875 + 0.25 * i, 1.0, -2.0], [0.0, 0.0, 0.0], [0.125, 2.0, 1.0]))
+scene('qa_glass_motion', 0x40, ents)
+rois['qa_glass_motion'] = {"glass": view_project([-0.75, 1.0, 0.0]) + [0.12]}
+
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')
 for k, v in expect.items():

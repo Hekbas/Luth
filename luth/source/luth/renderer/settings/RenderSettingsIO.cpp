@@ -83,6 +83,11 @@ namespace Luth
             F(specular); F(specularIntensity); F(diSpecClamp); F(confidenceNorm);
         }
 
+        template<typename J> void Visit(J& j, UpscalerSettings& s)
+        {
+            FE(preset); FE(kernel); F(mipOffset); F(reactiveMask);
+        }
+
         template<typename J> void Visit(J& j, RestirGiSettings& s)
         {
             F(enabled); F(halfResolution); F(secondaryAlbedo); F(maxIndirect);
@@ -178,6 +183,7 @@ namespace Luth
         constexpr const char* k_Transparency = "transparency";
         constexpr const char* k_Restir      = "restirDi";
         constexpr const char* k_RestirGi    = "restirGi";
+        constexpr const char* k_Upscaler    = "upscaler";
         constexpr const char* k_Cache       = "radianceCache";
         constexpr const char* k_Svgf        = "svgfDi";
         constexpr const char* k_SvgfGi      = "svgfGi";
@@ -208,6 +214,7 @@ namespace Luth
             SaveSub(j, k_Transparency, rs.GetTransparencySettings());
             SaveSub(j, k_Restir,       rs.GetRestirSettings());
             SaveSub(j, k_RestirGi,     rs.GetRestirGiSettings());
+            SaveSub(j, k_Upscaler,     rs.GetUpscalerSettings());
             SaveSub(j, k_Cache,        rs.GetRadianceCacheSettings());
             SaveSub(j, k_Svgf,         rs.GetSvgfSettings());
             SaveSub(j, k_SvgfGi,       rs.GetSvgfGiSettings());
@@ -260,6 +267,7 @@ namespace Luth
             LoadSub(j, k_Transparency, rs.GetTransparencySettings());
             LoadSub(j, k_Restir,       rs.GetRestirSettings());
             LoadSub(j, k_RestirGi,     rs.GetRestirGiSettings());
+            LoadSub(j, k_Upscaler,     rs.GetUpscalerSettings());
             LoadSub(j, k_Cache,        rs.GetRadianceCacheSettings());
             LoadSub(j, k_Svgf,         rs.GetSvgfSettings());
             LoadSub(j, k_SvgfGi,       rs.GetSvgfGiSettings());

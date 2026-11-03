@@ -15,6 +15,7 @@ struct FOut
 {
     [[vk::location(0)]] float4 color    : SV_Target0;
     [[vk::location(1)]] uint   entityID : SV_Target1;
+    [[vk::location(2)]] float4 reactive : SV_Target2;   // R8: total coverage, over the cleared mask
 };
 
 OITNode LoadNode(uint it)
@@ -94,5 +95,6 @@ FOut main(float4 fragCoord : SV_Position)
 
     o.color    = float4(C, T);
     o.entityID = nearestEntity;
+    o.reactive = float4(1.0 - T, 0.0, 0.0, 0.0);
     return o;
 }
