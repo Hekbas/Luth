@@ -59,9 +59,12 @@ Per frame (project loaded, main thread, before stage dispatch):
 - **`StartWatching` / `ProcessPendingChanges` / `AddChangeCallback`**: see Change detection
 - **`SuppressNextReimport(uuid)`**: editor self-write; the next Modified event for that asset is skipped
 - **Artifact key**: FNV-1a over the source mtime and size, the `.meta` mtime, and the importer `Version()` when
-  above 1. Project keys persist in `<project>/Library/State.json`. Engine-asset keys are not persisted: `InitEngine`
-  reads no state file, so each boot finds every engine key changed and re-cooks each engine asset that has an
-  importer.
+  above 1. A shader's key also covers the shared modules (`shaders/common`, `shaders/registry`: name, mtime, size),
+  which are imports and not assets, so an edit to any of them re-cooks every shader at the next scan. Keys persist per
+  root, `luth/Library/State.json` and `<project>/Library/State.json`, each holding only its own assets. Files are
+  written tmp + rename (an editor and a capture can share a Library); an unreadable one costs a full cook. The engine
+  file is written only when an engine key changed, and only those keys, so an open editor keeps what a capture cooked. A key is
+  saved before its cook runs: the stale artifact is deleted first, and an absent artifact is dirty whatever its key.
 
 ### MetaFile (`<source>.meta` JSON sidecar)
 ```json
@@ -190,8 +193,8 @@ ready.
 
 Importers declare a `Version()` (part of the artifact key when above 1, so a bump re-cooks everything it made) and
 whether they `WritesSourceAssets()` (ModelImporter only: extracted materials, textures and clips, role stamps in other
-textures' metas). All importers are at version 1 today; artifact-format changes are handled by the serializer's version
-check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
+textures' metas). `ShaderImporter` folds the Slang release into its version, so a compiler upgrade re-cooks; the
+others are at version 1. Artifact-format changes are handled by the serializer's version check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
 
 - **Per-UUID token.** `TryBeginImport` / `WaitWhileImporting`: one writer per artifact; a waiter blocks on that asset
   only (workers yield, the main thread spins). Holding the token means the import is running, never merely queued.
@@ -199,7 +202,8 @@ check instead (see Binary Artifact Format). `EnsureImported` is the one gate eve
   cooks off, so no cook reads a `.meta` a model import is about to stamp. `RunSourceWrite` runs non-importer
   source-side work (a rebake) under the same gate.
 - **Source generation.** `s_SourceGeneration` counts source changes per UUID; an import overtaken by a change cooks
-  again (up to 4 attempts), so a stale artifact never survives.
+  again (up to 4 attempts), so a stale artifact never survives. A source stamp taken around the cook (`SourceStamp`)
+  catches the same change when another process sharing the Library sees it first.
 - **Read-only sources.** In a headless capture nothing is written beside the sources (see arch/capture-harness.md);
   `ImportReport::Deferred` counts what an import still owes; a `.mat` that could not be written counts too, and drops the
   model's artifact key so the next load imports it again.
@@ -237,7 +241,7 @@ into `<model>_Textures/`), mints the `.meta` (`GetOrCreateUUID`), runs `Import` 
 | **ModelImporter** | .fbx .obj .gltf .glb .dae .blend .md5mesh | Assimp (Triangulate, FlipUVs, JoinIdenticalVertices, LimitBoneWeights, CalcTangentSpace always; GenSmoothNormals unless `import_normals` is off; OptimizeMeshes when `optimize_mesh`), axis correction, extracts embedded textures + materials as side-effect, and skinned clips as `<stem>_Animations/<clip>.anim` (first-import UUID derived from model UUID + clip name). Extracted assets live beside the model and are committed with it. Every mesh then goes through the geometry cook (below). Static models keep their node graph, cameras and lights; skinned models keep the skeleton | `[AssetHeader v8][ModelHeader][MaterialUUIDs][per mesh: name, MeshHeader, vertices, LOD 0 indices, LOD table, coarser indices][Skeleton][Clip UUIDs][Nodes][Cameras][Lights]` |
 | **MaterialImporter** | .mat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
 | **PhysicsMaterialImporter** | .physmat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
-| **ShaderImporter** | .slang | Compiles via the in-process Slang session; stage read from the `[shader("...")]` attribute via reflection (the shared `common/*.slang` include modules have no entry point, so the importer skips them) | `[AssetHeader(v=2)][ShaderHeader{Stage,SpirVSize}][SpirV]` |
+| **ShaderImporter** | .slang | Compiles via the in-process Slang session; stage read from the `[shader("...")]` attribute via reflection (the shared `common/*.slang` include modules have no entry point, so the importer skips them). Engine shaders compile without the open project's generated modules: their artifacts outlive the project, and the runtime reload compiles the material-graph variants | `[AssetHeader(v=2)][ShaderHeader{Stage,SpirVSize}][SpirV]` |
 | **AnimationClipImporter** | .anim | The source is already the binary clip ModelImporter wrote; the re-cook validates and re-serializes it | `[AssetHeader v1][clip]` |
 
 Font, Scene and Environment have no importer. Importers never touch Vulkan. They run wherever `EnsureImported` is
@@ -355,7 +359,9 @@ luth/                        ← engine (always available)
 │   ├── shaders/
 │   ├── styles/
 │   └── workspaces/
-├── Library/Artifacts/       ← engine artifacts keyed by UUID
+├── Library/
+│   ├── Artifacts/           ← engine artifacts keyed by UUID
+│   └── State.json           ← engine artifact key map
 └── source/                  ← engine source code
 
 <project>/                   ← user project (loaded via ProjectLauncher)

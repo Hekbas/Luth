@@ -2,9 +2,20 @@
 #include "ShaderImporter.h"
 #include "luth/renderer/shader/ShaderCompiler.h"
 #include "luth/resources/AssetSerializer.h"
+#include "luth/resources/FileSystem.h"
+
+#include <slang/slang-tag-version.h>
 
 namespace Luth
 {
+    u32 ShaderImporter::Version() const
+    {
+        constexpr u32 k_Output = 1;   // bump when the compile options or the artifact change
+        u32 hash = 2166136261u ^ k_Output;
+        for (const char* c = SLANG_TAG_VERSION; *c; ++c) hash = (hash ^ static_cast<u8>(*c)) * 16777619u;
+        return hash;
+    }
+
     bool ShaderImporter::Import(const std::filesystem::path& source, const std::filesystem::path& destination)
     {
         if (!fs::exists(source))
@@ -13,8 +24,10 @@ namespace Luth
             return false;
         }
 
-        // One call covers both languages: GLSL stage from the extension, .slang stage from reflection.
-        ShaderCompiler::StagedSpirv compiled = ShaderCompiler::CompileStaged(source);
+        // An engine artifact outlives the open project, so that project's modules must not be compiled into it.
+        const std::string engineAssets = FileSystem::EngineAssetsPath().generic_string();
+        const bool engineSource = source.lexically_normal().generic_string().starts_with(engineAssets);
+        ShaderCompiler::StagedSpirv compiled = ShaderCompiler::CompileStaged(source, /*projectModules*/ !engineSource);
         if (compiled.spirv.empty() || compiled.stage == ShaderStage::Unknown)
         {
             // A real compile error is already logged by the compiler; a .slang module with no single 'main'

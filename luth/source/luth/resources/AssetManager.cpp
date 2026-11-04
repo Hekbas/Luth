@@ -240,6 +240,9 @@ namespace Luth
                 std::lock_guard<std::mutex> lock(s_ImportMutex);
                 generation = s_SourceGeneration[handle];
             }
+            // Generations are per process; the stamp also sees a change another process is cooking into the same
+            // Library, where this older artifact could land last under the newer key.
+            const u64 stamp = AssetDatabase::SourceStamp(info.Path, info.Type);
 
             // Catch importer exceptions here: a throw must not unwind across the fiber's asm context-switch
             // boundary (FiberEntryPoint has no catch), which would terminate the process.
@@ -257,8 +260,9 @@ namespace Luth
                 LH_LOG(Assets, error, "Importer threw (unknown) for {0}", info.Path.string());
             }
 
+            const bool sameSource = AssetDatabase::SourceStamp(info.Path, info.Type) == stamp;
             std::lock_guard<std::mutex> lock(s_ImportMutex);
-            if (s_SourceGeneration[handle] == generation) break;
+            if (sameSource && s_SourceGeneration[handle] == generation) break;
             LH_LOG(Assets, info, "AssetManager: {0} changed during its import; cooking again", info.Path.filename().string());
         }
     }

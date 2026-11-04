@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luth/resources/Asset.h"
+#include "luth/core/types/LuthMath.h"
 
 #include <filesystem>
 #include <string>

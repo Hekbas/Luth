@@ -203,7 +203,18 @@ The per-frame `TlasBuild` pass (which orchestrates skinning compute dispatch + s
 
 ## Blocking submit paths
 
-`VulkanContext::ImmediateSubmit` records into its own pool, submits on the graphics queue and blocks on `vkWaitForFences`. This is a documented deviation from the no-fence-wait rule, allowed only off the per-frame path. Callers: IBL/sky bakes (`IBLPrecompute`, main thread via `SyncSkyEnvironment`), picking readback (main thread, on a click), harness and frame-debugger captures, the thumbnail preview scene, init-time work (bindless white pixel, empty TLAS seed, volumetric noise bakes), per-view history clears, and the initial clear and layout transition of data-less `VKTexture`s (color 0, depth 1, so no reader ever sees undefined texels). The history clears in `RenderPipeline::RecreateViewTextures` also create about 60 data-less `VKTexture`s, each with its own submit and fence wait. A panel resize runs this on the main thread; creating a view, or changing half-resolution, volumetric quality or the OIT layer budget, reaches it inside the render stage (`EnsureViewResources` from `PrepareForTargets`) and blocks a worker for all of them.
+`VulkanContext::ImmediateSubmit` records into its own pool, submits on the graphics queue and blocks on `vkWaitForFences`. This is a documented deviation from the no-fence-wait rule, allowed only on the main thread, outside the stages. A call from a job-system worker is reported as a validation error (a harness run exits 3).
+
+| Caller | When |
+|---|---|
+| `IBLPrecompute` | IBL / sky bake at init and from `SyncSkyEnvironment`, after the sky has settled |
+| `PickingSystem` | a click, after the render stage |
+| `ScreenshotHarness` | capture and path-tracer readback |
+| `FrameDebuggerContext` | per-draw replay and previews while the frame is frozen |
+| `ThumbnailPreviewScene` | one editor mesh or material bake |
+| `VulkanDescriptors`, `RtSubsystem`, `VolumetricSubsystem` | init: bindless white pixel, empty TLAS seed, noise bakes |
+
+**New images do not submit.** A `VKTexture` without data queues its initial clear (color 0, depth 1, so no reader ever sees undefined texels) and layout transition with `DeferImageInit`; `RecordImageInits` records the queue into the next graphics work: each view's gA when it opens, again in `RenderPipeline::Execute` (a view resized in the render stage creates its images after gA opened), or a submit ahead of an `ImmediateSubmit`. Work that reaches the graphics queue outside those (ImGui's detached windows, the inspector preview ring) calls `FlushImageInits` first, which blocks the main thread only when something is queued. Destroying the image first cancels its entry. The per-view history and reservoir clears are recorded the same way, at the head of the view's gA (`RecordBootstrapClear`), so a view resize submits nothing and blocks no worker.
 
 `UploadContext::WaitForUpload` and a full staging ring also block the caller on the upload timeline.
 

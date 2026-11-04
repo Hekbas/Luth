@@ -106,8 +106,19 @@ namespace Luth
         // Manual memory-type lookup for the rare non-VMA allocation path.
         u32 FindMemoryType(u32 typeFilter, VkMemoryPropertyFlags properties);
 
-        // Submit a command immediately and wait for it to finish (used for resource uploads)
+        // Submits on the graphics queue and blocks on a fence. Main thread only, outside the stages; a call from a
+        // job-system worker counts as a validation error. see arch/multi-queue.md "Blocking submit paths"
         void ImmediateSubmit(std::function<void(VkCommandBuffer)>&& function);
+
+        // First-use commands of a new image (its initial clear and layout), recorded into the next graphics work instead
+        // of a submit of their own: a view's graphics-A primary, or ahead of an ImmediateSubmit. `record` runs later, so
+        // it captures by value. An image destroyed before that cancels its entry.
+        void DeferImageInit(VkImage image, std::function<void(VkCommandBuffer)>&& record);
+        void CancelImageInit(VkImage image);
+        void RecordImageInits(VkCommandBuffer cmd);
+        // Submits and waits when any are queued. For work that goes to the graphics queue outside the frame's primaries
+        // and reads images made since (ImGui's detached windows, the inspector preview). Main thread only.
+        void FlushImageInits();
 
         // Thread-safe queue submission. Per-queue mutex guards the kernel syscall (vkQueueSubmit*); this is the
         // documented case where std::mutex is correct on a hot path per arch/memory.md (exceeds SpinLock contract).
@@ -152,6 +163,7 @@ namespace Luth
         bool        StaleBlasProbe() const { return m_ValTiers.blasProbe; }
 
     private:
+        void SubmitAndWait(const std::function<void(VkCommandBuffer)>& function);
         void CreateInstance();
         void SetupDebugMessenger();
         void PickPhysicalDevice();
@@ -220,6 +232,10 @@ namespace Luth
         struct DeletionQueue { std::deque<std::function<void()>> deletors; };
         DeletionQueue m_DeletionQueues[MAX_FRAMES_IN_FLIGHT];
         SpinLock m_DeletionLock;
+
+        struct ImageInit { VkImage image; std::function<void(VkCommandBuffer)> record; };
+        std::vector<ImageInit> m_ImageInits;
+        SpinLock m_ImageInitLock;
         u32 m_CurrentFrameIndex = 0;
     };
 }
