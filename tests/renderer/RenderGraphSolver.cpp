@@ -136,6 +136,60 @@ TEST_CASE("RGSolver: external finalState emits a Present post-barrier on the las
     CHECK(finals == 1);
 }
 
+TEST_CASE("RGSolver: graphics passes split into gA and gB at the first async pass [rendergraph]")
+{
+    Memory::LinearAllocator alloc(64 * 1024);
+    RenderGraph rg(alloc);
+
+    auto graphics = [&](const char* name)
+    {
+        rg.AddPass<PassData>(name, [](PassData&, RenderPassBuilder& b) { b.SetHasSideEffect(); },
+            [](PassData&, RenderPassContext&) {});
+    };
+    graphics("Before");
+    rg.AddComputePass<PassData>("Async", QueueFamily::AsyncCompute,
+        [](PassData&, RenderPassBuilder& b) { b.SetHasSideEffect(); },
+        [](PassData&, RenderPassContext&) {});
+    graphics("After");
+
+    rg.Compile();
+
+    const auto& passes = rg.GetPasses();
+    REQUIRE(passes.size() == 3);
+    CHECK(passes[0].stream == QueueStream::GraphicsA);
+    CHECK(passes[1].stream == QueueStream::Compute);
+    CHECK(passes[2].stream == QueueStream::GraphicsB);
+}
+
+TEST_CASE("RGSolver: the presenting pass records into gB without async work [rendergraph]")
+{
+    // Only gB waits the swapchain acquire, so a graph with no AsyncCompute pass (no open view, frozen frame
+    // debugger) must still keep its swapchain transition out of gA.
+    Memory::LinearAllocator alloc(64 * 1024);
+    RenderGraph rg(alloc);
+
+    ResourceHandle tex = rg.RegisterResource(ColorDesc("T"));
+    ResourceHandle ext = rg.ImportResource(ColorDesc("Swapchain"), (void*)0x1, (void*)0x2,
+                                           ResourceState::Undefined, ResourceState::Present);
+
+    rg.AddPass<PassData>("Scene",
+        [&](PassData&, RenderPassBuilder& b) { b.Write(tex); },
+        [](PassData&, RenderPassContext&) {});
+    // The first swapchain writer carries the UNDEFINED transition, so the split sits there, not at the last one.
+    for (const char* name : { "Blit", "ImGui" })
+        rg.AddPass<PassData>(name,
+            [&](PassData&, RenderPassBuilder& b) { b.Write(ext); b.Read(tex); },
+            [](PassData&, RenderPassContext&) {});
+
+    rg.Compile();
+
+    const auto& passes = rg.GetPasses();
+    REQUIRE(passes.size() == 3);
+    CHECK(passes[0].stream == QueueStream::GraphicsA);
+    CHECK(passes[1].stream == QueueStream::GraphicsB);
+    CHECK(passes[2].stream == QueueStream::GraphicsB);
+}
+
 TEST_CASE("RGSolver: attachment states carry READ access so loadOp LOAD is covered [rendergraph]")
 {
     // Pins the loadOp LOAD fix: the attachment barrier must make the prior write visible to the

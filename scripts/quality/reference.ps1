@@ -6,16 +6,18 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | temporal | scenes | geometry | materials
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | soak | temporal | scenes | geometry | materials | links
+#   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
-# run's numbers are void and the suite reports it as such.
+# run's numbers are void and the suite reports it as such. Exit 5 means the scene names assets that do not exist: the
+# raster and the path tracer both draw those surfaces white, so their agreement says nothing.
 
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'cache', 'temporal', 'reconstruct', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -30,7 +32,8 @@ param(
     # ReSTIR DI estimator rows: independent random streams (harness.seedSalt) averaged per gate. One stream's
     # 64-frame mean scatters ~0.74% (sd, 8 salts on qa_di_lights) around the loop, so a single seed misses the 1%
     # gate for ~1 salt in 4 of an unbiased estimator; 8 seeds put the gate at 3.8 standard errors.
-    [int]      $DiSeeds     = 8
+    [int]      $DiSeeds     = 8,
+    [int]      $SoakRuns    = 4
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,10 +90,11 @@ function Invoke-DiSeeds([string[]] $argv, [string] $loop, [string] $stem) {
     return [pscustomobject]@{ Mean = $mean; Sd = $sd; N = $vals.Count; Code = $worst; RelMSE = (Read-Json "$stem.est.json").relMSE }
 }
 
-# Exit 2 (errors logged, e.g. a scene referencing a missing asset) still measured a valid frame; 1 (capture
-# failed) and 3 (validation errors) did not.
+# Exit 2 (errors logged) still measured a valid frame; 1 (capture failed), 3 (validation errors), 4 (crash) and 5
+# (the scene names missing assets) did not.
 function Status-For([int] $exitCode, [bool] $pass) {
     if ($exitCode -eq 3) { return 'VOID(validation)' }
+    if ($exitCode -eq 5) { return 'VOID(dead asset links)' }
     if ($exitCode -ne 0 -and $exitCode -ne 2) { return "VOID(exit $exitCode)" }
     $s = if ($pass) { 'PASS' } else { 'FAIL' }
     if ($exitCode -eq 2) { $s += '*' }
@@ -99,7 +103,7 @@ function Status-For([int] $exitCode, [bool] $pass) {
 
 # Suites on the reference-scene project would otherwise skip without a trace when it is not found.
 if (-not (Test-Path $TestProject)) {
-    foreach ($s in @('geometry', 'temporal', 'scenes') | Where-Object { $Suites -contains $_ }) {
+    foreach ($s in @('geometry', 'soak', 'temporal', 'scenes') | Where-Object { $Suites -contains $_ }) {
         Add-Row $s 'reference-scene project' 'path' $null $TestProject 'VOID(no test project)'
     }
 }
@@ -709,6 +713,54 @@ if ($Suites -contains 'history') {
     Add-Row 'history' 'survival: control (reset every render)' 'temporal CoV' ([math]::Round($cc, 4)) ('>={0:N4} (2x static)' -f (2 * $cs)) (Status-For $stc.code ($cc -ge 2 * $cs))
 }
 
+# ---- Asset links ----
+# The harness must refuse a scene whose ids are dead, leave the project's files alone, and not pay per frame for
+# emitters that do not move. The project is generated (make_link_fixtures.py) and thrown away.
+if ($Suites -contains 'links') {
+    $lp = Join-Path $Out 'links_project'
+    $mk = Join-Path $PSScriptRoot 'make_link_fixtures.py'
+    if (Test-Path $lp) { Remove-Item -Recurse -Force $lp }
+    & python $mk $lp
+    $proj = Join-Path $lp 'Links.luthproj'
+    function Shot-Link([string] $scene, [string[]] $extra) {
+        $argv = @($proj, '--scene', (Join-Path $lp "assets\scenes\$scene.luth"), '--width', '320', '--height', '180',
+                  '--log', "$Out\links_$scene.json") + $extra
+        return Invoke-Shot $argv "$Out\links_$scene.log"
+    }
+    # The scene names a material only the import makes: the first run must wait for it, not call it dead.
+    $c = Shot-Link 'imported' @('--frames', '8', '--shot', "$Out\links_import.png", '--import')
+    $mats = @(Get-ChildItem (Join-Path $lp 'assets\models\ball_Materials') -Filter *.mat -ErrorAction SilentlyContinue).Count
+    Add-Row 'links' 'live links, --import' 'exit / materials written' "$c / $mats" '0 / >=1' $(if ($c -eq 0 -and $mats -ge 1) { 'PASS' } else { 'FAIL' })
+    # A model import with a pending material rewrite, the state that once let a capture edit the project.
+    & python $mk --refresh $lp
+    $before = & python $mk --state $lp
+    $c = Shot-Link 'glow' @('--frames', '8', '--shot', "$Out\links_ro.png")
+    $cooked = @(Select-String -Path "$Out\links_glow.log" -Pattern "GeometryCook: 'ball.obj'").Count
+    $same = $before -eq (& python $mk --state $lp)
+    Add-Row 'links' 'capture with a pending reimport' 'reimported / assets untouched' "$cooked / $same" '1 / True' (Status-For $c ($cooked -eq 1 -and $same))
+
+    # What a read-only run could not write stays owed: the next one imports the model again.
+    $c = Shot-Link 'glow' @('--frames', '8', '--shot', "$Out\links_ro2.png")
+    $again = @(Select-String -Path "$Out\links_glow.log" -Pattern "GeometryCook: 'ball.obj'").Count
+    Add-Row 'links' 'pending reimport stays pending' 'reimported' $again '1' (Status-For $c ($again -eq 1))
+
+    $ms = @{}
+    foreach ($on in 'true', 'false') {
+        $c = Shot-Link 'glow' @('--frames', '120', '--shot', "$Out\links_t.png", '--timing', "$Out\links_$on.json", '--set', "emissiveLights.enabled=$on")
+        $ms[$on] = (Read-Json "$Out\links_$on.json").frames.renderStageMs.mean
+    }
+    $d = $ms['true'] - $ms['false']
+    Add-Row 'links' '180k static emissive triangles' "render stage ms over off ($Config)" ([math]::Round($d, 2)) '<=2.0' (Status-For $c ($d -le 2.0)) ("on {0:N2}, off {1:N2}" -f $ms['true'], $ms['false'])
+    foreach ($s in 'dead_material', 'dead_model', 'dead_texture', 'broken_material') {
+        if ($s -eq 'broken_material') { & python $mk --broken $lp }
+        $c = Shot-Link $s @('--frames', '8', '--shot', "$Out\links_$s.png")
+        $said = @(Select-String -Path "$Out\links_$s.log" -Pattern 'has dead asset links').Count
+        Add-Row 'links' $s 'exit / errors logged' "$c / $said" '5 / 1' $(if ($c -eq 5 -and $said -eq 1) { 'PASS' } else { 'FAIL' })
+    }
+
+    Remove-Item -Recurse -Force $lp
+}
+
 # ---- Material import contract (Khronos sample models + blend coverage) ----
 # Each gate reads what an importer or the material decode must get right from a glTF: factor x texture, tangent
 # handedness, per-axis samplers, IOR + KHR_materials_specular, clearcoat, emissive strength, and blend coverage in
@@ -1315,6 +1367,32 @@ if ($Suites -contains 'cache') {
             }
         }
     }
+}
+
+# GPU-bound soak: the Bistro with its small emissive triangles cut (that removes the CPU bottleneck), repeated, because a
+# fault here shows only in some runs. An exploding ReSTIR DI weight puts the whole specular energy into its firefly
+# clamp (99.99%; a healthy frame's lone fireflies stay under 60%) and leaves pixels far above any emitter in view.
+# Release only: Debug is CPU-bound and would pass without testing anything.
+if ($Suites -contains 'soak' -and $Config -ne 'Release') {
+    Add-Row 'soak' 'Bistro 1080p' 'GPU-bound run' $null '-Config Release' "VOID($Config is CPU-bound)"
+}
+elseif ($Suites -contains 'soak' -and (Test-Path $TestProject)) {
+    $worstClamp = $null; $worstMax = 0.0; $over = 0; $code = 0
+    for ($i = 0; $i -lt $SoakRuns; $i++) {
+        $tag = "Bistro.soak-$i"
+        Remove-Item "$Out\$tag.pfm" -ErrorAction SilentlyContinue
+        $code = [math]::Max($code, (Invoke-Shot @($TestProject, '--scene', (Join-Path $testScenes 'Bistro.luth'), '--width', '1920',
+                '--height', '1080', '--frames', '200', '--set', 'renderMode=0', '--set', 'emissiveLights.minPowerLum=0.02',
+                '--set', 'restirDi.halfResolution=1', '--hdr', "$Out\$tag.pfm", '--shot', "$Out\$tag.png") "$Out\$tag.log"))
+        $hit = Select-String -Path "$Out\$tag.log" -Pattern 'clamped energy DI-spec ([0-9.]+)%' | Select-Object -Last 1
+        if (-not $hit -or -not (Test-Path "$Out\$tag.pfm")) { $code = [math]::Max($code, 1); continue }
+        $worstClamp = [math]::Max([double]$worstClamp, [double]$hit.Matches[0].Groups[1].Value)
+        $peak = (& python $hdrStats --peak "$Out\$tag.pfm" 1e7) | ConvertFrom-Json
+        $worstMax = [math]::Max($worstMax, $peak.max); $over += $peak.over
+    }
+    $note = "$SoakRuns runs, $Config"
+    Add-Row 'soak' 'Bistro 1080p' 'DI specular energy clamped, worst run %' $worstClamp '<=90' (Status-For $code ($worstClamp -ne $null -and $worstClamp -le 90)) $note
+    Add-Row 'soak' 'Bistro 1080p' 'pixels over 1e7 nits, all runs' $over '0' (Status-For $code ($over -eq 0)) ("max {0:E2} nits" -f $worstMax)
 }
 
 # Static temporal noise, two views of it: post-TAA (what reaches bloom and the display) and pre-TAA with jitter off

@@ -241,6 +241,22 @@ The engine's camera-to-view step. `CameraSystem::ResolveView(registry, out, aspe
   - Callers: App's reload listener (active scene, main thread before the game stage) and the editor's Play-mode Stop
     replay; the editor then marks the scene dirty and clears undo. See arch/asset-pipeline.md live reload.
 
+## Asset links (`scene/AssetLinks`)
+
+A scene names models, materials and textures by id. An id no asset has draws plain white in raster and in the path
+tracer alike, so no raster-versus-reference gate can notice it.
+
+- **`Load(scene)`** requests the scene's assets on every open (`App::LoadScene`, `Editor::OpenScene`).
+- **`LoadAndCheck(scene, name)`** runs once nothing is loading (an import still running has not written its materials
+  yet) and logs **one** error with counts: renderers with a dead material or model id, materials that name dead texture
+  ids, assets that exist but could not be loaded (`AssetManager::LoadFailed`, an unreadable sky map), a dead sky. A scene a
+  harness sequence swaps in is checked at once: its assets must already be resident, or the run fails for streaming. LuthShot turns it into exit
+  code 5 (see arch/capture-harness.md).
+- **Repair.** `PlanMaterialRepair` gives each renderer with a dead material its mesh's own material from the model
+  (`ModelReload::DefaultMaterial`); a live override is never touched. The editor shows the count in a "Missing assets"
+  dialog (on open, or Assets > Check Scene Links) and applies the plan as one undo step (`MaterialRelinkCommand`), not during
+  Play.
+
 ## Component Registry (`scene/reflection/`)
 
 Every component is described once, at runtime, and everything that walks components reads that description:

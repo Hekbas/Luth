@@ -316,7 +316,7 @@ namespace Luth::UI::ThumbnailPreviewScene
         void FillPreviewUbo(PreviewUbo& ubo, const Material* mat)
         {
             PreviewMaterialUBOData data{};
-            data.m = mat->GetGPUData();
+            data.m = mat->UploadData();
             const auto& gp = mat->GetGraphParams();
             for (size_t k = 0; k < gp.size() && k < MAT_GRAPH_STRIDE; ++k) data.params[k] = gp[k];
             const auto& gt = mat->GetGraphTexParams();

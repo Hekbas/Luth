@@ -5,6 +5,7 @@
 // by the spatial pass), so validation needs no separate previous-frame G-buffer. Reads + writes the
 // scratch reservoir in-place. Runs between initial and spatial. AsyncCompute. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import restir_common;       // Reservoir + merge/PCG/oct + the light model
 import restir_di_target;    // RestirTargetPdf
 import material;
@@ -44,10 +45,7 @@ float DomainVisibility(float3 pos, float3 n, uint lightIndex, LightSample s)
 
 int2 GbufCoord(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 float LinearizeDepth(float d) { return (ubo.nearZ * ubo.farZ) / (ubo.farZ - d * (ubo.farZ - ubo.nearZ)); }

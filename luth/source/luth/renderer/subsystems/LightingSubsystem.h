@@ -11,6 +11,7 @@
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
 #include "luth/renderer/resources/Texture.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
+#include "luth/memory/ReservedTagRange.h"
 
 #include <array>
 #include <filesystem>
@@ -178,5 +179,17 @@ namespace Luth
         // Latest per-frame LightSSBO region from UploadLightingResources. AddLightAssignPass binds
         // the same VkBuffer to binding 0 of the LightAssign compute set.
         Memory::GPUSubRegion m_LastLightSSBORegion{};
+
+        // tris[] then alias[] of the gathered lights, shared by every view. While they keep changing (a moving
+        // emitter) each frame writes a per-frame region; the first frame they hold still writes the persistent one,
+        // and from then on nothing is copied. see arch/rendering-pipeline.md
+        void UploadLightTables(const GatheredLights& lights, u32 frame);
+        void ReleaseLightTables();
+        Memory::ReservedTagRange m_LightTableTags{ 0xFFFC0000u, 0x10000u };
+        Memory::GPUSubRegion     m_LightTables{};
+        u64                      m_LightTablesAddress = 0;
+        u32                      m_LightTablesTag     = 0;        // 0 = m_LightTables is this frame's region
+        u32                      m_LightTablesEpoch   = ~0u;      // GatheredLights::tableEpoch it holds
+        u32                      m_LightTablesFrame   = ~0u;
     };
 }

@@ -79,6 +79,26 @@ namespace Luth
         if (m_ThinWalled && m_GPUData.transmission > 0.0f) m_GPUData.flags |= (1u << 25);
     }
 
+    void Material::RefreshDeadEmissiveMap()
+    {
+        m_DeadEmissiveMap = false;
+        if (!IsUseMapEnabled(MapType::Emissive)) return;
+        for (const MapInfo& m : m_Maps)
+            if (m.type == MapType::Emissive)
+            {
+                m_DeadEmissiveMap = m.Uuid.IsValid() && !AssetManager::GetAsset<Texture>(m.Uuid) && !AssetDatabase::Exists(m.Uuid);
+                return;
+            }
+    }
+
+    GPUMaterialData Material::UploadData() const
+    {
+        GPUMaterialData d = m_GPUData;
+        if (d.emissive.x + d.emissive.y + d.emissive.z > 0.0f && HasDeadEmissiveMap())
+            d.emissive = Vec4(0.0f, 0.0f, 0.0f, d.emissive.w);
+        return d;
+    }
+
     // v2: colour factors are linear and the emissive strength is luminance in nits (factor x strength); graph
     // emission is a colour multiplied by that strength. see PhotometricUnits.h
     // v3: metal/rough factors multiply the metal-rough texel (glTF); earlier files had the texel replace them.
@@ -380,6 +400,7 @@ namespace Luth
                                     json.value("occlusion_strength", 1.0f));
 
         m_Maps.clear();
+        TouchMaps();
         for (const auto& texJson : json["textures"]) {
             MapInfo tex;
             tex.type = static_cast<MapType>(texJson["type"].get<int>());

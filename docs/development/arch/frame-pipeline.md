@@ -82,12 +82,42 @@ main: Advance
 
 **Game stage** (`GameStageFn`): `SimulationOrder::Run` (see scene-ecs.md "Update order"), editor gizmos into the
 DebugDraw game slot (`frameIndex % 2`), then `CaptureSnapshot`. **Render stage** (`RenderStageFn`):
-`RenderingSystem::Update`, which records every view and calls `SubmitView` per view; the last view presents.
+`RenderingSystem::Update`, which records every view and calls `SubmitView` per view; the last view parks its
+present (see "Present").
 
 The frame boundary between stages is `RenderSnapshot` (a POD on
 `FrameContext`, spans into `LogicMemory`), captured at end of game stage
 once the ECS is coherent. The render stage walks the snapshot, never the
 registry, so there is no shared mutable state to lock.
+
+## Present
+
+Present runs one render stage late. The last view's `SubmitView` parks the frame's image
+(`VulkanSwapchain::QueuePresent`); the next render stage issues it from its first `SubmitView`, right before that
+frame's first submit (`FlushPendingPresent`). On the NVIDIA/Windows path `vkQueuePresentKHR` usually blocks the
+calling thread until every GPU submission queued ahead of it has finished, on any queue, a second present queue included.
+Presented right after its own submit, it held the render stage for the frame's whole GPU time and the GPU sat idle
+while the next frame recorded (wall = CPU record + GPU). Issued before the next submit, it blocks only until the
+previous frame retires, so the recording has already overlapped that frame. Presenting after the next submit (from
+`EndFrame`, or on another queue) would block on that frame too.
+
+- Deferral holds two acquired images (the parked one and the next acquire), so the swapchain asks for
+  `minImageCount + 2`; with fewer images, or `--present-sync`, present stays in the submitting frame.
+- A swapchain rebuild (`Recreate`) and backend shutdown flush the parked present first, which consumes its
+  renderFinished wait even when it returns OUT_OF_DATE.
+- No new wait in the render stage: the flush blocks on frame N-1's GPU work, which the in-frame present already waited on, and
+  acquire still block-waits only the retiring slot. `Recreate` runs on the main thread between render stages, so it
+  never races the render stage's flush.
+- Known limit: a popped-out editor window (ImGui viewport) has its own swapchain and presents on the same queue from
+  `Editor::EndFrame`. That present blocks the main thread until the queued GPU work retires, which cancels the gain
+  while such a window is open.
+- **Present is not a synchronisation point.** Whether it blocks is up to the driver and the desktop: the same build on the
+  same machine spent 33 ms in it in one hour and 0.2 ms in the next. When it returns at once, frame N is submitted while
+  N-1 still runs and only the semaphores order the two, with `--present-sync` as well. Cross-frame ordering must come
+  from the timelines (see multi-queue.md "Per-view 3-submit topology"), and a clean run under `--present-sync` does not
+  prove that a missing dependency is the fault.
+- Latency: when the CPU is the bottleneck, a finished frame waits for the next frame's recording before it is
+  handed to the presentation engine.
 
 ## Stage isolation
 
