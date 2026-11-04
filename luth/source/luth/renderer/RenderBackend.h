@@ -28,8 +28,8 @@ namespace Luth
         virtual bool AcquireImage(u64 frameIndex) = 0;
 
         // Submit one view's triplet of primary command buffers using the per-view 3-submit topology
-        // (gA -> compute -> gB; compute submit skipped if hasComputeWork is false). The first view's gA waits on
-        // imageAvailable; subsequent views' gA waits on the previous view's gB signal at EARLY_FRAGMENT_TESTS.
+        // (gA -> compute -> gB; compute submit skipped if hasComputeWork is false). The last view's gB waits
+        // on imageAvailable; a later view's gA waits on the previous view's gB signal at EARLY_FRAGMENT_TESTS.
         // The last view's gB signals renderFinished + caches the per-frame final timeline values consumed by
         // AcquireImage's GPU-N-2 reclaim predicate. No-op if AcquireImage skipped.
         virtual void SubmitView(u64 frameIndex, u32 viewSlot, QueueRecorders recorders,

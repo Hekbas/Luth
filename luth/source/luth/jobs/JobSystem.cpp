@@ -1081,6 +1081,11 @@ namespace Luth::JobSystem
         return t_WorkerIndex;
     }
 
+    bool IsPoolWorker()
+    {
+        return t_IsPoolWorker;
+    }
+
     JobContext* GetCurrentJobContext()
     {
         return reinterpret_cast<JobContext*>(__readgsqword(0x28));

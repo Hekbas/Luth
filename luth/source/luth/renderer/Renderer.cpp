@@ -80,6 +80,7 @@ namespace Luth
         vkBeginCommandBuffer(recorders.gA,      &beginInfo);
         vkBeginCommandBuffer(recorders.compute, &beginInfo);
         vkBeginCommandBuffer(recorders.gB,      &beginInfo);
+        VulkanContext::Get().RecordImageInits(recorders.gA);
         return recorders;
     }
 
