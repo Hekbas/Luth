@@ -28,9 +28,10 @@ namespace Luth
         // link already happened). The asset importer needs this because a .slang stage lives in the
         // [shader("...")] attribute, not the extension that GLSL stages infer from. A missing entry or an
         // unreflectable stage yields an empty result so the importer skips quietly instead of erroring.
+        // projectModules=false leaves the open project's generated modules (its material-graph registry) out.
         struct CompileOutput { std::vector<u32> spirv; ShaderStage stage = ShaderStage::Unknown; };
         static CompileOutput CompileReflectStage(const std::filesystem::path& sourcePath,
-                                                 const char* entryPoint = "main");
+                                                 const char* entryPoint = "main", bool projectModules = true);
 
         // Compose ALL the named entry points into ONE linked program, then emit SPIR-V per entry: the
         // "one body, link-specialized per stage" shape (slang#9578). Returns one blob per request, in

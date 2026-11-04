@@ -47,6 +47,9 @@ namespace Luth
         static UUID GetUUID(const std::filesystem::path& path);
         static std::filesystem::path GetArtifactPath(UUID uuid);
         static bool Exists(UUID uuid);
+        // What a cook of `path` reads from disk (mtimes and sizes; for a shader, the shared modules too), without the
+        // .meta, which an importer may stamp itself. Takes no lock.
+        static u64 SourceStamp(const fs::path& path, AssetType type);
 
         // Snapshot of registered source paths of a given asset type, taken under s_Mutex (the registry accessor is
         // otherwise unsynchronized). Backs the importer's project-wide texture index.
@@ -106,9 +109,19 @@ namespace Luth
         static void ForgetArtifactKey(UUID uuid);
 
     private:
-        static void LoadLibraryState_Unlocked();
+        // Artifact keys persist per root: <engine>/Library/State.json and <project>/Library/State.json, each
+        // holding only its own assets.
+        static fs::path EngineStatePath();
+        using KeyMap = std::unordered_map<UUID, u64, UUIDHash>;
+        static KeyMap ReadKeys(const fs::path& path);   // empty when missing or unreadable
+        static bool WriteKeys(const fs::path& path, const KeyMap& keys);
+        // Writes only what this process changed, over what the file holds now: another process may have cooked since.
+        static void SaveEngineKeys_Unlocked();
+        static KeyMap s_SavedEngineKeys;   // the engine keys as last read or written here; empty before InitEngine
         static void SaveLibraryState_Unlocked();
-        static u64 CalculateAssetHash(const fs::path& source, const fs::path& meta, u32 importerVersion = 1);
+        static u64 CalculateAssetHash(const fs::path& source, const fs::path& meta, AssetType type);
+        static u64 ShaderModulesHash();
+        static u64 s_ShaderModules;   // ShaderModulesHash, refreshed once per scan and per change batch
 
         // _Unlocked variants: caller must hold s_Mutex
         static UUID GetUUID_Unlocked(const fs::path& path);
