@@ -413,16 +413,31 @@ if ($Suites -contains 'contracts') {
     else    { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
     if ($d) { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' ([math]::Round($d.meanLumRatio, 4)) 'record' (Status-For ([math]::Max($c1, $c3)) $true) ("relMSE {0:N4}" -f $d.relMSE) }
 
-    # Glossy floor, one point light at a shallow angle: the denoised DI irradiance (shade mode 19) against I NoL / d^2, on
-    # the specular highlight, where the reservoir target is ~1e4 times the irradiance, and beside it.
-    $sh  = "$Out\qa_di_shallow.di.pfm"
-    $csh = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir 'qa_di_shallow.luth'), '--width', '480', '--height', '360',
-                         '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'postProcess.taaEnabled=0',
-                         '--shade', '19', '--frames', '48', '--hdr', $sh) "$Out\qa_di_shallow.log"
-    foreach ($k in 'highlight', 'beside') {
-        $r = $rois.shallow.$k
-        $v = if (Test-Path $sh) { (Roi-Lum $sh @(($r.roi -join ',')))[0].meanLum / $r.irradiance } else { $null }
-        Add-Row 'contracts' "DI irradiance, shallow point light: $k" 'raster / closed form' $(if ($null -ne $v) { [math]::Round($v, 4) }) '1+/-0.03' (Status-For $csh ($null -ne $v -and [math]::Abs($v - 1) -le 0.03))
+    # Glossy floor, one point light at a shallow angle: the DI irradiance (shade mode 19, full res, no denoiser) against
+    # I NoL / d^2, on the specular highlight, where the reservoir target is ~1e4 times the irradiance, and beside it.
+    # Without spatial reuse every sample is the same one and the estimator is exact, so the gate is tight. With it the
+    # neighbours' targets span orders of magnitude: one seed's 256-frame mean scatters 5% (sd, 8 seeds, mean 1.001).
+    $shBase = @($Project, '--scene', (Join-Path $sceneDir 'qa_di_shallow.luth'), '--width', '480', '--height', '360',
+                '--set', 'renderMode=0', '--set', 'harness.sky=0', '--set', 'postProcess.taaEnabled=0', '--shade', '19',
+                '--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
+                '--set', 'restirDi.boilingStrength=0', '--frames', '64')
+    foreach ($v in @(@{ Tag = 'temporal only'; File = 'nospatial'; Seeds = 1; Frames = 16;  Gate = 0.01; Set = @('--set', 'restirDi.spatialNeighbours=0') },
+                     @{ Tag = 'with spatial';  File = 'spatial';   Seeds = 4; Frames = 256; Gate = 0.10; Set = @() })) {
+        $csh = 0; $sum = @{ highlight = 0.0; beside = 0.0 }; $n = 0
+        for ($k = 0; $k -lt $v.Seeds; $k++) {
+            $stem = "$Out\qa_di_shallow.$($v.File)$k"
+            Remove-Item "$stem.pfm" -ErrorAction SilentlyContinue
+            $csh = [math]::Max($csh, (Invoke-Shot ($shBase + $v.Set + @('--set', "harness.seedSalt=$k", '--sequence', "$stem.seq.json",
+                                                   '--seq-frames', "$($v.Frames)", '--hdr', "$stem.pfm")) "$stem.log"))
+            if (-not (Test-Path "$stem.pfm")) { continue }
+            foreach ($r in 'highlight', 'beside') { $sum[$r] += (Roi-Lum "$stem.pfm" @(($rois.shallow.$r.roi -join ',')))[0].meanLum / $rois.shallow.$r.irradiance }
+            $n++
+        }
+        foreach ($r in 'highlight', 'beside') {
+            $q = if ($n -eq $v.Seeds) { $sum[$r] / $n } else { $null }
+            $st = if ($null -eq $q) { 'VOID(no image)' } else { Status-For $csh ([math]::Abs($q - 1) -le $v.Gate) }
+            Add-Row 'contracts' "DI irradiance, shallow light, $($v.Tag): $r" 'DI / closed form' $(if ($null -ne $q) { [math]::Round($q, 4) }) "1+/-$($v.Gate)" $st "$n seed(s)"
+        }
     }
 
     # Long horizon: the default pipeline time-averaged over 512 frames after a 64-frame warm-up. ReSTIR's reuse
