@@ -294,6 +294,11 @@ namespace Luth
         if (!view.targets) m_CurrentViewResources = nullptr;
         else if (GetViewResources(view.targets) != m_CurrentViewResources) m_CurrentViewResources = &EnsureViewResources(*view.targets);
 
+        // Images this view's resources created while its primaries were already open.
+        VulkanContext::Get().RecordImageInits(primaryCmd);
+        if (m_CurrentViewResources && m_CurrentViewResources->needsBootstrapClear)
+            RecordBootstrapClear(*m_CurrentViewResources, primaryCmd);
+
         RG::RenderGraph rg(m_System.GetFrameAllocator());
 
         // Import this frame's tagged-heap regions for RG barrier tracking.

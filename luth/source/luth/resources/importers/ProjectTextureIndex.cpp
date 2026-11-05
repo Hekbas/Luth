@@ -139,6 +139,21 @@ namespace Luth
         return best;
     }
 
+    std::vector<fs::path> ProjectTextureIndex::FindAllByFilename(const std::string& filename,
+                                                                 const fs::path& modelDir) const
+    {
+        const std::string fl = LowerAscii(filename);
+        std::vector<fs::path> found;
+        for (const Entry& e : m_Entries)
+            if (e.FilenameLower == fl) found.push_back(e.Path);
+        // By path too: the index order depends on a hash map.
+        std::sort(found.begin(), found.end(), [&](const fs::path& a, const fs::path& b) {
+            const int na = CommonPrefix(a, modelDir), nb = CommonPrefix(b, modelDir);
+            return na != nb ? na > nb : a < b;
+        });
+        return found;
+    }
+
     fs::path ProjectTextureIndex::FindByStem(const std::string& stem, const fs::path& modelDir) const
     {
         const std::string sl = LowerAscii(stem);

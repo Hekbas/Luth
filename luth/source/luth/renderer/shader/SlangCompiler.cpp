@@ -91,7 +91,8 @@ namespace Luth
         // One SPIR-V target + the two load-bearing parity knobs (column-major matrices match our std430
         // Mat4 push constants; precise fp blocks FMA reassociation so the GLSL A/B closes to a few ULP).
         // Debug info + direct-SPIRV backend (kDefaultTargetFlags) are the codegen path under test.
-        bool MakeSession(slang::IGlobalSession* global, const fs::path& srcDir, Slang::ComPtr<slang::ISession>& out)
+        bool MakeSession(slang::IGlobalSession* global, const fs::path& srcDir, bool projectModules,
+                         Slang::ComPtr<slang::ISession>& out)
         {
             slang::TargetDesc target{};
             target.format = SLANG_SPIRV;
@@ -120,7 +121,7 @@ namespace Luth
             // modules, then registry/ LAST for the default mat_graph_registry. registry/ is deliberately NOT
             // common/: Slang resolves an import relative to the importing module's folder before the search
             // paths, so a default beside material_bindings_rt would always win over the project override.
-            std::string genDir      = FileSystem::HasProject() ? FileSystem::ProjectPath("Library/Generated/shaders").string() : std::string();
+            std::string genDir      = projectModules && FileSystem::HasProject() ? FileSystem::ProjectPath("Library/Generated/shaders").string() : std::string();
             std::string srcDirStr   = srcDir.string();
             std::string commonDir   = FileSystem::EngineAssetsPath("shaders/common").string();
             std::string registryDir = FileSystem::EngineAssetsPath("shaders/registry").string();
@@ -148,7 +149,8 @@ namespace Luth
         // outGlobal is created here and must outlive outSession (the caller keeps both alive).
         slang::IModule* PrepareModule(const fs::path& src,
                                       Slang::ComPtr<slang::IGlobalSession>& outGlobal,
-                                      Slang::ComPtr<slang::ISession>& outSession)
+                                      Slang::ComPtr<slang::ISession>& outSession,
+                                      bool projectModules = true)
         {
             LH_PROFILE_FUNCTION();
             if (!CreateGlobal(outGlobal)) return nullptr;
@@ -159,7 +161,7 @@ namespace Luth
                 LH_LOG(Shaders, error, "SlangCompiler: cannot read source '{}'", src.string());
                 return nullptr;
             }
-            if (!MakeSession(outGlobal.get(), src.parent_path(), outSession))
+            if (!MakeSession(outGlobal.get(), src.parent_path(), projectModules, outSession))
             {
                 LH_LOG(Shaders, error, "SlangCompiler: createSession failed for '{}'", src.string());
                 return nullptr;
@@ -236,14 +238,15 @@ namespace Luth
         return BlobToWords(spirv);
     }
 
-    SlangCompiler::CompileOutput SlangCompiler::CompileReflectStage(const fs::path& sourcePath, const char* entryPoint)
+    SlangCompiler::CompileOutput SlangCompiler::CompileReflectStage(const fs::path& sourcePath, const char* entryPoint,
+                                                                   bool projectModules)
     {
         LH_PROFILE_FUNCTION();
         CompileOutput out;
 
         Slang::ComPtr<slang::IGlobalSession> global;   // must outlive `session` below
         Slang::ComPtr<slang::ISession> session;
-        slang::IModule* module = PrepareModule(sourcePath, global, session);
+        slang::IModule* module = PrepareModule(sourcePath, global, session, projectModules);
         if (!module) return out;
 
         // No such entry -> not a single-'main' shader (a multi-entry probe, or a module). Skip quietly so

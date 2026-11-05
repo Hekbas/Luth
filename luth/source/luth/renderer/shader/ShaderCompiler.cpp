@@ -17,12 +17,12 @@ namespace Luth
         return {};
     }
 
-    ShaderCompiler::StagedSpirv ShaderCompiler::CompileStaged(const std::filesystem::path& sourcePath, bool /*optimize*/)
+    ShaderCompiler::StagedSpirv ShaderCompiler::CompileStaged(const std::filesystem::path& sourcePath, bool projectModules)
     {
         LH_PROFILE_FUNCTION();
         if (sourcePath.extension() == ".slang")
         {
-            SlangCompiler::CompileOutput r = SlangCompiler::CompileReflectStage(sourcePath, "main");
+            SlangCompiler::CompileOutput r = SlangCompiler::CompileReflectStage(sourcePath, "main", projectModules);
             return { std::move(r.spirv), r.stage };
         }
 

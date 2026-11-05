@@ -21,6 +21,8 @@
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/scene/ModelReload.h"
+#include "luth/scene/AssetLinks.h"
+#include "luthien/panels/AssetLinksDialog.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanBackend.h"
 
@@ -422,6 +424,9 @@ namespace Luth
             // Update/render detached platform windows.
             if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
                 ImGui::UpdatePlatformWindows();
+                // Detached windows submit here, before the frame's own primaries, and can show a target resized this
+                // frame.
+                if (ImGui::GetPlatformIO().Viewports.Size > 1) VulkanContext::Get().FlushImageInits();
                 ImGui::RenderPlatformWindowsDefault();
             }
 
@@ -605,11 +610,11 @@ namespace Luth
 
         // Check if a model import completed with unresolved or reduced-fidelity textures
         {
-            static fs::path s_LastReportedModel;
+            static u32 s_LastReported = 0;
             const ImportReport& report = ModelImporter::GetLastImportReport();
-            if (report.ModelPath != s_LastReportedModel
+            if (report.Serial != s_LastReported
                 && (report.HasUnresolved() || report.HasDegraded() || report.HasAutoBound())) {
-                s_LastReportedModel = report.ModelPath;
+                s_LastReported = report.Serial;
                 if (report.HasDegraded())
                     LH_LOG(Editor, warn, "Import: {0} texture(s) routed at reduced fidelity (see warnings above)",
                                  report.Degraded.size());
@@ -620,6 +625,8 @@ namespace Luth
                     TextureRemapDialog::Open(report);
             }
         }
+
+        AssetLinksDialog::Draw();
 
         // Draw texture remap modal (no-op when closed)
         TextureRemapDialog::Draw();
@@ -839,22 +846,8 @@ namespace Luth
             // Restore the editor camera to where this scene was last framed.
             RestoreSceneView(sceneUUID);
 
-            // Eagerly kick off loading for all assets referenced by the scene
-            auto view = s_ActiveScene->GetAllEntitiesWith<Component::MeshRenderer>();
-            for (auto entity : view) {
-                const auto& mr = view.get<Component::MeshRenderer>(entity);
-                if (mr.ModelUUID.IsValid())
-                    AssetManager::LoadAsync(mr.ModelUUID);
-                if (mr.MaterialUUID.IsValid()) {
-                    auto mat = std::static_pointer_cast<Material>(
-                        AssetManager::LoadImmediate(mr.MaterialUUID));
-                    if (mat) {
-                        for (const auto& mapInfo : mat->GetTextures())
-                            if (mapInfo.Uuid.IsValid())
-                                AssetManager::LoadAsync(mapInfo.Uuid);
-                    }
-                }
-            }
+            AssetLinks::Load(*s_ActiveScene);
+            AssetLinksDialog::CheckWhenLoaded(path.filename().string());
 
             // Surface a fresher autosave after a crash mid-edit on this scene. Covers auto-load
             // (OnProjectChanged) AND manual File > Open paths.
@@ -1328,6 +1321,8 @@ namespace Luth
                 if (ImGui::MenuItem("Resolve Missing Textures..."))
                     s_ShowTextureRemapDialog = true;
                 if (!hasUnresolved) ImGui::EndDisabled();
+                if (ImGui::MenuItem("Check Scene Links...", nullptr, false, s_ActiveScene != nullptr))
+                    AssetLinksDialog::Open(AssetLinks::Check(*s_ActiveScene));
 
                 ImGui::EndMenu();
             }

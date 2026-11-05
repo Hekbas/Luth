@@ -173,6 +173,8 @@
 | v3.30.2 | `render-overlap` | CPU recording overlaps the GPU: present runs one frame late, before the next first submit, with acquire semaphores advanced only on success; OIT store skips zero-weight cache rays and invisible fragments. 1440p wall time Sponza 52 to 37 ms, Bistro 54 to 44 ms. Part of #197 | 2026-12-12 |
 | v3.30.3 | `validation-hazards` | Vulkan validation clean-up: images read on both queues are concurrent, the pass that writes the swapchain always records in graphics-B, ImGui pop-out windows submit and present through the queue mutex, data-less textures are cleared at creation | 2026-12-12 |
 | v3.30.4 | `half-res-texel` | ReSTIR DI corruption fixed: half-res RT passes pick their full-res G-buffer texel in integers (a float rounding tie let passes disagree about the surface and the reservoir weight explode), graphics-A waits for the last graphics-B, GPU-bound Bistro soak gate and a shader scan test | 2026-12-12 |
+| v3.30.5 | `asset-links` | Dead asset ids fail loudly and can be relinked: counted error and exit code 5, VOID gate rows, undoable editor repair, reimports and interrupted imports keep ids, textures adopted by source hash, read-only captures, black FBX factor fixed, static emissive triangles cost no CPU per frame. Closes #204 | 2026-12-12 |
+| v3.30.6 | `boot-and-submit` | Engine assets cook once instead of on every boot (persisted keys that also cover shared Slang modules), texture creation and view rebuilds record into the next graphics submit instead of blocking a worker, settings changes build a fresh view instead of rewriting descriptor sets in use | 2026-12-12 |
 
 ---
 

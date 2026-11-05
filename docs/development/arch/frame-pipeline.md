@@ -23,7 +23,7 @@
 - Frame pacing uses timeline semaphores only: `AcquireImage` (main thread) block-waits the retiring slot's last
   graphics and compute values (CPU backpressure), then polls `IsFrameComplete` for the reclaim sweep.
   `VulkanContext::ImmediateSubmit` (fence wait, `vkWaitForFences`) is a documented deviation reserved for off-frame
-  work: IBL/sky bakes, frame-debugger captures, one-time layout transitions of data-less textures (see
+  work on the main thread: IBL/sky bakes, picking, captures, init (see
   multi-queue.md "Blocking submit paths").
 - At acquire, every consumer frame the GPU has finished frees its tag on both tagged heaps, and the slot's deletion
   queue is flushed. see memory.md

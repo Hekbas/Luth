@@ -74,7 +74,9 @@ namespace Luth
             static constexpr G kHeader[] = {
                 { "dirLight", offsetof(LightBufferHeader, dirLight) }, { "localCount", offsetof(LightBufferHeader, localCount) },
                 { "triCount", offsetof(LightBufferHeader, triCount) }, { "totalPower", offsetof(LightBufferHeader, totalPower) },
-                { "aliasCount", offsetof(LightBufferHeader, aliasCount) },
+                { "aliasCount", offsetof(LightBufferHeader, aliasCount) }, { "triAddress", offsetof(LightBufferHeader, triAddress) },
+                { "aliasAddress", offsetof(LightBufferHeader, aliasAddress) },
+                { "preExposure", offsetof(LightBufferHeader, preExposure) },
             };
             MaterialLayoutGuard::Validate(lightsSlang, "LocalLightData", kLocal, sizeof(LocalLightData));
             MaterialLayoutGuard::Validate(lightsSlang, "TriLightData", kTri, sizeof(TriLightData));
@@ -249,6 +251,7 @@ namespace Luth
         m_BRDFLut.reset();
         m_LtcTable.reset();
         ReleaseEnvTable();
+        ReleaseLightTables();
         if (m_IBLSampler) { vkDestroySampler(device, m_IBLSampler, nullptr); m_IBLSampler = VK_NULL_HANDLE; }
 
         if (m_SunShadowMaskSampler) { vkDestroySampler(device, m_SunShadowMaskSampler, nullptr); m_SunShadowMaskSampler = VK_NULL_HANDLE; }
@@ -503,8 +506,52 @@ namespace Luth
         vkUpdateDescriptorSets(device, writeCount, writes, 0, nullptr);
     }
 
-    // Allocates LightSSBO from the tagged heap, copies the header + point / spot / emissive-triangle
-    // arrays + the power-weighted alias table (emissive sections appended after spots[]).
+    void LightingSubsystem::ReleaseLightTables()
+    {
+        if (m_LightTablesTag != 0)
+        {
+            Memory::GPUTaggedPageAllocator::Get().FreeTagAndDestroy(m_LightTablesTag);
+            m_LightTableTags.Release(m_LightTablesTag);
+        }
+        m_LightTables = {};
+        m_LightTablesTag = 0;
+        m_LightTablesAddress = 0;
+        m_LightTablesEpoch = ~0u;
+    }
+
+    void LightingSubsystem::UploadLightTables(const GatheredLights& lights, u32 frame)
+    {
+        const u64 triBytes = lights.tris.size()  * sizeof(TriLightData);
+        const u64 bytes    = triBytes + lights.alias.size() * sizeof(LightAliasEntry);
+        const bool held    = m_LightTablesEpoch == lights.tableEpoch;
+        if (held && (m_LightTablesTag != 0 || m_LightTablesFrame == frame)) return;   // persistent, or another view's
+
+        LH_PROFILE_FUNCTION();
+        ReleaseLightTables();
+        m_LightTablesEpoch = lights.tableEpoch;
+        m_LightTablesFrame = frame;
+        if (bytes == 0) return;
+
+        auto& heap = Memory::GPUTaggedPageAllocator::Get();
+        if (held)
+        {
+            m_LightTablesTag = m_LightTableTags.Mint();
+            m_LightTables = heap.AllocateLargeTagged(m_LightTablesTag, bytes, 16);
+        }
+        else
+            m_LightTables = heap.Allocate(JobSystem::GetCurrentJobContext()->GpuCache, bytes, 16);
+        if (!m_LightTables.buffer) return;
+        auto* dst = static_cast<u8*>(m_LightTables.mappedPtr);
+        std::memcpy(dst, lights.tris.data(), triBytes);
+        std::memcpy(dst + triBytes, lights.alias.data(), bytes - triBytes);
+        heap.FlushRegion(m_LightTables);
+        VkBufferDeviceAddressInfo ai{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+        ai.buffer = m_LightTables.buffer;
+        m_LightTablesAddress = vkGetBufferDeviceAddress(VulkanContext::Get().GetDevice(), &ai) + m_LightTables.offset;
+    }
+
+    // Allocates LightSSBO from the tagged heap and copies the header + local lights; the header points at the
+    // triangle and alias tables (UploadLightTables).
     // Returns the region; the BuildGraph caller threads it through WriteSet3PerView, and
     // m_LastLightSSBORegion is cached for AddLightAssignPass's b0 binding.
     Memory::GPUSubRegion LightingSubsystem::UploadLightSSBO(const GatheredLights& lights)
@@ -519,31 +566,39 @@ namespace Luth
         auto& heap = Memory::GPUTaggedPageAllocator::Get();
         const u64 localBytes = lights.locals.size() * sizeof(LocalLightData);
         const u64 triBytes   = lights.tris.size()   * sizeof(TriLightData);
-        const u64 aliasBytes = lights.alias.size()  * sizeof(LightAliasEntry);
-        const u64 ssboSize   = sizeof(LightBufferHeader) + localBytes + triBytes + aliasBytes;
+        const u64 ssboSize   = sizeof(LightBufferHeader) + localBytes;
+        UploadLightTables(lights, frameAbs);
+        const bool tables = m_LightTablesAddress != 0;
         region = heap.Allocate(jobCtx->GpuCache, ssboSize, 16);
         if (!region.buffer) return {};
 
-        // Header at 0; locals[]@48; tris[] after locals; alias[] after tris (lights.slang reads this layout).
+        // Header at 0, locals[] after it (lights.slang reads this layout).
         // Pre-exposure happens here, per view, on the copy: the gathered lights are shared by every view and
         // cached by the emissive gatherer, and every GPU reader (raster, ReSTIR, RT, PT, fog) reads this
         // buffer. Power and radiance scale together so the alias pdf (power / total) is unchanged.
+        // invariant: build each record on the stack and store it whole. The region is write-combined: reading it
+        // back (a *= on the mapped pointer) costs microseconds per record.
         const ViewResources* vr = m_Pipeline->GetCurrentViewResources();
         const f32 pre = (vr && vr->exposure.preExposure > 0.0f) ? vr->exposure.preExposure : 1.0f;
 
-        auto* header = static_cast<LightBufferHeader*>(region.mappedPtr);
-        header->dirLight            = lights.dirLight;
-        header->dirLight.intensity *= pre;
-        header->localCount          = static_cast<u32>(lights.locals.size());
-        header->triCount            = static_cast<u32>(lights.tris.size());
-        header->totalPower          = lights.alias.empty() ? 0.0f : lights.totalPower * pre;
-        header->aliasCount          = static_cast<u32>(lights.alias.size());
-        auto* base   = static_cast<u8*>(region.mappedPtr) + sizeof(LightBufferHeader);
-        auto* locals = reinterpret_cast<LocalLightData*>(base);
-        for (size_t i = 0; i < lights.locals.size(); ++i) { locals[i] = lights.locals[i]; locals[i].intensity *= pre; }
-        auto* tris = reinterpret_cast<TriLightData*>(base + localBytes);
-        for (size_t i = 0; i < lights.tris.size(); ++i)   { tris[i] = lights.tris[i]; tris[i].avgLe *= pre; }
-        if (!lights.alias.empty()) std::memcpy(base + localBytes + triBytes, lights.alias.data(), aliasBytes);
+        LightBufferHeader header{};
+        header.dirLight            = lights.dirLight;
+        header.dirLight.intensity *= pre;
+        header.localCount          = static_cast<u32>(lights.locals.size());
+        header.triCount            = tables ? static_cast<u32>(lights.tris.size()) : 0u;
+        header.totalPower          = lights.alias.empty() ? 0.0f : lights.totalPower * pre;
+        header.aliasCount          = tables ? static_cast<u32>(lights.alias.size()) : 0u;
+        header.triAddress          = m_LightTablesAddress;
+        header.aliasAddress        = tables ? m_LightTablesAddress + triBytes : 0u;
+        header.preExposure         = pre;
+        std::memcpy(region.mappedPtr, &header, sizeof(header));
+        auto* locals = reinterpret_cast<LocalLightData*>(static_cast<u8*>(region.mappedPtr) + sizeof(LightBufferHeader));
+        for (size_t i = 0; i < lights.locals.size(); ++i)
+        {
+            LocalLightData l = lights.locals[i];
+            l.intensity *= pre;
+            locals[i] = l;
+        }
         heap.FlushRegion(region);
         m_LastLightSSBORegion = region;
         return region;

@@ -358,7 +358,7 @@ namespace Luth
         // Run the per-view prep chain (lighting fit, PrepareForTargets, UBO uploads) and record the subgraph
         // into the view's QueueRecorders triplet. Returns true iff the graph routed any pass to async-compute;
         // forwarded to Renderer::EndPrimaryCmdAndSubmit so SubmitView knows whether to issue the compute submit.
-        // Cross-view RAW sync for shared resources (m_ShadowMap) is enforced by the per-view 3-submit topology's
+        // Cross-view RAW sync for shared resources (the TLAS) is enforced by the per-view 3-submit topology's
         // timeline waits at submit boundaries. See arch/multi-queue.md.
         bool RecordView(const RenderView& view, QueueRecorders recorders);
 

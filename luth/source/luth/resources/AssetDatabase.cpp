@@ -25,6 +25,42 @@ namespace Luth
         return ts.is_object() && ts.contains("bake") && ts["bake"].is_object();
     }
 
+    std::atomic<bool> AssetDatabase::s_SourcesReadOnly{ false };
+    std::atomic<u64>  AssetDatabase::s_Revision{ 0 };
+
+    // The id a model import would give this file, for one found without a sidecar in a model's extraction folder
+    // ("<model>_Materials", "<model>_Animations"). Invalid elsewhere, or when the model cannot be told.
+    static UUID ExtractedAssetId(const fs::path& path, AssetType type)
+    {
+        const std::string suffix = type == AssetType::Material ? "_Materials" : type == AssetType::Animation ? "_Animations" : "";
+        const std::string dir = path.parent_path().filename().string();
+        if (suffix.empty() || dir.size() <= suffix.size() || !dir.ends_with(suffix)) return UUID::Invalid();
+
+        const std::string stem = dir.substr(0, dir.size() - suffix.size());
+        UUID owner = UUID::Invalid();
+        u32 models = 0;
+        std::error_code ec;
+        for (const char* ext : { ".fbx", ".obj", ".gltf", ".glb", ".dae", ".blend", ".md5mesh" })
+        {
+            const fs::path model = path.parent_path().parent_path() / (stem + ext);
+            if (!fs::exists(model, ec)) continue;
+            ++models;
+            MetaFile meta(UUID::Invalid());
+            if (meta.Load(model.string() + ".meta")) owner = meta.GetUUID();
+        }
+        if (models != 1 || !owner.IsValid()) return UUID::Invalid();
+        return MetaFile::Derive(owner, (type == AssetType::Material ? "material:" : "") + path.stem().string());
+    }
+
+    // Every new path gets its id here. A derived id can belong to a file the user moved or renamed: that file keeps
+    // it and the new one gets another.
+    UUID AssetDatabase::MintUUID_Unlocked(const fs::path& path, AssetType type, UUID minted)
+    {
+        if (!minted.IsValid()) minted = ExtractedAssetId(path, type);
+        if (auto it = s_Assets.find(minted); it != s_Assets.end() && it->second.Path != path) minted = UUID::Invalid();
+        return MetaFile::Create(path, type, minted);
+    }
+
     std::unique_ptr<FileWatcher> AssetDatabase::s_FileWatcher;
     std::vector<std::pair<fs::path, FileWatcher::FileStatus>> AssetDatabase::s_PendingChanges;
     std::mutex AssetDatabase::s_PendingMutex;
@@ -34,6 +70,8 @@ namespace Luth
     std::unordered_set<UUID, UUIDHash> AssetDatabase::s_EngineUUIDs;
 
     std::unordered_map<UUID, u64, UUIDHash> AssetDatabase::s_ArtifactHashes;
+    AssetDatabase::KeyMap AssetDatabase::s_SavedEngineKeys;
+    u64 AssetDatabase::s_ShaderModules = 0;
 
     std::unordered_set<UUID, UUIDHash> AssetDatabase::s_SelfWrites;
     std::mutex AssetDatabase::s_SelfWriteMutex;
@@ -50,6 +88,9 @@ namespace Luth
         s_PathToUuid.clear();
         s_DirtyAssets.clear();
         s_EngineUUIDs.clear();
+        s_SavedEngineKeys = ReadKeys(EngineStatePath());
+        for (const auto& [uuid, hash] : s_SavedEngineKeys) s_ArtifactHashes[uuid] = hash;
+        s_ShaderModules = ShaderModulesHash();
 
         if (engineAssetsRoot.empty() || !fs::exists(engineAssetsRoot))
         {
@@ -102,7 +143,7 @@ namespace Luth
             if (AssetManager::HasImporter(type))
             {
                 fs::path metaP = path; metaP += ".meta";
-                u64 currentHash = CalculateAssetHash(path, metaP, AssetManager::ImporterVersion(type));
+                u64 currentHash = CalculateAssetHash(path, metaP, type);
                 if (s_ArtifactHashes[uuid] != currentHash || !fs::exists(GetArtifactPath(uuid)))
                 {
                     s_ArtifactHashes[uuid] = currentHash;
@@ -115,8 +156,10 @@ namespace Luth
 
         // Ensure engine artifact cache directory exists
         fs::create_directories(FileSystem::EnginePath("Library/Artifacts"));
+        std::erase_if(s_ArtifactHashes, [](const auto& entry) { return !s_EngineUUIDs.contains(entry.first); });
+        SaveEngineKeys_Unlocked();
 
-        LH_LOG(Assets, info, "AssetDatabase: Registered {} engine assets", engineAssetCount);
+        LH_LOG(Assets, info, "AssetDatabase: Registered {} engine assets, {} to cook", engineAssetCount, s_DirtyAssets.size());
     }
 
     // ---- Phase 2: Load project assets (called when user selects a project) ----
@@ -141,7 +184,10 @@ namespace Luth
 
         // Ensure Library exists for this project
         fs::create_directories(FileSystem::ProjectPath("Library/Artifacts"));
-        LoadLibraryState_Unlocked();
+        // Project files written before the engine had its own hold stale engine keys.
+        for (const auto& [uuid, hash] : ReadKeys(FileSystem::ProjectPath("Library/State.json")))
+            if (!s_EngineUUIDs.contains(uuid)) s_ArtifactHashes[uuid] = hash;
+        s_ShaderModules = ShaderModulesHash();
 
         // Phase 1: Collect all file paths first.
         std::vector<fs::path> metaFiles;
@@ -159,6 +205,22 @@ namespace Luth
                 else
                     assetFiles.push_back(path);
             }
+        }
+
+        // Files with a sidecar first: their ids are fixed, and a file without one must not take an id in use. Then
+        // models, whose ids the extracted files' ids derive from.
+        {
+            const std::unordered_set<fs::path> sidecars(metaFiles.begin(), metaFiles.end());
+            auto rank = [&](const fs::path& p) {
+                fs::path meta = p;
+                meta += ".meta";
+                return sidecars.contains(meta) ? 0 : FileSystem::ClassifyFileType(p) == AssetType::Model ? 1 : 2;
+            };
+            std::vector<fs::path> ordered;
+            ordered.reserve(assetFiles.size());
+            for (int r = 0; r < 3; ++r)
+                for (const fs::path& p : assetFiles) if (rank(p) == r) ordered.push_back(p);
+            assetFiles = std::move(ordered);
         }
 
         u32 projectAssetCount = 0;
@@ -188,7 +250,7 @@ namespace Luth
 
             if (!uuid.IsValid())
             {
-                uuid = MetaFile::Create(path, type);
+                uuid = MintUUID_Unlocked(path, type);
                 LH_LOG(Assets, debug, "AssetDatabase: Generated meta file for {} -> UUID {}", path.filename().string(), uuid.ToString());
             }
 
@@ -199,7 +261,7 @@ namespace Luth
             // Only check hash/reimport for types that have importers
             if (AssetManager::HasImporter(type))
             {
-                u64 currentHash = CalculateAssetHash(path, metaPath, AssetManager::ImporterVersion(type));
+                u64 currentHash = CalculateAssetHash(path, metaPath, type);
                 if (s_ArtifactHashes[uuid] != currentHash || !fs::exists(GetArtifactPath(uuid)))
                 {
                     LH_LOG(Assets, debug, "AssetDatabase: Re-importing {}", path.filename().string());
@@ -214,6 +276,7 @@ namespace Luth
         // Phase 3: Delete orphaned .meta files (source asset was deleted)
         for (const auto& path : metaFiles)
         {
+            if (SourcesReadOnly()) break;
             fs::path assetPath = path;
             assetPath.replace_extension("");
             if (!fs::exists(assetPath))
@@ -224,6 +287,7 @@ namespace Luth
         }
 
         QueueStaleBakes_Unlocked();
+        s_Revision.fetch_add(1, std::memory_order_release);
 
         LH_LOG(Assets, info, "AssetDatabase: Scanned {} project assets", projectAssetCount);
         SaveLibraryState_Unlocked();
@@ -255,9 +319,10 @@ namespace Luth
         }
 
         s_DirtyAssets.clear();
-        s_ArtifactHashes.clear();
+        std::erase_if(s_ArtifactHashes, [](const auto& entry) { return !s_EngineUUIDs.contains(entry.first); });
         s_Bakes.clear();
         s_ProjectRoot.clear();
+        s_Revision.fetch_add(1, std::memory_order_release);
 
         LH_LOG(Assets, info, "AssetDatabase: Project unloaded, {} engine assets remain", s_Assets.size());
     }
@@ -273,6 +338,7 @@ namespace Luth
         s_PathToUuid.clear();
         s_DirtyAssets.clear();
         s_ArtifactHashes.clear();
+        s_SavedEngineKeys.clear();
         s_ChangeCallbacks.clear();
         s_EngineUUIDs.clear();
         s_Bakes.clear();
@@ -384,9 +450,15 @@ namespace Luth
                 const auto inputTime = fs::last_write_time(inIt->second.Path, ec);
                 if (!ec && inputTime > bakedTime)
                 {
-                    LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again",
-                           bakedIt->second.Path.filename().string(), inIt->second.Path.filename().string());
-                    QueueRebake(baked);
+                    const std::string map = bakedIt->second.Path.filename().string(), in = inIt->second.Path.filename().string();
+                    if (SourcesReadOnly())   // a bake writes a PNG beside the model
+                        LH_LOG(Assets, warn, "AssetDatabase: '{}' is older than its input '{}' and the sources are read-only:"
+                               " this run uses the old bake", map, in);
+                    else
+                    {
+                        LH_LOG(Assets, info, "AssetDatabase: '{}' is older than its input '{}'; baking it again", map, in);
+                        QueueRebake(baked);
+                    }
                     break;
                 }
                 ec.clear();
@@ -398,7 +470,7 @@ namespace Luth
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if (UUID known = GetUUID_Unlocked(path); known.IsValid()) return known;
-        const UUID uuid = MetaFile::Create(path, type, minted);
+        const UUID uuid = MintUUID_Unlocked(path, type, minted);
         RegisterAsset_Unlocked(path, uuid, type);
         return uuid;
     }
@@ -407,6 +479,7 @@ namespace Luth
     {
         s_Assets[uuid] = { path, type };
         s_PathToUuid[path] = uuid;
+        s_Revision.fetch_add(1, std::memory_order_release);
     }
 
     void AssetDatabase::UnregisterAsset(UUID uuid)
@@ -422,40 +495,114 @@ namespace Luth
         {
             s_PathToUuid.erase(it->second.Path);
             s_Assets.erase(it);
+            s_Revision.fetch_add(1, std::memory_order_release);
         }
     }
 
     // ---- Library State Persistence ----
 
-    void AssetDatabase::LoadLibraryState_Unlocked()  // caller must hold s_Mutex
+    fs::path AssetDatabase::EngineStatePath() { return FileSystem::EnginePath("Library/State.json"); }
+
+    AssetDatabase::KeyMap AssetDatabase::ReadKeys(const fs::path& path)
     {
-        fs::path path = FileSystem::ProjectPath("Library/State.json");
-        if (!fs::exists(path)) return;
-
+        KeyMap keys;
         std::ifstream file(path);
-        nlohmann::json json;
-        file >> json;
+        if (!file.is_open()) return keys;
 
-        for (auto& [key, value] : json.items()) {
-            s_ArtifactHashes[UUID::FromString(key)] = value.get<u64>();
+        // A missing key only costs a cook, so an unreadable file is reported and dropped.
+        const nlohmann::json json = nlohmann::json::parse(file, nullptr, /*allow_exceptions*/ false);
+        if (!json.is_object())
+        {
+            LH_LOG(Assets, warn, "AssetDatabase: '{}' is unreadable; cooking its assets again", path.string());
+            return keys;
         }
+        for (const auto& [key, value] : json.items())
+            if (value.is_number_unsigned()) keys[UUID::FromString(key)] = value.get<u64>();
+        return keys;
+    }
+
+    bool AssetDatabase::WriteKeys(const fs::path& path, const KeyMap& keys)
+    {
+        nlohmann::json json = nlohmann::json::object();
+        for (const auto& [uuid, hash] : keys) json[uuid.ToString()] = hash;
+
+        // tmp + rename: an editor and a capture can share one Library, and a reader must never see half a file.
+        fs::path tmp = path;
+        tmp += ".tmp" + std::to_string(GetCurrentProcessId());
+        {
+            std::ofstream file(tmp);
+            if (file.is_open()) file << json.dump(4);
+            if (!file) { LH_LOG(Assets, warn, "AssetDatabase: cannot write '{}'", tmp.string()); return false; }
+        }
+        std::error_code ec;
+        fs::rename(tmp, path, ec);
+        if (ec)
+        {
+            LH_LOG(Assets, warn, "AssetDatabase: cannot replace '{}': {}", path.string(), ec.message());
+            fs::remove(tmp, ec);
+            return false;
+        }
+        return true;
+    }
+
+    void AssetDatabase::SaveEngineKeys_Unlocked()  // caller must hold s_Mutex
+    {
+        KeyMap now;
+        for (const auto& entry : s_ArtifactHashes)
+            if (s_EngineUUIDs.contains(entry.first)) now.insert(entry);
+        if (now == s_SavedEngineKeys) return;
+
+        KeyMap file = ReadKeys(EngineStatePath());
+        if (file.empty()) file = now;   // gone or unreadable: nothing to merge with
+        for (const auto& [uuid, hash] : now)
+            if (auto it = s_SavedEngineKeys.find(uuid); it == s_SavedEngineKeys.end() || it->second != hash) file[uuid] = hash;
+        for (const auto& entry : s_SavedEngineKeys)
+            if (!now.contains(entry.first)) file.erase(entry.first);
+        if (WriteKeys(EngineStatePath(), file)) s_SavedEngineKeys = std::move(now);
     }
 
     void AssetDatabase::SaveLibraryState_Unlocked()  // caller must hold s_Mutex
     {
+        SaveEngineKeys_Unlocked();
         if (!FileSystem::HasProject()) return;
-
-        nlohmann::json json;
-        for (const auto& [uuid, hash] : s_ArtifactHashes) {
-            json[uuid.ToString()] = hash;
-        }
-
-        fs::path path = FileSystem::ProjectPath("Library/State.json");
-        std::ofstream file(path);
-        file << json.dump(4);
+        KeyMap keys;
+        for (const auto& entry : s_ArtifactHashes)
+            if (!s_EngineUUIDs.contains(entry.first)) keys.insert(entry);
+        WriteKeys(FileSystem::ProjectPath("Library/State.json"), keys);
     }
 
-    u64 AssetDatabase::CalculateAssetHash(const fs::path& source, const fs::path& meta, u32 importerVersion)
+    // Shared Slang modules are imports, not assets, so no key of their own records an edit to one.
+    u64 AssetDatabase::ShaderModulesHash()
+    {
+        u64 hash = 0;
+        for (const char* dir : { "shaders/common", "shaders/registry" })
+        {
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(FileSystem::EngineAssetsPath(dir), ec))
+            {
+                if (entry.path().extension() != ".slang") continue;
+                const auto time = entry.last_write_time(ec);
+                const u64  size = entry.file_size(ec);
+                // Summed: directory order is unspecified. The name is in, so a rename counts.
+                u64 file = std::hash<std::string>{}(entry.path().filename().string());
+                file = (file ^ static_cast<u64>(time.time_since_epoch().count())) * 1099511628211ULL;
+                file = (file ^ size) * 1099511628211ULL;
+                hash += file;
+            }
+        }
+        return hash;
+    }
+
+    u64 AssetDatabase::SourceStamp(const fs::path& path, AssetType type)
+    {
+        std::error_code ec;
+        const auto time = fs::last_write_time(path, ec);
+        u64 stamp = static_cast<u64>(time.time_since_epoch().count()) * 1099511628211ULL ^ fs::file_size(path, ec);
+        if (type == AssetType::Shader) stamp = stamp * 1099511628211ULL ^ ShaderModulesHash();
+        return stamp;
+    }
+
+    u64 AssetDatabase::CalculateAssetHash(const fs::path& source, const fs::path& meta, AssetType type)
     {
         // FNV-1a over timestamps and file size; order-dependent, no information loss.
         u64 hash = 14695981039346656037ULL;  // FNV-1a offset basis
@@ -475,8 +622,10 @@ namespace Luth
             mix(static_cast<u64>(fs::last_write_time(meta).time_since_epoch().count()));
         }
         // Version 1 leaves the key as it was, so existing artifacts stay valid until an importer bumps its version.
-        if (importerVersion > 1)
-            mix(importerVersion);
+        if (const u32 version = AssetManager::ImporterVersion(type); version > 1)
+            mix(version);
+        if (type == AssetType::Shader)
+            mix(s_ShaderModules);
 
         return hash;
     }
@@ -734,6 +883,12 @@ namespace Luth
         s_ChangeCallbacks.push_back(std::move(cb));
     }
 
+    void AssetDatabase::ForgetArtifactKey(UUID uuid)
+    {
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        if (s_ArtifactHashes.erase(uuid) > 0) SaveLibraryState_Unlocked();
+    }
+
     void AssetDatabase::SuppressNextReimport(const UUID& uuid)
     {
         std::lock_guard<std::mutex> lock(s_SelfWriteMutex);
@@ -760,9 +915,15 @@ namespace Luth
 
         {
             std::lock_guard<std::mutex> lock(s_Mutex);
+            s_ShaderModules = ShaderModulesHash();
 
             for (auto& [path, status] : batch)
             {
+                // Replaced, not deleted (an editor or git swapping the file between two polls): dropping the sidecar
+                // here would give the same file a new identity.
+                std::error_code existsEc;
+                if (status == FileWatcher::FileStatus::Deleted && fs::exists(path, existsEc))
+                    status = FileWatcher::FileStatus::Modified;
                 if (status == FileWatcher::FileStatus::Created)
                 {
                     AssetType type = FileSystem::ClassifyFileType(path);
@@ -777,7 +938,7 @@ namespace Luth
                             uuid = meta.GetUUID();
                     }
                     if (!uuid.IsValid())
-                        uuid = MetaFile::Create(path, type);
+                        uuid = MintUUID_Unlocked(path, type);
 
                     RegisterAsset_Unlocked(path, uuid, type);
                     LH_LOG(Assets, info, "AssetDatabase: Hot-added '{}'", path.filename().string());
@@ -795,7 +956,7 @@ namespace Luth
                     fs::path metaPath = path; metaPath += ".meta";
                     const auto typeIt = s_Assets.find(uuid);
                     const AssetType modifiedType = typeIt != s_Assets.end() ? typeIt->second.Type : AssetType::None;
-                    u64 newHash = CalculateAssetHash(path, metaPath, AssetManager::ImporterVersion(modifiedType));
+                    u64 newHash = CalculateAssetHash(path, metaPath, modifiedType);
 
                     // Editor-originated write (autosave): the in-memory asset is the source of truth; a
                     // reimport would evict the live instance the inspector edits. Consume BEFORE the
@@ -818,6 +979,12 @@ namespace Luth
                     // A texture other maps were baked from: redo those bakes from their recipes.
                     for (const UUID& baked : BakesUsing_Unlocked(uuid))
                     {
+                        if (SourcesReadOnly())
+                        {
+                            LH_LOG(Assets, warn, "AssetDatabase: '{}' feeds a baked map and the sources are read-only: this "
+                                   "run uses the old bake", path.filename().string());
+                            break;
+                        }
                         LH_LOG(Assets, info, "AssetDatabase: '{}' feeds a baked map; baking it again",
                                path.filename().string());
                         QueueRebake(baked);
@@ -834,7 +1001,7 @@ namespace Luth
                     if (fs::exists(artifact)) fs::remove(artifact);
 
                     fs::path metaPath = path; metaPath += ".meta";
-                    if (fs::exists(metaPath)) fs::remove(metaPath);
+                    if (!SourcesReadOnly() && fs::exists(metaPath)) fs::remove(metaPath);
 
                     UnregisterAsset_Unlocked(uuid);
                     LH_LOG(Assets, info, "AssetDatabase: Hot-removed '{}'", path.filename().string());
