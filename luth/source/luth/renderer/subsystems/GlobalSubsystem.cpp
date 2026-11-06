@@ -213,7 +213,9 @@ namespace Luth
             // Sky reprojection for the TAA resolve: un-jittered pair so a static camera maps sky to
             // itself exactly (matches the de-jittered raster motion convention). Per-view cached.
             const Mat4 vpNoJitter    = projNoJitter * ubo.view;
-            m_CachedSkyReproj        = vr->prevViewProjNoJitter * Math::Inverse(vpNoJitter);
+            // Doubles: the 0.01 m near plane makes the float inverse off by whole pixels at distance, and the upscaler
+            // also reprojects surfaces through this pair to tell a moving object from a moving camera.
+            m_CachedSkyReproj        = Mat4(DMat4(vr->prevViewProjNoJitter) * Math::Inverse(DMat4(vpNoJitter)));
             vr->prevViewProjNoJitter = vpNoJitter;
             // Prev inverse-VP + camera pos for DI temporal BASIC (reproject the previous surface).
             ubo.prevInvViewProjection = Math::Inverse(ubo.prevViewProjection);

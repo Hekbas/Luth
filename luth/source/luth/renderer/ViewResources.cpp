@@ -28,7 +28,7 @@ namespace Luth
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
     static constexpr u32 k_ViewPoolStorageImageCount    = 254;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips + GTAO temporal b3-b5 x2
     static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 335;  // + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3 + TAA reactive x3
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 338;  // + TAA b4 reactive x3 + b5 highlight x3 + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3 + TAA reactive x3
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -391,6 +391,7 @@ namespace Luth
         // the resolve shader (motion vectors land outside [0,1] when prevViewProj is identity).
         vr.taaHistoryA = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
         vr.taaHistoryB = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
+        for (auto& h : vr.taaHighlight) h = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RG16F);
         vr.reactiveMask = Texture::Create(fullW, fullH, TextureFormat::R8);
 
         // Screen-space refraction backdrop: pre-transparent scene-color copy target. Same RGBA16F color
@@ -634,6 +635,8 @@ namespace Luth
             }
             name(vr.taaHistoryA, "TaaHistoryA");
             name(vr.taaHistoryB, "TaaHistoryB");
+            name(vr.taaHighlight[0], "TaaHighlightA");
+            name(vr.taaHighlight[1], "TaaHighlightB");
             name(vr.refractionBackdrop, "RefractionBackdrop");
             name(vr.reactiveMask, "ReactiveMask");
             name(vr.sunShadowMask, "SunShadowMask");
@@ -815,6 +818,8 @@ namespace Luth
         vr.taaHistoryA.reset();
         vr.refractionBackdrop.reset();
         vr.taaHistoryB.reset();
+        for (auto& h : vr.taaHighlight) h.reset();
+        vr.reactiveMask.reset();
         vr.sunShadowMask.reset();
         vr.restirDI.reset();
         vr.restirDISpec.reset();

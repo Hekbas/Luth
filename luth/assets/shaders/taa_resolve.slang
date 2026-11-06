@@ -11,6 +11,7 @@ import finite;
 [[vk::binding(2, 0)]] Sampler2D historyPrev;
 [[vk::binding(3, 0)]] Sampler2D sceneDepth;
 [[vk::binding(4, 0)]] Sampler2D reactiveMask;   // transparent coverage
+[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // RG16F: held highlight luma, frames since a sample last hit it
 
 struct PC
 {
@@ -23,10 +24,16 @@ struct PC
     uint     jittered;
     float    jitterX, jitterY;   // current jitter (px): texel t holds the scene at t + 0.5 + jitter
     uint     reactiveValid;
+    uint     jitterCycle;        // phases in the jitter sequence
 };
 [[vk::push_constant]] PC taa;
 
 struct FIn { [[vk::location(0)]] float2 uv; };
+struct FOut
+{
+    [[vk::location(0)]] float4 color     : SV_Target0;
+    [[vk::location(1)]] float2 highlight : SV_Target1;
+};
 
 // Kernel widths as exp(-k d^2). Output: d in output pixels, narrow enough to resolve detail the internal grid
 // aliases. Fill: d in internal pixels, a smooth spatial upscale for pixels with no history yet.
@@ -35,11 +42,27 @@ static const float TAAU_K_FILL   = 1.5;
 static const float TAAU_FILL_MIN = 0.25;   // sample count below which the fill estimate carries the rest
 // Mean of one native frame's kernel weight sum (pi / K_OUTPUT): turns temporalAlpha into a sample-count cap.
 static const float TAAU_FRAME_WEIGHT = 0.785;
-static const float TAAU_CLIP_SIGMA = 1.25;
 static const float TAAU_STILL_CLIP = 0.2;
 static const float REACTIVE_MAX = 0.9;
+// Highlights: a light thinner than a texel is missing from most frames' samples, and clipping to those frames erases it.
+// Its luma is held for one jitter cycle, after which every sub-pixel position has been tried.
+static const float HIGHLIGHT_ISOLATED = 2.0;   // times the mean of the other 8 samples to count as one
+static const float HIGHLIGHT_STRONG   = 4.0;   // above this the pixel also averages over twice the samples
+static const float HIGHLIGHT_REFRESH  = 0.5;   // share of the held luma that renews it
 
-float4 ResolveJittered(float2 uv)
+// Screen motion of texel t beyond what the camera explains, in output pixels.
+float ObjectMotion(int2 t, float2 inSize, float2 outSize)
+{
+    const float depth = sceneDepth.Load(int3(t, 0)).r;
+    if (depth >= 1.0) return 0.0;
+    const float2 uv = (float2(t) + 0.5 + float2(taa.jitterX, taa.jitterY)) / inSize;
+    const float4 q  = mul(taa.skyReproj, float4(uv * 2.0 - 1.0, depth, 1.0));
+    if (q.w <= 0.0) return 1e3;
+    const float2 cameraMotion = uv - ((q.xy / q.w) * 0.5 + 0.5);
+    return length((motionVectors.Load(int3(t, 0)).rg * 0.5 - cameraMotion) * outSize);
+}
+
+FOut ResolveJittered(float2 uv)
 {
     uint w, h;   currentColor.GetDimensions(w, h);
     uint ow, oh; historyPrev.GetDimensions(ow, oh);
@@ -49,11 +72,11 @@ float4 ResolveJittered(float2 uv)
     const float2 p       = uv * inSize - float2(taa.jitterX, taa.jitterY);   // in the jittered texel grid
     const int2   c       = clamp(int2(floor(p)), int2(0), int2(w, h) - 1);
 
-    // 1. One pass over the 3x3 internal samples: both reconstructions, colour moments, closest depth, reactivity.
-    float3 sumOut = float3(0.0), sumFill = float3(0.0), m1 = float3(0.0), m2 = float3(0.0);
+    // 1. One pass over the 3x3 internal samples: both reconstructions, colour bounds, closest depth, reactivity.
+    float3 sumOut = float3(0.0), sumFill = float3(0.0), sum = float3(0.0);
     float3 lo = float3(1e9), hi = float3(-1e9);
     float  wOut = 0.0, wFill = 0.0, minDepth = 1e9, reactive = 0.0;
-    int2   closest = c;
+    int2   closest = c, brightest = c;
     for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x)
     {
@@ -66,7 +89,8 @@ float4 ResolveJittered(float2 uv)
         const float  f   = exp(-TAAU_K_FILL * dot(d, d));
         sumOut  += ycc * a; wOut  += a;
         sumFill += ycc * f; wFill += f;
-        m1 += ycc; m2 += ycc * ycc;
+        sum += ycc;
+        if (ycc.x > hi.x) brightest = t;
         lo = min(lo, ycc); hi = max(hi, ycc);
         const float z = sceneDepth.Load(int3(t, 0)).r;
         if (z < minDepth) { minDepth = z; closest = t; }
@@ -83,24 +107,39 @@ float4 ResolveJittered(float2 uv)
         if (pC.w > 0.0) prevUv = (pC.xy / pC.w) * 0.5 + 0.5;
     }
 
-    // 3. History, clipped to the neighbourhood's colour distribution; n = samples it holds.
-    const float nMax = TAAU_FRAME_WEIGHT * ratio.x / max(taa.temporalAlpha, 1e-3);
+    const float moved  = saturate(length((uv - prevUv) * outSize));
+    const bool  onScreen = taa.historyValid != 0u && all(prevUv >= float2(0.0)) && all(prevUv <= float2(1.0));
+
+    // 3. The held highlight. Moving objects and moving refractions never hold one: it would trail behind them.
+    const float others = max((sum.x - hi.x) / 8.0, 1e-3);
+    float       seen   = hi.x > HIGHLIGHT_ISOLATED * others ? hi.x : 0.0;
+    if (seen > 0.0 && (reactive * moved > 0.1 || ObjectMotion(brightest, inSize, outSize) > 0.25)) seen = 0.0;
+    float2 held = float2(seen, 0.0);
+    if (onScreen)
+    {
+        const int2   hp   = clamp(int2(prevUv * outSize), int2(0), int2(ow, oh) - 1);   // never filtered: y is a counter
+        const float2 prev = highlightPrev.Load(int3(hp, 0)).rg * float2(taa.historyScale * (1.0 - reactive * moved), 1.0);
+        if (seen >= HIGHLIGHT_REFRESH * prev.x)          held = float2(max(seen, prev.x), 0.0);
+        else if (prev.y + 1.0 <= float(taa.jitterCycle)) held = float2(prev.x, prev.y + 1.0);
+    }
+
+    // 4. History, clamped to the neighbourhood's colour bounds; n = samples it holds.
+    const float nMax = TAAU_FRAME_WEIGHT * ratio.x / max(taa.temporalAlpha, 1e-3)
+                     * (held.x > HIGHLIGHT_STRONG * others ? 2.0 : 1.0);
     float3 hist = fill;
     float  n    = 0.0;
-    if (taa.historyValid != 0u && all(prevUv >= float2(0.0)) && all(prevUv <= float2(1.0)))
+    if (onScreen)
     {
         hist = RGB_YCoCg(SampleHistoryCatmullRom(historyPrev, prevUv, 1.0 / outSize) * taa.historyScale);
         n    = min(historyPrev.SampleLevel(prevUv, 0.0).a, nMax);
         if (any(isnan(hist)) || any(isinf(hist)) || isnan(n)) { hist = fill; n = 0.0; }
         if (taa.noClip == 0u)
         {
-            const float3 mean  = m1 / 9.0;
-            const float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, float3(0.0)));
-            const float3 bmin = lo, bmax = hi;
-            const float3 clipped = clip_aabb(bmin, bmax, float4(hist, 1.0), float4(0.5 * (bmin + bmax), 1.0)).xyz;
+            // Per channel, not towards the box centre: with one bright sample in the box that centre is itself bright.
+            float3 clipped = clamp(hist, lo, hi);
+            if (hist.x > hi.x && held.x > hi.x) clipped = hist * min(held.x / hist.x, 1.0);
             // What the clip removed is evidence the history is stale: drop that share of its samples.
             const float stale = saturate(abs(hist.x - clipped.x) / max(max(abs(hist.x), abs(clipped.x)), 1e-3));
-            const float moved = saturate(length((uv - prevUv) * outSize));
             n   *= (1.0 - stale * stale) * (1.0 - min(reactive, REACTIVE_MAX) * max(stale, moved));
             // A still pixel's sub-pixel detail is absent from most frames' 3x3 samples, so only pull it part of the way;
             // a real lighting change is large, and the sample count above already dropped it.
@@ -108,20 +147,24 @@ float4 ResolveJittered(float2 uv)
         }
     }
 
-    // 4. Sample-count blend, each term tonemap-weighted (Karis) so one bright sample does not dominate.
+    // 5. Sample-count blend, linear: a tonemap weight would darken every pixel that mixes a light with its surround.
     const float  wPrior = max(TAAU_FILL_MIN - n - wOut, 0.0);
     const float3 cur    = wOut > 1e-5 ? sumOut / wOut : fill;
-    const float kH = n;
-    const float kC = wOut;
-    const float kP = wPrior;
-    const float3 result = (hist * kH + cur * kC + fill * kP) / max(kH + kC + kP, 1e-6);
-    return float4(max(YCoCg_RGB(result), float3(0.0)), min(n + wOut, nMax));
+    const float3 result = (hist * n + cur * wOut + fill * wPrior) / max(n + wOut + wPrior, 1e-6);
+
+    FOut o;
+    o.color     = float4(max(YCoCg_RGB(result), float3(0.0)), min(n + wOut, nMax));
+    o.highlight = held;
+    return o;
 }
 
 [shader("fragment")]
-float4 main(FIn i) : SV_Target
+FOut main(FIn i)
 {
     if (taa.jittered != 0u) return ResolveJittered(i.uv);
+
+    FOut o;
+    o.highlight = float2(0.0);
 
     uint w, h; currentColor.GetDimensions(w, h);
     float2 invSize = 1.0 / float2(w, h);
@@ -179,7 +222,10 @@ float4 main(FIn i) : SV_Target
 
     // 5. Off-screen UV rejection (disocclusion) and the view's reset: the current frame alone.
     if (taa.historyValid == 0u || prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0)
-        return float4(max(YCoCg_RGB(currentBH), float3(0.0)), 1.0);
+    {
+        o.color = float4(max(YCoCg_RGB(currentBH), float3(0.0)), 1.0);
+        return o;
+    }
 
     // 6. History: Catmull-Rom resample (bilinear-only resampling low-passes the EMA every frame), NaN/inf
     //    sanitize (a poisoned texel otherwise sticks in the feedback loop and spreads via the taps), clip.
@@ -204,5 +250,6 @@ float4 main(FIn i) : SV_Target
     float3 result = (currentBH * wC + clipped.xyz * wH) / max(wC + wH, 1e-6);
     // Clamp: chroma-narrowed clip + Catmull-Rom undershoot can go slightly negative, and this image
     // feeds bloom's Karis average + the next frame's history.
-    return float4(max(YCoCg_RGB(result), float3(0.0)), 1.0);
+    o.color = float4(max(YCoCg_RGB(result), float3(0.0)), 1.0);
+    return o;
 }

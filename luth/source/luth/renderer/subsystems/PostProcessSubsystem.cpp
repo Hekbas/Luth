@@ -3,6 +3,7 @@
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/renderer/FrameTargets.h"
+#include "luth/renderer/TaaJitter.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/draw/DrawCommand.h"
@@ -35,8 +36,9 @@ namespace Luth
         u32  jittered;       // UpscalerKernel::Jittered
         f32  jitterX, jitterY;   // current jitter, internal px
         u32  reactiveValid;  // transparents wrote the mask this frame
+        u32  jitterCycle;    // phases in the jitter sequence: how long a highlight is held; 0 = never
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 100,
+    static_assert(sizeof(TaaResolvePushConstants) == 104,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -171,16 +173,18 @@ namespace Luth
         //   2 = history-prev (sampler2D, cycled UAB; parity-picked taaHistoryA/B each frame)
         //   3 = sceneDepth (sampler2D, for closest-depth velocity dilation in resolve)
         //   4 = reactive mask (transparent coverage, internal extent)
+        //   5 = highlight-prev (sampler2D, cycled like binding 2; parity-picked taaHighlight each frame)
         // All bindings UAB so binding 2's per-frame parity-rewrite is race-safe.
-        VkDescriptorSetLayoutBinding taaBindings[5] = {};
-        for (u32 i = 0; i < 5; ++i)
+        VkDescriptorSetLayoutBinding taaBindings[6] = {};
+        for (u32 i = 0; i < 6; ++i)
         {
             taaBindings[i].binding         = i;
             taaBindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             taaBindings[i].descriptorCount = 1;
             taaBindings[i].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
         }
-        VkDescriptorBindingFlags taaFlags[5] = {
+        VkDescriptorBindingFlags taaFlags[6] = {
+            VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
@@ -188,12 +192,12 @@ namespace Luth
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
         };
         VkDescriptorSetLayoutBindingFlagsCreateInfo taaFlagsCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        taaFlagsCI.bindingCount  = 5;
+        taaFlagsCI.bindingCount  = 6;
         taaFlagsCI.pBindingFlags = taaFlags;
         VkDescriptorSetLayoutCreateInfo taaLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         taaLayoutInfo.pNext        = &taaFlagsCI;
         taaLayoutInfo.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        taaLayoutInfo.bindingCount = 5;
+        taaLayoutInfo.bindingCount = 6;
         taaLayoutInfo.pBindings    = taaBindings;
         vkCreateDescriptorSetLayout(device, &taaLayoutInfo, nullptr, &m_TaaResolveDescSetLayout);
 
@@ -275,7 +279,7 @@ namespace Luth
             std::vector<VkDescriptorSetLayout> taaLayouts = { m_TaaResolveDescSetLayout };
             VkPushConstantRange taaPC{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TaaResolvePushConstants) };
             PipelineConfig cfg;
-            cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT };
+            cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16_SFLOAT };   // history, held highlight
             cfg.depthFormat  = VK_FORMAT_UNDEFINED;
             cfg.depthTest    = false; cfg.depthWrite = false;
             cfg.blendEnabled = false;
@@ -805,9 +809,8 @@ namespace Luth
     void PostProcessSubsystem::WriteTaaResolveView(ViewResources& vr, FrameTargets& targets)
     {
         LH_PROFILE_FUNCTION();
-        // Bindings 0/1/3 are stable per-view-resize; write once across all cycled slots.
-        // Binding 2 (history-prev sampler) cycles per-frame in WriteTaaResolvePerFrame.
-        // Binding 4 (UBO) is declared in the layout but unused by the current shader.
+        // Bindings 0/1/3/4 are stable per-view-resize; write once across all cycled slots.
+        // Bindings 2 and 5 (last render's history and highlights) cycle per-frame in WriteTaaResolvePerFrame.
         if (vr.taaResolveDescSet[0] == VK_NULL_HANDLE) return;
 
         auto sceneTex  = std::static_pointer_cast<VKTexture>(targets.GetSceneColor());
@@ -910,7 +913,7 @@ namespace Luth
     void PostProcessSubsystem::WriteTaaResolvePerFrame(ViewResources& vr, u32 frameAbs)
     {
         LH_PROFILE_FUNCTION();
-        // Binding 2 = history-prev sampler, picked by the view's render parity (even reads HistA, writes HistB). The write target is bound as a color attachment
+        // Bindings 2 and 5 = history-prev and highlight-prev samplers, picked by the view's render parity (even reads HistA, writes HistB). The write target is bound as a color attachment
         // via the RG (not in this descriptor set), so we only rebind the READ side here.
         if (!vr.taaHistoryA || !vr.taaHistoryB) return;
         const u32 slot = frameAbs % MAX_FRAMES_IN_FLIGHT;
@@ -924,13 +927,20 @@ namespace Luth
         prevInfo.imageView   = vkPrev->GetImageView();
         prevInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-        write.dstSet          = vr.taaResolveDescSet[slot];
-        write.dstBinding      = 2;
-        write.descriptorCount = 1;
-        write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo      = &prevInfo;
-        vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 1, &write, 0, nullptr);
+        VkDescriptorImageInfo highlightInfo = prevInfo;
+        highlightInfo.imageView = std::static_pointer_cast<VKTexture>(vr.taaHighlight[parity ? 0 : 1])->GetImageView();
+
+        VkWriteDescriptorSet writes[2] = {};
+        writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        writes[0].dstSet          = vr.taaResolveDescSet[slot];
+        writes[0].dstBinding      = 2;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[0].pImageInfo      = &prevInfo;
+        writes[1]                 = writes[0];
+        writes[1].dstBinding      = 5;
+        writes[1].pImageInfo      = &highlightInfo;
+        vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 2, writes, 0, nullptr);
     }
 
     RG::ResourceHandle PostProcessSubsystem::AddNonFiniteInjectPass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor)
@@ -1004,8 +1014,11 @@ namespace Luth
         vr->history.Written(HistoryChannel::Taa);
         vr->postInput = historyCurrTex;
 
+        auto highlightVk = std::static_pointer_cast<VKTexture>(vr->taaHighlight[parity ? 1 : 0]);
+
         struct TaaResolvePassData {
             RG::ResourceHandle output;
+            RG::ResourceHandle highlight;
             RG::ResourceHandle current;
             RG::ResourceHandle motion;
             RG::ResourceHandle depth;
@@ -1016,7 +1029,7 @@ namespace Luth
         auto reactiveVk = std::static_pointer_cast<VKTexture>(vr->reactiveMask);
 
         rg.AddPass<TaaResolvePassData>("TaaResolve",
-            [&, sceneColor, motion, sceneDepth, reactive, reactiveVk, historyCurrVk, w, h](TaaResolvePassData& data, RG::RenderPassBuilder& builder)
+            [&, sceneColor, motion, sceneDepth, reactive, reactiveVk, historyCurrVk, highlightVk, w, h](TaaResolvePassData& data, RG::RenderPassBuilder& builder)
             {
                 RG::TextureDesc desc;
                 desc.name   = "TaaCurrent";
@@ -1029,6 +1042,13 @@ namespace Luth
                     RG::ResourceState::Undefined);
                 data.output  = builder.Write(data.output, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                              VK_ATTACHMENT_STORE_OP_STORE);
+                // Nothing later in the frame reads it, so its own barrier leaves it ready for the next render.
+                RG::TextureDesc heldDesc = desc;
+                heldDesc.name   = "TaaHighlight";
+                heldDesc.format = RG::TextureFormat::RG16_Float;
+                data.highlight = builder.Write(rg.ImportResource(heldDesc, (void*)highlightVk->GetImage(), (void*)highlightVk->GetImageView(),
+                                                                 RG::ResourceState::Undefined, RG::ResourceState::ShaderResource),
+                                               VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE);
                 data.current = builder.Read(sceneColor);
                 data.motion  = builder.Read(motion);
                 data.depth   = builder.Read(sceneDepth);
@@ -1041,7 +1061,7 @@ namespace Luth
                     maskDesc.height = reactiveVk->GetHeight();
                     maskDesc.format = RG::TextureFormat::R8_Unorm;
                     mask = rg.ImportResource(maskDesc, (void*)reactiveVk->GetImage(), (void*)reactiveVk->GetImageView(),
-                                             RG::ResourceState::Undefined);
+                                             RG::ResourceState::ShaderResource);
                 }
                 data.reactive = builder.Read(mask);
                 outHandle    = data.output;
@@ -1075,6 +1095,7 @@ namespace Luth
                 pc.jitterX       = vr->currentJitter.x;
                 pc.jitterY       = vr->currentJitter.y;
                 pc.reactiveValid = reactiveValid ? 1u : 0u;
+                pc.jitterCycle   = HarnessRenderSettings::Get().taaNoHold ? 0u : TAA::PhaseCount(vr->width, vr->outputWidth);
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

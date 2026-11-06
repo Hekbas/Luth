@@ -396,7 +396,8 @@ namespace Luth
         desc.width  = mask->GetWidth();
         desc.height = mask->GetHeight();
         desc.format = RG::TextureFormat::R8_Unorm;
-        return rg.ImportResource(desc, (void*)mask->GetImage(), (void*)mask->GetImageView(), RG::ResourceState::Undefined);
+        return rg.ImportResource(desc, (void*)mask->GetImage(), (void*)mask->GetImageView(), RG::ResourceState::Undefined,
+                                 RG::ResourceState::ShaderResource);   // also when no upscaler reads it: the next render may
     }
 
     RG::ResourceHandle TransparencySubsystem::AddOitPasses(RG::RenderGraph& rg,
