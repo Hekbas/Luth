@@ -206,8 +206,8 @@
 > copy after the fog composite, Set 6 b3) along the refracted view ray, roughness-blurred (Vogel disk) +
 > Beer-Lambert tinted -- single-layer, parallax-approximate, no internal scatter, so PT is the oracle for
 > heavily-frosted glass; rt-reflections gets a bounded Fresnel + env glass tap (no sub-ray). **Deferred:**
-> refracted NEE / colored shadows (shadow rays keep the SOLID mask so glass casts no colored shadow),
-> anisotropic glass lobe, nested media, Kulla-Conty multiscatter.
+> refracted NEE, anisotropic glass lobe, nested media. (Coloured shadows and the multiple-scattering energy shipped
+> since: see "Single-path contracts".)
 
 > **Production sheen.** *Fast-path invariants and BSDF details superseded by "Single-path contracts".*
 > Estevez-Kulla 2017 cloth sheen (fabric / velvet /
@@ -458,9 +458,11 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   reflection and refraction by 1 / E of the rough-dielectric table (Set 0 b10, 33^3 RG16F, `glass_energy_lut.slang`,
   over NoV, roughness and signed IOR amplitude: x reflected, y total). The path tracer weights a refraction by
   `GlassTransmitWeight`, which needs no half-vector, so IOR 1 passes straight. Gate: `qa_glass_furnace_*`.
-- **Glass tint.** Base colour tints transmitted light once per passage (glTF): in full on a thin sheet and the raster
+- **Glass tint.** Base colour tints transmitted light once per passage. glTF asks for the tint but does not fix how a
+  volume's two faces share it; once per passage is our convention (Cycles' too): in full on a thin sheet and the raster
   backdrop, by its square root per closed interface (`GlassInterfaceTint`) in the path tracer and shadow rays. It
-  multiplies the volume absorption; reflections, internal ones included, stay untinted.
+  multiplies the volume absorption; reflections, internal ones included, stay untinted. Cycles also tints the light its
+  multiple-scattering factor restores, so it renders rough coloured glass more saturated than Luth does.
 - **Emitters inside glass.** At a vertex inside closed glass the path tracer reaches emissive triangles by BSDF sampling
   alone (full weight): a straight shadow ray is not the refracted path, and its lobe is too narrow to light-sample.
 - **Glass routing and raster refraction.** `transmission > 0` takes the transparent path whatever the render mode
@@ -471,6 +473,15 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   screen-space backdrop lookup, and the exit face's (1 - F); an open mesh keeps the authored thickness. What the exit
   face reflects back (all of it under total reflection) is followed for up to four legs (`GlassInternalRadiance`);
   each exit reads the radiance cache, the sky on a miss, or the backdrop colour at a surface without a trusted entry.
+  The walk starts from the share the exit face reflects, so a near-normal pixel stops after one leg.
+- **Glass in fog.** The backdrop is already fogged from the camera, so a glass fragment takes its own segment's
+  in-scatter out of it before adding the fragment fog once. Cache and sky reads are not: `GlassInternalRadiance` fogs
+  each exit leg in closed form (`FogSegment`, scene medium only, FogVolumes excluded). The straight view
+  keeps the fog the backdrop put in the glass's own length (8% at 0.15 / m over 0.6 m). Gates: the `*_fog` rows.
+- **Known glass limits.** An open mesh marked as closed glass, or an object inside coloured closed glass, takes the
+  whole tint in raster and its square root in the path tracer. Rough closed glass at IOR 2.4 and above makes
+  fireflies in the path tracer. Internal reflections can switch between backdrop, cache and sky as a surface's cache
+  entry comes and goes in motion.
 - **Ray coverage.** Blended (Transparent/Fade) instances pass world rays with probability = coverage, decoded like the
   raster fragment's alpha (`BlendCoverage`). Cutouts pass on their cutoff with vertex alpha; ray-side graph cutouts
   decode the graph. The path tracer gives an emitter reached through a glass refraction or a skipped blended surface

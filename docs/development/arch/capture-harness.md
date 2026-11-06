@@ -214,4 +214,8 @@ panel of alpha a passes 1 - a of an emissive backdrop, raster and path tracer al
 Seven more boards run in both tiers under the uniform environment alone: mirrored instances (`NegativeScaleTest`),
 vertex colour, texture encoding, `specularFactor` 0, thin-walled and IOR 1 spheres, the base-colour tint of closed glass
 and Beer-Lambert over block size and node scale. Each gate is a ratio on the board itself or the furnace bound (nothing
-passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs.
+passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs. 
+The `glass` suite holds the one gate that needs another renderer. Its white furnace passes for any self-consistent
+lobe, so the path tracer is also scored on rough closed spheres under an uneven sky against committed Cycles means
+(`rough_glass_cycles.json`, `make_rough_glass_reference.py`). Cycles gains 5% (roughness 0.5) to 19% (roughness 1) in
+its own furnace, so each mean is divided by that factor.
