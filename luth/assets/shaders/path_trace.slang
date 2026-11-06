@@ -124,12 +124,13 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
         uint lightIndex; uint uvPacked; float invSourcePdf;
         DrawLightCandidate(g_Lights, seed, lightIndex, uvPacked, invSourcePdf);
         LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, x);
-        const float3 Tg = (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0 && LightCastsShadow(g_Lights, lightIndex))
+        const bool lit = dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0
+                      && !(insideGlass && (lightIndex & LIGHT_TYPE_TRI) != 0u);
+        const float3 Tg = (lit && LightCastsShadow(g_Lights, lightIndex))
                         ? TransmittanceFromHit(alpha, x, s.ng, ls.L,
                                                ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))
                         : float3(1.0);
-        const bool bsdfOwned = insideGlass && (lightIndex & LIGHT_TYPE_TRI) != 0u;
-        if (dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0 && any(Tg > 0.0) && !bsdfOwned)
+        if (lit && any(Tg > 0.0))
         {
             float3 Li = ls.Li * Tg;
             if (MediumActive()) Li *= SegmentTransmittance(x, x + ls.L * ls.dist);   // guarded: fog-off stays bit-exact

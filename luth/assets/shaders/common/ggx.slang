@@ -54,8 +54,9 @@ public void ThinSlab(float cosI, float ior, float3 sigma, float thickness, out f
     T = (1.0 - F) * (1.0 - F) * e / den;
 }
 
-// Base-colour tint of one closed-glass interface. A path through a volume crosses two, so the square root gives the
-// base colour once per passage, as a thin sheet and the raster backdrop do. Internal reflections stay untinted.
+// Base-colour tint of one closed-glass interface. glTF does not fix the per-interface split; the square root is our
+// convention (Cycles' too): a passage crosses two interfaces, so it takes the base colour once, as a thin sheet and the
+// raster backdrop do. Internal reflections stay untinted.
 public float3 GlassInterfaceTint(float3 baseColor) { return sqrt(saturate(baseColor)); }
 
 // Absorption coefficient from the glTF volume pair (attenuation colour reached at the attenuation distance).
@@ -154,7 +155,7 @@ public float G1_GGX(float NdotX, float alpha)
 // u = sqrt(NoV), v = roughness, w = the signed normal-incidence amplitude (1 - relEta) / (1 + relEta), which runs
 // through IOR 1 without a seam: entering glass above 0.5, leaving it below. k_GlassMaxAmp is IOR 4, the decode's cap.
 // invariant: the domain ends (NoV 1, roughness 1) and IOR 1, where the albedo has a kink, sit on texel centres.
-public static const uint k_GlassEnergySize = 33u;   // odd; mirrored by IBLPrecompute.cpp
+public static const uint k_GlassEnergySize = 33u;   // odd; mirrored by IBLPrecompute.h
 static const float k_GlassMaxAmp = 0.6;
 public float3 GlassEnergyCoord(float NoV, float roughness, float relEta)
 {

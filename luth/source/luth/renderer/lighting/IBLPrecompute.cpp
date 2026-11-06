@@ -644,8 +644,8 @@ namespace Luth
                 std::make_shared<VKTexture>(512, 512, TextureFormat::RG16F, 1, 0, 1, VK_IMAGE_USAGE_STORAGE_BIT),
                 "shaders/brdf_lut.slang", 32, 32, 1);
             result.glassEnergyLut = BakeEnergyTable(device,
-                std::make_shared<VKTexture>(33, 33, 33, TextureFormat::RG16F, VK_IMAGE_USAGE_STORAGE_BIT),   // k_GlassEnergySize (ggx.slang)
-                "shaders/glass_energy_lut.slang", 5, 5, 5);
+                std::make_shared<VKTexture>(k_GlassEnergySize, k_GlassEnergySize, k_GlassEnergySize, TextureFormat::RG16F, VK_IMAGE_USAGE_STORAGE_BIT),
+                "shaders/glass_energy_lut.slang", (k_GlassEnergySize + 7) / 8, (k_GlassEnergySize + 7) / 8, (k_GlassEnergySize + 7) / 8);
 
             // ---- 8. IBL sampler ----
             {
