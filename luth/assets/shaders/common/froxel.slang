@@ -53,16 +53,15 @@ float3 SkyMeanRadiance()
     return sum * (ubo.iblIntensity / 6.0);
 }
 
-// The global medium beyond the grid, from distance t0 to t1 along the camera ray (t1 >= 1e29: to infinity).
+// The global medium along any ray from o over distance dist (>= 1e29: to infinity), without the froxel grid.
 // Transmittance is exact. In-scatter is unshadowed single scattering of the sun plus the sky's mean radiance
 // (isotropic), integrated with 8 samples at equal transmittance steps: I = albedo * integral of J dT. Returns
 // (in-scatter, transmittance).
-public float4 FogTail(float3 dir, float t0, float t1)
+public float4 FogSegment(float3 o, float3 dir, float dist)
 {
-    if (!MediumActive() || t1 <= t0) return float4(0.0, 0.0, 0.0, 1.0);
+    if (!MediumActive() || dist <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
     const Medium m = LoadMedium();
-    const float3 o = ubo.cameraPos + dir * t0;
-    const float  tau = (t1 >= 1.0e29) ? OpticalDepthToInfinity(m, o, dir) : OpticalDepth(m, o, dir, t1 - t0);
+    const float  tau = (dist >= 1.0e29) ? OpticalDepthToInfinity(m, o, dir) : OpticalDepth(m, o, dir, dist);
     const float  T = exp(-tau);
     if (1.0 - T < 1.0e-6) return float4(0.0, 0.0, 0.0, T);
 
@@ -78,6 +77,12 @@ public float4 FogTail(float3 dir, float t0, float t1)
         J += sunE * phase * SunTransmittance(xj) + skyAmb;
     }
     return float4(m.albedo * (1.0 - T) * (J / 8.0) * ubo.fogScatter.x, T);
+}
+
+// The medium beyond the grid, from distance t0 to t1 along the camera ray (t1 >= 1e29: to infinity).
+public float4 FogTail(float3 dir, float t0, float t1)
+{
+    return FogSegment(ubo.cameraPos + dir * t0, dir, (t1 >= 1.0e29) ? t1 : t1 - t0);
 }
 
 // Fog along a camera ray ending at view depth viewZ (sky: viewZ <= 0): (in-scatter, transmittance), composed so the
