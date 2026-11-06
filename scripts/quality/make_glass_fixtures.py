@@ -22,6 +22,15 @@ beside it, per channel):
                             thickness: T = (1-F)^2 C; an opaque-mode route or the authored thickness both fail.
                             Its frame (ROI 'tir') shows the backdrop by total reflection off the side wall: same T.
 
+Base colour of closed glass, TINT on lossless or absorbing volumes: light takes it once per passage, so a missing tint,
+one per interface and one per internal reflection all miss the closed form:
+
+  qa_glass_slab_tint        qa_glass_slab with a base colour (shadow rays): T = TINT (1-F)^2 C.
+  qa_glass_view_block_tint  qa_glass_view_block with a base colour (camera paths, 'tir' included): T = TINT (1-F)^2 C.
+
+qa_glass_view_block also runs in an absorbing fog (FOG_SIGMA, reference.ps1 sets it): both ROIs then gain
+exp(FOG_SIGMA x the path inside the block), which holds no fog, over the open backdrop.
+
 White furnace (uniform unit sky, lossless white glass, so every pixel is 1 whatever the IOR and roughness):
 
   qa_glass_furnace_closed   spheres of closed glass, columns IOR 1 / 1.5 / 2, rows roughness 0.05 / 0.5 / 1.
@@ -48,6 +57,7 @@ IOR, D_SLAB, D_PANE = 1.5, 0.05, 0.005
 C_SLAB = [0.55, 0.8, 0.95]          # attenuation colour reached at the slab thickness
 C_PANE = [0.9, 0.95, 0.7]           # attenuation colour reached at the pane thickness
 TINT   = [0.9, 0.45, 0.25]          # thin-walled base colour (glTF thin-walled tint)
+FOG_SIGMA = 0.15                    # 1/m, the absorbing fog of the view_block fog rows
 CAM, PITCH, FOV = [0.0, 2.2, 4.5], -30.0, 60.0
 
 
@@ -344,6 +354,35 @@ for kind, thin in (('closed', False), ('thin', True)):
                                round(0.5 - y / (FURNACE_DIST * 2.0 * t), 4),
                                round(0.95 * FURNACE_R / (FURNACE_DIST * 2.0 * t), 4)]
     scene(name, n_scene, ents, sky=1.0); n_scene += 1
+
+# Tinted closed glass: the slab's shadow and the block seen through, each the untinted fixture with a base colour.
+mats['slabT'] = material('qa_glass_slab_tint', n_mat, TINT,
+                         glass={"thickness": D_SLAB, "attenuation": C_SLAB + [D_SLAB], "thin": False}); n_mat += 1
+mats['blockT'] = material('qa_glass_block_tint', n_mat, TINT,
+                          glass={"thickness": 0.05, "attenuation": C_BLOCK + [0.6], "thin": False}); n_mat += 1
+scene('qa_glass_slab_tint', n_scene,
+      [camera(n_ent), FLOOR(n_ent + 1), sun(n_ent + 2, 90.0, 180.0),
+       mesh(n_ent + 3, 'Glass', CUBE, mats['slabT'], [0.0, GLASS_Y, 0.0], [0.0, 0.0, 0.0], [1.6, D_SLAB * 0.5, 1.6])])
+n_ent += 4; n_scene += 1
+scene('qa_glass_view_block_tint', n_scene,
+      [entity(n_ent, 'Camera', CAM_V, [PITCH_V, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+              {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+               "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V}),
+       mesh(n_ent + 1, 'Glass', CUBE, mats['blockT'], [-0.75, 1.0, 0.0], [0.0, 0.0, 0.0], [0.7, 0.9, 0.3]),
+       mesh(n_ent + 2, 'Backdrop', PLANE, backdrop, [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [3.0, 2.0, 1.0])])
+n_ent += 3; n_scene += 1
+for base in 'qa_glass_slab', 'qa_glass_view_block':
+    rois[base + '_tint'] = rois[base]
+    for tir in ('', '_tir') if base == 'qa_glass_view_block' else ('',):
+        expect[base + '_tint' + tir] = [k * t for k, t in zip(TINT, expect[base + tir])]
+
+# Absorbing fog around the block. The open ROI mirrors 'under' and has its own view angle, so each path length counts.
+rois['qa_glass_view_block_fog'] = rois['qa_glass_view_block']
+air = lambda ci: (CAM_V[2] + 2.0) / ci        # camera to the backdrop, straight
+for tir, p in (('', [-0.75, 1.0, 0.0]), ('_tir', edge)):
+    ci = view_cos(p)
+    d = air(ci) - 0.6 / ci - air(view_cos(beside))
+    expect['qa_glass_view_block_fog' + tir] = [t * math.exp(-FOG_SIGMA * d) for t in expect['qa_glass_view_block' + tir]]
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')
