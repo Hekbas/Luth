@@ -3,6 +3,7 @@
 // against the full-res guide, with a depth-nearest fallback on total rejection (holds silhouettes against
 // light leak). Only runs in half-res mode. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import svgf_common;
 
 [[vk::binding(0, 1)]] Sampler2D u_Half;     // half-res denoised signal (demodulated E)
@@ -49,8 +50,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         int2 ht = clamp(h0 + off[i], int2(0), int2(pc.halfW - 1, pc.halfH - 1));
         // The half tap's full-res guide texel (its center in full space) for the edge-stop weights.
-        int2 ft = clamp(int2(((float2(ht) + 0.5) / float2(pc.halfW, pc.halfH)) * float2(pc.fullW, pc.fullH)),
-                        int2(0), int2(pc.fullW - 1, pc.fullH - 1));
+        int2 ft = GbufferTexel(ht, 2, int2(pc.fullW, pc.fullH));
         float  zT = SvgfLinearizeDepth(u_Depth.Load(int3(ft, 0)).r);
         float3 nT = SvgfOctDecode(u_Normal.Load(int3(ft, 0)).rg);
         float3 cT = u_Half.Load(int3(ht, 0)).rgb;

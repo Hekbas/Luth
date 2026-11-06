@@ -3,6 +3,7 @@
 #include "luth/core/UUID.h"
 #include "luth/resources/Asset.h"
 #include "luth/resources/FileWatcher.h"
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -46,6 +47,9 @@ namespace Luth
         static UUID GetUUID(const std::filesystem::path& path);
         static std::filesystem::path GetArtifactPath(UUID uuid);
         static bool Exists(UUID uuid);
+        // What a cook of `path` reads from disk (mtimes and sizes; for a shader, the shared modules too), without the
+        // .meta, which an importer may stamp itself. Takes no lock.
+        static u64 SourceStamp(const fs::path& path, AssetType type);
 
         // Snapshot of registered source paths of a given asset type, taken under s_Mutex (the registry accessor is
         // otherwise unsynchronized). Backs the importer's project-wide texture index.
@@ -92,10 +96,32 @@ namespace Luth
         // own in-memory state; skip the reimport (which would evict the live instance being edited).
         static void SuppressNextReimport(const UUID& uuid);
 
+        // Source files, sidecars and extracted assets are never written while set (a headless capture measures a
+        // project, it must not edit it). Imports still cook artifacts into Library; what they would have written
+        // beside the sources is counted in ImportReport::Deferred.
+        static void SetSourcesReadOnly(bool readOnly) { s_SourcesReadOnly.store(readOnly, std::memory_order_relaxed); }
+        static bool SourcesReadOnly() { return s_SourcesReadOnly.load(std::memory_order_relaxed); }
+
+        // Counts changes to the set of registered assets.
+        static u64 Revision() { return s_Revision.load(std::memory_order_acquire); }
+
+        // Drops the saved artifact key, so the next project load imports the asset again.
+        static void ForgetArtifactKey(UUID uuid);
+
     private:
-        static void LoadLibraryState_Unlocked();
+        // Artifact keys persist per root: <engine>/Library/State.json and <project>/Library/State.json, each
+        // holding only its own assets.
+        static fs::path EngineStatePath();
+        using KeyMap = std::unordered_map<UUID, u64, UUIDHash>;
+        static KeyMap ReadKeys(const fs::path& path);   // empty when missing or unreadable
+        static bool WriteKeys(const fs::path& path, const KeyMap& keys);
+        // Writes only what this process changed, over what the file holds now: another process may have cooked since.
+        static void SaveEngineKeys_Unlocked();
+        static KeyMap s_SavedEngineKeys;   // the engine keys as last read or written here; empty before InitEngine
         static void SaveLibraryState_Unlocked();
-        static u64 CalculateAssetHash(const fs::path& source, const fs::path& meta, u32 importerVersion = 1);
+        static u64 CalculateAssetHash(const fs::path& source, const fs::path& meta, AssetType type);
+        static u64 ShaderModulesHash();
+        static u64 s_ShaderModules;   // ShaderModulesHash, refreshed once per scan and per change batch
 
         // _Unlocked variants: caller must hold s_Mutex
         static UUID GetUUID_Unlocked(const fs::path& path);
@@ -117,6 +143,9 @@ namespace Luth
         static std::mutex s_Mutex;
 
         // File watcher state
+        static std::atomic<bool> s_SourcesReadOnly;
+        static std::atomic<u64>  s_Revision;
+        static UUID MintUUID_Unlocked(const std::filesystem::path& path, AssetType type, UUID minted = UUID::Invalid());
         static std::unique_ptr<FileWatcher> s_FileWatcher;
         static std::vector<std::pair<fs::path, FileWatcher::FileStatus>> s_PendingChanges;
         static std::mutex s_PendingMutex;

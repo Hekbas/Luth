@@ -1,4 +1,5 @@
 #include "luthpch.h"
+#include "luth/jobs/JobSystem.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanAllocator.h"
 #include "luth/renderer/backend/vulkan/UploadContext.h"
@@ -933,9 +934,51 @@ namespace Luth
         return 0;
     }
 
+    void VulkanContext::DeferImageInit(VkImage image, std::function<void(VkCommandBuffer)>&& record)
+    {
+        SpinLockGuard lock(m_ImageInitLock);
+        m_ImageInits.push_back({ image, std::move(record) });
+    }
+
+    void VulkanContext::CancelImageInit(VkImage image)
+    {
+        SpinLockGuard lock(m_ImageInitLock);
+        std::erase_if(m_ImageInits, [image](const ImageInit& init) { return init.image == image; });
+    }
+
+    void VulkanContext::RecordImageInits(VkCommandBuffer cmd)
+    {
+        std::vector<ImageInit> inits;
+        {
+            SpinLockGuard lock(m_ImageInitLock);
+            inits.swap(m_ImageInits);
+        }
+        for (const ImageInit& init : inits) init.record(cmd);
+    }
+
+    void VulkanContext::FlushImageInits()
+    {
+        bool pending = false;
+        {
+            SpinLockGuard lock(m_ImageInitLock);
+            pending = !m_ImageInits.empty();
+        }
+        if (pending) SubmitAndWait([this](VkCommandBuffer cmd) { RecordImageInits(cmd); });
+    }
+
     void VulkanContext::ImmediateSubmit(std::function<void(VkCommandBuffer)>&& function)
     {
+        // A submit of their own: callers re-transition their image with an empty source scope, so only the fence
+        // orders the two.
+        FlushImageInits();
+        SubmitAndWait(function);
+    }
+
+    void VulkanContext::SubmitAndWait(const std::function<void(VkCommandBuffer)>& function)
+    {
         LH_PROFILE_FUNCTION();
+        if (JobSystem::IsPoolWorker())
+            ReportValidationError("blocking submit on a job-system worker: it waits on a fence");
 
         VkCommandBufferAllocateInfo allocInfo{};
         allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;

@@ -36,6 +36,13 @@ namespace Luth
     static ImportReport s_LastImportReport;
     static SpinLock s_ReportLock;
 
+    // Caller holds s_ReportLock.
+    static void PublishReport(ImportReport& report)
+    {
+        report.Serial = s_LastImportReport.Serial + 1;
+        s_LastImportReport = report;
+    }
+
     ImportReport ModelImporter::GetLastImportReport()
     {
         SpinLockGuard lock(s_ReportLock);
@@ -780,17 +787,13 @@ namespace Luth
 
     // ---- Importer Logic ----
 
-    // FNV-1a over "<model uuid>/<clip name>", two seeds for the two halves.
-    static UUID DerivedClipUUID(const fs::path& modelPath, const std::string& clipName)
+    // The id of an asset extracted from a model (AssetDatabase derives the same one for a file it meets first). The
+    // same model always extracts to the same ids, so scenes keep their links when the extracted files are lost.
+    static UUID DerivedUUID(const fs::path& modelPath, const std::string& clipName)
     {
         const UUID model = AssetDatabase::GetUUID(modelPath);
         if (!model.IsValid()) return UUID::Invalid();
-        const std::string key = model.ToString() + "/" + clipName;
-        auto fnv = [&](u64 h) {
-            for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
-            return h;
-        };
-        return UUID(fnv(14695981039346656037ull), fnv(0x9E3779B97F4A7C15ull));
+        return MetaFile::Derive(model, clipName);
     }
 
     struct ImportContext {
@@ -809,6 +812,7 @@ namespace Luth
         ImportReport Report;
         // Project-wide texture lookup for widened resolution + convention auto-bind (built once per import).
         ProjectTextureIndex Index;
+        std::optional<TextureAdopter> Adopter;   // for textures the project cannot reference where they are
         // Sampler each texture was first stamped with in this import: samplers live per image, so a second
         // reference with a different sampler is reported instead of flipping the image's sampler back and forth.
         std::unordered_map<UUID, u32, UUIDHash> SamplerByTexture;
@@ -854,7 +858,8 @@ namespace Luth
     {
         if (!ctx.Scene->HasTextures() && !ctx.Scene->HasMaterials()) return;
 
-        if (!fs::exists(ctx.TextureDir))
+        const bool readOnly = AssetDatabase::SourcesReadOnly();
+        if (!readOnly && !fs::exists(ctx.TextureDir))
             fs::create_directories(ctx.TextureDir);
 
         // Extract embedded textures
@@ -871,6 +876,7 @@ namespace Luth
             fs::path destPath = ctx.TextureDir / fileName;
 
             if (!fs::exists(destPath)) {
+                if (readOnly) { ++ctx.Report.Deferred; continue; }
                 if (texture->mHeight == 0) {
                     // Compressed format (jpg/png), write directly
                     std::ofstream file(destPath, std::ios::binary);
@@ -916,8 +922,18 @@ namespace Luth
 
         // Create-once by default: an existing .mat is reused verbatim so Material Editor edits survive a
         // reimport. Opt-in RefreshMaterials regenerates it from source (same UUID/meta kept; content rewritten).
-        UUID existingUUID = AssetDatabase::GetUUID(matPath);
-        if (existingUUID.IsValid() && !ctx.RefreshMaterials) return existingUUID;
+        // The file decides, not the registry: during shutdown, or before the watcher has registered a dropped folder,
+        // the database does not know a .mat that is there, and writing it again would lose the user's edits.
+        const UUID derived = DerivedUUID(ctx.SourcePath, "material:" + matName);
+        const bool onDisk = fs::exists(matPath);
+        if (AssetDatabase::SourcesReadOnly())
+        {
+            if (!onDisk || ctx.RefreshMaterials) ++ctx.Report.Deferred;
+            return onDisk ? AssetDatabase::GetOrCreateUUID(matPath, AssetType::Material, derived) : UUID::Invalid();
+        }
+        const UUID existingUUID = onDisk ? AssetDatabase::GetOrCreateUUID(matPath, AssetType::Material, derived)
+                                         : AssetDatabase::GetUUID(matPath);
+        if (onDisk && !ctx.RefreshMaterials) return existingUUID;
 
         // Create new Material
         nlohmann::json matJson;
@@ -1116,6 +1132,27 @@ namespace Luth
             return t;
         };
 
+        // The project file for a texture the source names. A file outside the project, or in a format the scan does not
+        // register, would have a dead id on the next launch: it is adopted. One that cannot be (not decodable) must not
+        // hide a usable copy, so the search goes on by its file name, then by its stem as a .png.
+        auto Locate = [&](const std::string& named) -> ResolveResult {
+            const fs::path file(named);
+            for (const std::string& name : { named, file.filename().string(), file.stem().string() + ".png" })
+            {
+                ResolveResult r = ResolveTexturePath(ctx.SourcePath.parent_path(), name, &ctx.Index);
+                if (r.ResolvedPath.empty()) return {};
+                if (r.Strategy != "external" && FileSystem::ClassifyFileType(r.ResolvedPath) == AssetType::Texture) return r;
+                const fs::path original = r.ResolvedPath;
+                r.ResolvedPath = ctx.Adopter->Adopt(original);
+                if (r.ResolvedPath.empty()) continue;
+                LH_LOG(Assets, info, "ModelImporter: '{0}' {1}: using {2}", original.string(),
+                    r.Strategy == "external" ? "is outside the project" : "is in a format the project scan does not register",
+                    r.ResolvedPath.string());
+                return r;
+            }
+            return {};
+        };
+
         auto ResolveSlot = [&](aiTextureType aiType, MapType reportType) -> Resolved {
             if (aiMat->GetTextureCount(aiType) == 0) return {};
             aiString path;
@@ -1128,7 +1165,7 @@ namespace Luth
                 t.path = AssetDatabase::GetMetadata(t.uuid).Path;
             }
             else {
-                ResolveResult r = ResolveTexturePath(ctx.SourcePath.parent_path(), pathStr, &ctx.Index);
+                const ResolveResult r = Locate(pathStr);
                 if (r.ResolvedPath.empty()) {
                     ctx.Report.Unresolved.push_back({ matName, matPath, pathStr, reportType });
                     return {};
@@ -1138,7 +1175,7 @@ namespace Luth
                 if (r.Strategy == "fuzzy")
                     LH_LOG(Assets, warn, "ModelImporter: fuzzy-matched '{0}' -> '{1}' (verify binding)",
                         pathStr, r.ResolvedPath.filename().string());
-                else if (r.Strategy != "direct")
+                else if (r.Strategy != "direct" && r.Strategy != "external")
                     LH_LOG(Assets, info, "ModelImporter: Found texture via '{0}' strategy: {1} -> {2}",
                         r.Strategy, pathStr, r.ResolvedPath.filename().string());
             }
@@ -1256,6 +1293,20 @@ namespace Luth
         // convention auto-bind below, which can add one).
         auto MapCarriesValue = [&]() { matJson["metalness"] = 1.0f; matJson["roughness"] = 1.0f; };
 
+        // The same for a base colour map. glTF multiplies. FBX and Collada connect the map in the colour's place, so
+        // the colour the file still carries (often black) is stale. An OBJ multiplies too, but exporters that write a
+        // map also write Kd 0, which can only mean "see the map".
+        const bool isObj = StemLower(fs::path(ctx.SourcePath.extension().string().substr(1))) == "obj";
+        auto mapReplacesColor = [&](bool hasMap, const aiColor4D& c) {
+            return hasMap && !gltf && (!isObj || (c.r <= 0.0f && c.g <= 0.0f && c.b <= 0.0f));
+        };
+        {
+            aiColor4D dc(0.0f, 0.0f, 0.0f, 1.0f);
+            aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, dc);
+            if (mapReplacesColor(diffuse.uuid.IsValid(), dc))
+                matJson["color"] = { 1.0f, 1.0f, 1.0f, translucentOpacity ? opacity : 1.0f };
+        }
+
         // Spec-gloss workflow, converted to metal-rough (+ baseColor) so the decode reads canonical channels. Only
         // for glTF KHR_materials_pbrSpecularGlossiness (Assimp sets the glossiness factor for it alone) or a map
         // named as gloss: any other specular map is a specular level or colour, and folding it into the base colour
@@ -1299,7 +1350,7 @@ namespace Luth
                 if (diffuse.uuid.IsValid()) { sgIn.diffuseSrc = diffuse.path; sgIn.diffuseUuid = diffuse.uuid; }
 
                 aiColor4D dc;
-                if (aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, dc) == AI_SUCCESS) {
+                if (aiMat->Get(AI_MATKEY_COLOR_DIFFUSE, dc) == AI_SUCCESS && !mapReplacesColor(diffuse.uuid.IsValid(), dc)) {
                     sgIn.diffuseFactor[0] = dc.r; sgIn.diffuseFactor[1] = dc.g;
                     sgIn.diffuseFactor[2] = dc.b; sgIn.diffuseFactor[3] = dc.a;
                 }
@@ -1356,6 +1407,7 @@ namespace Luth
             auto conv = [&](std::initializer_list<const char*> sufs) -> Resolved {
                 std::string matched;
                 fs::path p = ctx.Index.FindByConvention(nameLower, modelStem, sufs, modelDir, matched);
+                if (!p.empty() && FileSystem::ClassifyFileType(p) != AssetType::Texture) p = ctx.Adopter->Adopt(p);
                 Resolved t;
                 if (!p.empty()) {
                     t.uuid = AssetDatabase::GetOrCreateUUID(p, AssetType::Texture);
@@ -1366,6 +1418,7 @@ namespace Luth
 
             Resolved d = conv({ "bc","basecolor","albedo","diffuse","diff","d","col","color" });
             StampRole(d, TextureRole::Color);        AddNode(MapType::Diffuse, d);
+            if (d.uuid.IsValid()) matJson["color"] = { 1.0f, 1.0f, 1.0f, translucentOpacity ? opacity : 1.0f };
             Resolved n = conv({ "n","nrm","normal","norm","nml" });
             StampRole(n, InferNormalRole(n.path));   AddNode(MapType::Normal, n);
             Resolved o = conv({ "ao","occ","occlusion" });
@@ -1440,9 +1493,11 @@ namespace Luth
 
         if (!fs::exists(ctx.MaterialDir)) fs::create_directories(ctx.MaterialDir);
         
-        std::ofstream file(matPath);
-        file << matJson.dump(4);
-        file.close();
+        if (!FileSystem::WriteTextAtomic(matPath, matJson.dump(4)))
+        {
+            ++ctx.Report.Deferred;   // owed: the old file, if any, stays, and the next load imports the model again
+            return onDisk ? existingUUID : UUID::Invalid();
+        }
 
         // Refresh kept the original UUID + .meta so every reference stays valid; only the content was rewritten.
         // A genuinely new material mints its UUID + meta here.
@@ -1450,7 +1505,7 @@ namespace Luth
             AssetDatabase::RegisterAsset(matPath, existingUUID, AssetType::Material);
             return existingUUID;
         }
-        return AssetDatabase::GetOrCreateUUID(matPath, AssetType::Material);
+        return AssetDatabase::GetOrCreateUUID(matPath, AssetType::Material, derived);
     }
 
     bool ModelImporter::Import(const std::filesystem::path& source, const std::filesystem::path& destination)
@@ -1505,7 +1560,7 @@ namespace Luth
         if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
             LH_LOG(Assets, error, "ModelImporter: Failed to load model {0} : {1}", source.string(), importer.GetErrorString());
             SpinLockGuard lock(s_ReportLock);
-            s_LastImportReport = ctx.Report;   // publish (empty) so a parse failure clears any stale report
+            PublishReport(ctx.Report);   // publish (empty) so a parse failure clears any stale report
             return false;
         }
 
@@ -1515,6 +1570,7 @@ namespace Luth
 
         // Build the project-wide texture index once (after embedded extraction, before materials resolve).
         ctx.Index.Build(source.parent_path());
+        ctx.Adopter.emplace(ctx.TextureDir, &ctx.Index);
 
         {
             LH_PROFILE_SCOPE("ProcessMaterials");
@@ -1524,6 +1580,35 @@ namespace Luth
             }
         }
 
+        // Ids the materials name and no asset has: a kept .mat is never re-resolved, so nothing above saw them.
+        for (const UUID& id : ctx.MaterialUUIDs)
+        {
+            const fs::path matPath = AssetDatabase::GetMetadata(id).Path;
+            std::ifstream in(matPath);
+            const nlohmann::json mat = nlohmann::json::parse(in, nullptr, /*allow_exceptions*/ false);
+            if (!mat.is_object() || !mat.contains("textures") || !mat["textures"].is_array()) continue;
+            for (const auto& t : mat["textures"])
+            {
+                const UUID tex = UUID::FromString(t.value("uuid", std::string()));
+                if (!tex.IsValid() || AssetDatabase::Exists(tex)) continue;
+                ctx.Report.Unresolved.push_back({ matPath.stem().string(), matPath, "missing asset " + tex.ToString(),
+                                                  (MapType)t.value("type", 0), tex });
+            }
+        }
+
+        if (ctx.Report.Deferred > 0)
+        {
+            // Still owed: without a saved key the next load imports the model again.
+            AssetDatabase::ForgetArtifactKey(AssetDatabase::GetUUID(source));
+            if (AssetDatabase::SourcesReadOnly())
+                LH_LOG(Assets, warn, "ModelImporter: '{}' needs {} file(s) written, but the sources are read-only in this"
+                    " run. Open the project in the editor, or run LuthShot once with --import.",
+                    source.filename().string(), ctx.Report.Deferred);
+            else
+                LH_LOG(Assets, error, "ModelImporter: {} material file(s) of '{}' could not be written (open in another"
+                    " program?). The next project load imports the model again.",
+                    ctx.Report.Deferred, source.filename().string());
+        }
         if (ctx.Report.HasUnresolved()) {
             LH_LOG(Assets, warn, "ModelImporter: {} texture(s) could not be resolved for '{}'."
                 " Use the Texture Remap dialog to assign them.",
@@ -1534,7 +1619,7 @@ namespace Luth
         // only serializes the final swap (last import to finish wins).
         {
             SpinLockGuard lock(s_ReportLock);
-            s_LastImportReport = ctx.Report;
+            PublishReport(ctx.Report);
         }
 
         // Extract skeleton if the model has bones
@@ -1570,12 +1655,13 @@ namespace Luth
             if (settings.ExtractClipsAsSeparateAssets && !extractedClips.empty())
             {
                 fs::path animDir = source.parent_path() / (source.stem().string() + "_Animations");
-                if (!fs::exists(animDir))
+                if (!AssetDatabase::SourcesReadOnly() && !fs::exists(animDir))
                     fs::create_directories(animDir);
 
                 std::unordered_set<std::string> usedNames;
                 modelData.AnimationClipUUIDs.reserve(extractedClips.size());
 
+                u32 deferredClips = 0;
                 for (const auto& clip : extractedClips)
                 {
                     std::string clipName = clip.Name.empty() ? "Animation" : clip.Name;
@@ -1602,7 +1688,18 @@ namespace Luth
 
                     AnimationAssetData animData;
                     animData.Clip = clip;
-                    if (!AssetSerializer::SerializeAnimation(clipPath, animData)) {
+                    if (AssetDatabase::SourcesReadOnly())
+                    {
+                        // Cooked beside the artifact to compare: a clip the source has moved past is owed too.
+                        const fs::path fresh = destination.string() + ".clip";
+                        const bool current = AssetSerializer::SerializeAnimation(fresh, animData)
+                                          && FileSystem::SameContent(fresh, clipPath);
+                        std::error_code ec;
+                        fs::remove(fresh, ec);
+                        if (!current) ++deferredClips;
+                        if (!fs::exists(clipPath, ec)) continue;
+                    }
+                    else if (!AssetSerializer::SerializeAnimation(clipPath, animData)) {
                         LH_LOG(Assets, warn, "ModelImporter: Failed to write clip '{}'", clipPath.string());
                         continue;
                     }
@@ -1611,9 +1708,18 @@ namespace Luth
                     // A first import derives it from the model's UUID and the clip name, so two fresh imports of
                     // the same model (a new clone, a cleared cache) agree on every clip's identity.
                     const UUID clipUUID = AssetDatabase::GetOrCreateUUID(clipPath, AssetType::Animation,
-                                                                         DerivedClipUUID(source, finalName));
+                                                                         DerivedUUID(source, finalName));
 
                     modelData.AnimationClipUUIDs.push_back(clipUUID);
+                }
+                if (deferredClips > 0)
+                {
+                    LH_LOG(Assets, warn, "ModelImporter: '{}': {} animation clip(s) missing or out of date, and the "
+                           "sources are read-only in this run", source.filename().string(), deferredClips);
+                    AssetDatabase::ForgetArtifactKey(AssetDatabase::GetUUID(source));
+                    ctx.Report.Deferred += deferredClips;
+                    SpinLockGuard lock(s_ReportLock);
+                    s_LastImportReport.Deferred = ctx.Report.Deferred;
                 }
             }
         }

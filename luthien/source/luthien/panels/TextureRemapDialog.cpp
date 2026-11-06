@@ -1,5 +1,6 @@
 #include "lepch.h"
 #include "luthien/panels/TextureRemapDialog.h"
+#include "luth/resources/FileSystem.h"
 #include "luthien/EditorColors.h"
 #include "luthien/Editor.h"
 #include "luth/resources/AssetDatabase.h"
@@ -190,11 +191,12 @@ namespace Luth
             auto& entry = s_Report.Unresolved[i];
 
             // Register texture in AssetDatabase if not already known
-            UUID texUUID = AssetDatabase::GetUUID(texPath);
-            if (!texUUID.IsValid()) {
-                texUUID = MetaFile::Create(texPath, AssetType::Texture);
-                AssetDatabase::RegisterAsset(texPath, texUUID, AssetType::Texture);
-            }
+            // A pick outside the project comes in as a copy: its id would be dead on the next launch otherwise.
+            const fs::path modelDir = s_Report.ModelPath.parent_path();
+            if (!IsInsideProject(texPath, modelDir) || FileSystem::ClassifyFileType(texPath) != AssetType::Texture)
+                texPath = CopyIntoProject(texPath, modelDir / (s_Report.ModelPath.stem().string() + "_Textures"));
+            if (texPath.empty()) continue;
+            const UUID texUUID = AssetDatabase::GetOrCreateUUID(texPath, AssetType::Texture);
 
             // Patch the .mat JSON on disk
             if (!fs::exists(entry.MaterialPath)) continue;
@@ -231,11 +233,7 @@ namespace Luth
                 matJson["textures"].push_back(texNode);
             }
 
-            {
-                std::ofstream f(entry.MaterialPath);
-                if (!f.is_open()) continue;
-                f << matJson.dump(4);
-            }
+            if (!FileSystem::WriteTextAtomic(entry.MaterialPath, matJson.dump(4))) continue;
 
             // Invalidate the material's artifact so it gets reimported with the new texture
             UUID matUUID = AssetDatabase::GetUUID(entry.MaterialPath);

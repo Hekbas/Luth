@@ -3,6 +3,7 @@
 // sharp environment on miss. Outputs lobe-mean incoming radiance (rgb) + world hitDist (a) for the
 // specular denoiser; pbr.frag composites it. Opaque-only. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import clamp_stats;
 import restir_common;       // PCG/luminance/oct + the light model
 import restir_gi_common;    // BranchlessONB + GI_PI
@@ -43,10 +44,7 @@ struct PC
 // Map a working-res pixel to the full-res G-buffer texel (depth/normal/roughness live at full res).
 int2 GbufCoord(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 // Reflection-hit radiance: emission plus the shared hit lighting (light sample, sun, escape-ray sky).

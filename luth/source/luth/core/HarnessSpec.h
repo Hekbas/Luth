@@ -107,6 +107,10 @@ namespace Luth
         // --present-sync: present in the submitting frame instead of one frame late (A/B control for the deferral).
         bool presentSync = false;
 
+        // Let the run's imports write beside the sources (.mat files, sidecars, bakes), as the editor does. Off by
+        // default: a capture measures a project and must leave its files as it found them.
+        bool importAssets = false;
+
         // Half-resolution overrides for the RT channels (--half). -1 leaves the built-in default alone;
         // 0/1 force it. Exists so an A/B runs against one binary under one set of machine conditions,
         // which is the only way to compare when something else on the box is also using the GPU.

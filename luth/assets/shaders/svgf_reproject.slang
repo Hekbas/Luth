@@ -10,6 +10,7 @@
 // invariant: geom history alpha carries the matID here; the SPEC reproject variant stores hitDist in the
 // same channel. Keep the two packings distinct (this is why the spec variant has no matID gate).
 import globals;
+import gbuffer_texel;
 import svgf_common;
 
 [[vk::binding(0, 1)]] Sampler2D u_DiIn;          // current noisy demodulated DI (a = reservoir confidence)
@@ -42,10 +43,7 @@ struct PC
 
 int2 SvgfGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 [shader("compute")]

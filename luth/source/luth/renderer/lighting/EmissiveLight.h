@@ -14,6 +14,6 @@ namespace Luth
     {
         if (isSkinned || isDeformable) return false;
         const Vec3 le = mat.GetEmissiveColor() * mat.GetEmissiveStrength();
-        return (le.x + le.y + le.z) > 0.0f;
+        return (le.x + le.y + le.z) > 0.0f && !mat.HasDeadEmissiveMap();
     }
 }

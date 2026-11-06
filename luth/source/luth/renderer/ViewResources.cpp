@@ -85,40 +85,14 @@ namespace Luth
                  vr.diHalfCached != (m_System.GetRestirSettings().halfResolution ? 1u : 0u) ||
                  vr.reflHalfCached != (m_System.GetReflectionsSettings().halfResolution ? 1u : 0u))
         {
-            const u32 halfW = std::max(newW / 2, 1u);
-            const u32 halfH = std::max(newH / 2, 1u);
-            RecreateViewTextures(vr, newW, newH, halfW, halfH);
-            vr.history.Request(HistoryReset::Realloc);   // fresh, uncleared images behind every history
-            m_PostProcess.WriteView(vr, targets);
-            m_PostProcess.WriteBloomView(vr);
-            m_PostProcess.WriteTaaResolveView(vr, targets);
-            m_GTAO.WriteView(vr, targets);
-            m_EditorOverlays.WriteOutlineView(vr, targets);
-            m_EditorOverlays.WriteGridView(vr, targets);
-            // sceneDepth + atlases are per-view + recreated on resize/quality change, so re-bind
-            // the inject/integrate/composite/viz descriptors that reference them.
-            m_Volumetric.WriteInjectScatterView(vr, targets);
-            m_Volumetric.WriteIntegrateView(vr);
-            m_Volumetric.WriteResolveView(vr);
-            m_Volumetric.WriteCompositeView(vr, targets);
-            m_Volumetric.WriteVizView(vr, targets);
-            m_Transparency.WriteOitView(vr);        // re-bind Set 6 b1/b2 + resolve set to the new heads image + pool
-            m_Rt.WriteShadowPassView(vr, targets);  // re-bind binding 2 (mask storage) to the new viewport-sized image
-            m_Restir.WriteView(vr, targets);        // re-bind Set 2 depth/normal + reservoir + new DI image
-            m_RestirGi.WriteView(vr, targets);      // re-bind GI Set 2 depth/normal + reservoir + new GI image
-            m_RestirGi.WriteReservoirVizView(vr, targets);  // re-bind GI reservoir-viz depth + spatial reservoir
-            m_RestirGi.WriteUpscaleView(vr, targets);       // re-bind GI upscale half-input + full output
-            m_Restir.WriteUpscaleView(vr, targets);         // re-bind DI diffuse + specular upscale sets
-            m_PathTrace.WriteView(vr);              // re-bind PT accumulator + display image (recreated on resize)
-            m_Reflections.WriteView(vr, targets);   // re-bind reflection output + slim G-buffer samplers
-            m_Reflections.WriteUpscaleView(vr, targets);    // re-bind refl upscale half-input + full output
-            m_Denoise->WriteView(vr, targets);      // re-bind DI SVGF inputs + output to the new images
-            m_DenoiseGi->WriteView(vr, targets);    // re-bind GI SVGF inputs + output to the new images
-            m_DenoiseRefl->WriteView(vr, targets);  // re-bind specular SVGF inputs + output to the new images
-            m_DenoiseDiSpec->WriteView(vr, targets);// re-bind ReSTIR-DI specular SVGF
-            m_Lighting.WriteLightSetView(vr);         // re-bind Set 3 b4 sun mask + b5 denoised DI + b6 denoised GI
-            // Set 0 bindings 1-4 reference the (re)created IBL + GTAO textures.
-            m_Global.WriteView(vr, MakeGlobalCtx(*this, vr));
+            // invariant: never rewrite the old sets. This runs in the render stage, where earlier frames that bind them
+            // are still on the GPU, and most of their bindings are not update-after-bind. The old pool, like the old
+            // images, dies once those frames retire.
+            VulkanContext::Get().PushDeletion([pool = vr.descPool]() {
+                vkDestroyDescriptorPool(VulkanContext::Get().GetDevice(), pool, nullptr);
+            });
+            AllocateViewResources(vr, targets);
+            vr.history.Request(HistoryReset::Realloc);   // fresh images behind every history
         }
 
         vr.width  = newW;
@@ -623,10 +597,14 @@ namespace Luth
             namePair(vr.svgfDiSpecAtrous, "SvgfDiSpecAtrous");
         }
 
-        // Bootstrap clear: freshly-allocated VMA storage images have UNDEFINED layout and undefined
-        // pixel content. The volumetric resolve samples volInScatterHist{A,B} and the SVGF reproject
-        // imageLoads its prev history on frame 0; without this clear the first read is NaN-prone garbage
-        // (and imageLoad needs GENERAL). One-shot submit per view-resize only.
+        vr.needsBootstrapClear = true;
+    }
+
+    // Frame 0 reads these histories with imageLoad, which needs GENERAL, and oitHeads starts at 0xFFFFFFFF. VKTexture's
+    // creation clear leaves zeros in a read-only layout. Recorded ahead of the view's graph, once per (re)creation.
+    void RenderPipeline::RecordBootstrapClear(ViewResources& vr, VkCommandBuffer cmd)
+    {
+        vr.needsBootstrapClear = false;
         VkImage clearTargets[36] = {
             std::static_pointer_cast<VKTexture>(vr.volInScatter)->GetImage(),
             std::static_pointer_cast<VKTexture>(vr.volInScatterHistA)->GetImage(),
@@ -670,76 +648,74 @@ namespace Luth
             std::static_pointer_cast<VKTexture>(vr.svgfDiSpecAtrous[1])->GetImage(),
         };
         constexpr u32 kClearCount = 36;
-        VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
-            VkImageMemoryBarrier toDst[kClearCount]{};
-            for (u32 i = 0; i < kClearCount; ++i)
-            {
-                toDst[i].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                toDst[i].oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-                toDst[i].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                toDst[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toDst[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toDst[i].image               = clearTargets[i];
-                toDst[i].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-                toDst[i].srcAccessMask       = 0;
-                toDst[i].dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-            }
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 0, 0, nullptr, 0, nullptr, kClearCount, toDst);
+        VkImageMemoryBarrier toDst[kClearCount]{};
+        for (u32 i = 0; i < kClearCount; ++i)
+        {
+            toDst[i].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            toDst[i].oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+            toDst[i].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            toDst[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toDst[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toDst[i].image               = clearTargets[i];
+            toDst[i].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            toDst[i].srcAccessMask       = VK_ACCESS_MEMORY_WRITE_BIT;
+            toDst[i].dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+        }
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, kClearCount, toDst);
 
-            VkClearColorValue zero{ { 0.0f, 0.0f, 0.0f, 0.0f } };
-            VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            for (u32 i = 0; i < kClearCount; ++i)
-                vkCmdClearColorImage(cmd, clearTargets[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+        VkClearColorValue zero{ { 0.0f, 0.0f, 0.0f, 0.0f } };
+        VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        for (u32 i = 0; i < kClearCount; ++i)
+            vkCmdClearColorImage(cmd, clearTargets[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
 
-            // OIT heads: uint image, separate clear value (OIT_EMPTY = 0xFFFFFFFF). Bootstrapping to
-            // GENERAL here makes the per-frame import's claimed initial state (FragmentStorageRead)
-            // true on frame 0; the cross-frame WAR ordering relies on that claimed src stage.
-            VkImage headsImg = std::static_pointer_cast<VKTexture>(vr.oitHeads)->GetImage();
-            VkImageMemoryBarrier headsToDst{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-            headsToDst.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-            headsToDst.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            headsToDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            headsToDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            headsToDst.image               = headsImg;
-            headsToDst.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            headsToDst.srcAccessMask       = 0;
-            headsToDst.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 0, 0, nullptr, 0, nullptr, 1, &headsToDst);
-            VkClearColorValue headsClear{};
-            headsClear.uint32[0] = 0xFFFFFFFFu;
-            vkCmdClearColorImage(cmd, headsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &headsClear, 1, &range);
+        // OIT heads: uint image, separate clear value (OIT_EMPTY = 0xFFFFFFFF). Bootstrapping to
+        // GENERAL here makes the per-frame import's claimed initial state (FragmentStorageRead)
+        // true on frame 0; the cross-frame WAR ordering relies on that claimed src stage.
+        VkImage headsImg = std::static_pointer_cast<VKTexture>(vr.oitHeads)->GetImage();
+        VkImageMemoryBarrier headsToDst{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        headsToDst.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+        headsToDst.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        headsToDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        headsToDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        headsToDst.image               = headsImg;
+        headsToDst.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        headsToDst.srcAccessMask       = VK_ACCESS_MEMORY_WRITE_BIT;
+        headsToDst.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &headsToDst);
+        VkClearColorValue headsClear{};
+        headsClear.uint32[0] = 0xFFFFFFFFu;
+        vkCmdClearColorImage(cmd, headsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &headsClear, 1, &range);
 
-            VkImageMemoryBarrier toGen[kClearCount + 1]{};
-            for (u32 i = 0; i < kClearCount + 1; ++i)
-            {
-                toGen[i].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                toGen[i].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                toGen[i].newLayout           = VK_IMAGE_LAYOUT_GENERAL;
-                toGen[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toGen[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toGen[i].image               = (i < kClearCount) ? clearTargets[i] : headsImg;
-                toGen[i].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-                toGen[i].srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-                toGen[i].dstAccessMask       = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            }
-            // Reservoirs persist across frames and the temporal passes read last frame's on frame 0. Recycled
-            // device memory is not zero, so a stale reservoir could pass validation with a light index past
-            // the current light buffer; M = 0 everywhere makes the first history read an empty one.
-            const Memory::GPUSubRegion reservoirs[] = { vr.restirReservoir, vr.restirSpatial,
-                                                        vr.restirGiReservoir, vr.restirGiSpatial };
-            for (const auto& r : reservoirs)
-                if (r.buffer != VK_NULL_HANDLE && r.size > 0)
-                    vkCmdFillBuffer(cmd, r.buffer, r.offset, r.size, 0u);   // sizes are W*H*{32,64} B
-            VkMemoryBarrier fillDone{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-            fillDone.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            fillDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        VkImageMemoryBarrier toGen[kClearCount + 1]{};
+        for (u32 i = 0; i < kClearCount + 1; ++i)
+        {
+            toGen[i].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            toGen[i].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            toGen[i].newLayout           = VK_IMAGE_LAYOUT_GENERAL;
+            toGen[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toGen[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toGen[i].image               = (i < kClearCount) ? clearTargets[i] : headsImg;
+            toGen[i].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            toGen[i].srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+            toGen[i].dstAccessMask       = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        }
+        // Reservoirs persist across frames and the temporal passes read last frame's on frame 0. Recycled
+        // device memory is not zero, so a stale reservoir could pass validation with a light index past
+        // the current light buffer; M = 0 everywhere makes the first history read an empty one.
+        const Memory::GPUSubRegion reservoirs[] = { vr.restirReservoir, vr.restirSpatial,
+                                                    vr.restirGiReservoir, vr.restirGiSpatial };
+        for (const auto& r : reservoirs)
+            if (r.buffer != VK_NULL_HANDLE && r.size > 0)
+                vkCmdFillBuffer(cmd, r.buffer, r.offset, r.size, 0u);   // sizes are W*H*{32,64} B
+        VkMemoryBarrier fillDone{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        fillDone.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        fillDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                 0, 1, &fillDone, 0, nullptr, kClearCount + 1, toGen);
-        });
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 1, &fillDone, 0, nullptr, kClearCount + 1, toGen);
     }
 
     void RenderPipeline::DestroyViewResources(ViewResources& vr)

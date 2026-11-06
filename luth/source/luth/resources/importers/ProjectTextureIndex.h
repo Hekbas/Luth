@@ -26,6 +26,8 @@ namespace Luth
 
         // Exact filename (case-insensitive); the best candidate is the one nearest to modelDir. Empty if no match.
         fs::path FindByFilename(const std::string& filename, const fs::path& modelDir) const;
+        // Every project texture of that filename, nearest to modelDir first.
+        std::vector<fs::path> FindAllByFilename(const std::string& filename, const fs::path& modelDir) const;
 
         // Stem (case-insensitive), extension-agnostic; the best candidate is the one nearest to modelDir. Empty if no match.
         fs::path FindByStem(const std::string& stem, const fs::path& modelDir) const;

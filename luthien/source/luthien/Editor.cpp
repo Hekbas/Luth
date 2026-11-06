@@ -21,6 +21,8 @@
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/scene/ModelReload.h"
+#include "luth/scene/AssetLinks.h"
+#include "luthien/panels/AssetLinksDialog.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanBackend.h"
 
@@ -76,6 +78,35 @@ namespace Luth
 
     static void ApplyBuiltinStyle(const char* name)           { ApplyStyleFile(EditorStyle::LoadBuiltin(name)); }
     static void ApplyStyleFromFile(const fs::path& path)      { ApplyStyleFile(EditorStyle::LoadFromFile(path)); }
+
+    // ---- ImGui Vulkan entry points ----
+    // invariant: ImGui's own submits and presents for popped-out windows share the engine's graphics queue, so they go
+    // through VulkanContext's queue mutex. Its wait-idle calls are not covered: no stage submits then. see arch/editor.md
+
+    static VKAPI_ATTR VkResult VKAPI_CALL ImGuiQueueSubmit(VkQueue queue, u32 count, const VkSubmitInfo* submits, VkFence fence)
+    {
+        LH_CORE_ASSERT(queue == VulkanContext::Get().GetGraphicsQueue() && count == 1, "Unexpected ImGui submit shape");
+
+        // The backend's UNDEFINED->COLOR transition has a TOP_OF_PIPE source, which its COLOR_ATTACHMENT_OUTPUT acquire
+        // wait does not gate (fixed upstream after 1.91.8). Same rule as our own swapchain. see arch/multi-queue.md
+        const std::vector<VkPipelineStageFlags> waitStages(submits->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        VkSubmitInfo info = *submits;
+        info.pWaitDstStageMask = waitStages.data();
+        return VulkanContext::Get().Submit(info, fence) ? VK_SUCCESS : VK_ERROR_UNKNOWN;
+    }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL ImGuiQueuePresent(VkQueue queue, const VkPresentInfoKHR* info)
+    {
+        LH_CORE_ASSERT(queue == VulkanContext::Get().GetGraphicsQueue(), "Unexpected ImGui present queue");
+        return VulkanContext::Get().Present(*info);
+    }
+
+    static PFN_vkVoidFunction LoadImGuiVulkanFunction(const char* name, void* instance)
+    {
+        if (std::strcmp(name, "vkQueueSubmit") == 0)     return reinterpret_cast<PFN_vkVoidFunction>(&ImGuiQueueSubmit);
+        if (std::strcmp(name, "vkQueuePresentKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&ImGuiQueuePresent);
+        return vkGetInstanceProcAddr(static_cast<VkInstance>(instance), name);
+    }
 
     static bool PendingIsPath(const std::string& s)
     {
@@ -219,6 +250,8 @@ namespace Luth
             init_info.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
             init_info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapChainFormat;
 
+            if (!ImGui_ImplVulkan_LoadFunctions(LoadImGuiVulkanFunction, ctx.GetInstance()))
+                LH_LOG(Editor, critical, "ImGui Vulkan backend: missing entry points");
             ImGui_ImplVulkan_Init(&init_info);
             ImGui_ImplVulkan_CreateFontsTexture();
         }
@@ -391,6 +424,9 @@ namespace Luth
             // Update/render detached platform windows.
             if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
                 ImGui::UpdatePlatformWindows();
+                // Detached windows submit here, before the frame's own primaries, and can show a target resized this
+                // frame.
+                if (ImGui::GetPlatformIO().Viewports.Size > 1) VulkanContext::Get().FlushImageInits();
                 ImGui::RenderPlatformWindowsDefault();
             }
 
@@ -574,11 +610,11 @@ namespace Luth
 
         // Check if a model import completed with unresolved or reduced-fidelity textures
         {
-            static fs::path s_LastReportedModel;
+            static u32 s_LastReported = 0;
             const ImportReport& report = ModelImporter::GetLastImportReport();
-            if (report.ModelPath != s_LastReportedModel
+            if (report.Serial != s_LastReported
                 && (report.HasUnresolved() || report.HasDegraded() || report.HasAutoBound())) {
-                s_LastReportedModel = report.ModelPath;
+                s_LastReported = report.Serial;
                 if (report.HasDegraded())
                     LH_LOG(Editor, warn, "Import: {0} texture(s) routed at reduced fidelity (see warnings above)",
                                  report.Degraded.size());
@@ -589,6 +625,8 @@ namespace Luth
                     TextureRemapDialog::Open(report);
             }
         }
+
+        AssetLinksDialog::Draw();
 
         // Draw texture remap modal (no-op when closed)
         TextureRemapDialog::Draw();
@@ -808,22 +846,8 @@ namespace Luth
             // Restore the editor camera to where this scene was last framed.
             RestoreSceneView(sceneUUID);
 
-            // Eagerly kick off loading for all assets referenced by the scene
-            auto view = s_ActiveScene->GetAllEntitiesWith<Component::MeshRenderer>();
-            for (auto entity : view) {
-                const auto& mr = view.get<Component::MeshRenderer>(entity);
-                if (mr.ModelUUID.IsValid())
-                    AssetManager::LoadAsync(mr.ModelUUID);
-                if (mr.MaterialUUID.IsValid()) {
-                    auto mat = std::static_pointer_cast<Material>(
-                        AssetManager::LoadImmediate(mr.MaterialUUID));
-                    if (mat) {
-                        for (const auto& mapInfo : mat->GetTextures())
-                            if (mapInfo.Uuid.IsValid())
-                                AssetManager::LoadAsync(mapInfo.Uuid);
-                    }
-                }
-            }
+            AssetLinks::Load(*s_ActiveScene);
+            AssetLinksDialog::CheckWhenLoaded(path.filename().string());
 
             // Surface a fresher autosave after a crash mid-edit on this scene. Covers auto-load
             // (OnProjectChanged) AND manual File > Open paths.
@@ -1297,6 +1321,8 @@ namespace Luth
                 if (ImGui::MenuItem("Resolve Missing Textures..."))
                     s_ShowTextureRemapDialog = true;
                 if (!hasUnresolved) ImGui::EndDisabled();
+                if (ImGui::MenuItem("Check Scene Links...", nullptr, false, s_ActiveScene != nullptr))
+                    AssetLinksDialog::Open(AssetLinks::Check(*s_ActiveScene));
 
                 ImGui::EndMenu();
             }

@@ -1,5 +1,6 @@
 #include "luthpch.h"
 #include "luth/resources/MetaFile.h"
+#include "luth/resources/AssetDatabase.h"
 
 namespace Luth
 {
@@ -19,6 +20,16 @@ namespace Luth
         return UUID::Invalid();
     }
 
+    UUID MetaFile::Derive(const UUID& owner, const std::string& name)
+    {
+        const std::string key = owner.ToString() + "/" + name;
+        auto fnv = [&](u64 h) {
+            for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
+            return h;
+        };
+        return UUID(fnv(14695981039346656037ull), fnv(0x9E3779B97F4A7C15ull));
+    }
+
     UUID MetaFile::Create(const fs::path& path, AssetType type, UUID minted)
     {
         const auto metaPath = path.string() + ".meta";
@@ -34,6 +45,7 @@ namespace Luth
 
             if (UUID kept = RecoverUUID(metaPath); kept.IsValid())
             {
+                if (AssetDatabase::SourcesReadOnly()) return kept;
                 MetaFile meta(kept);
                 SetDefaultTypeSettings(type, meta);
                 LH_LOG(Assets, warn, "MetaFile: '{}' was unreadable; rewrote it keeping UUID {}", metaPath, kept.ToString());
@@ -42,9 +54,13 @@ namespace Luth
             }
 
             std::error_code ec;
-            fs::rename(metaPath, metaPath + ".bad", ec);
+            if (!AssetDatabase::SourcesReadOnly()) fs::rename(metaPath, metaPath + ".bad", ec);
             LH_LOG(Assets, error, "MetaFile: '{}' has no recoverable UUID; kept as .meta.bad, minting a new one", metaPath);
         }
+
+        // Nothing is written, so a random id would differ every run and leave an orphan artifact behind each time.
+        if (AssetDatabase::SourcesReadOnly())
+            return minted.IsValid() ? minted : Derive(UUID::Invalid(), fs::absolute(path).lexically_normal().generic_string());
 
         const UUID newUuid = minted.IsValid() ? minted : UUID();
         MetaFile meta(newUuid);
@@ -142,6 +158,8 @@ namespace Luth
 
     bool MetaFile::Save(const fs::path& metaPath) const
     {
+        if (AssetDatabase::SourcesReadOnly()) return false;
+
         nlohmann::json json;
         json["version"] = FORMAT_VERSION;
 

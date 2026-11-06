@@ -19,6 +19,8 @@ namespace Luth
         // `minted`: the UUID to give a new sidecar (derived ids keep generated assets stable across fresh imports);
         // invalid = random. An existing sidecar always wins.
         static UUID Create(const fs::path& path, AssetType type, UUID minted = UUID::Invalid());
+        // An id that follows from its owner and a name: FNV-1a over "<owner>/<name>", two seeds for the two halves.
+        static UUID Derive(const UUID& owner, const std::string& name);
         static void SetDefaultTypeSettings(AssetType type, MetaFile& meta);
 
         bool Load(const fs::path& metaPath);

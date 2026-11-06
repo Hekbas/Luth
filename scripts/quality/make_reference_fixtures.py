@@ -515,3 +515,39 @@ ents.append(light(n_ent, 'Lamp', [0.0, 3.0, 14.0], [0.0, 0.0, 0.0], 'pointLight'
                   {"color": [1.0, 0.9, 0.8], "intensity": 4.0, "range": 60.0})); n_ent += 1
 scene('qa_leak_hall', n_scene, ents); n_scene += 1
 print('scene    qa_leak_hall')
+
+# qa_di_shallow (contracts suite): one point light mirrored about the camera over a glossy floor, 11 degrees above it.
+# ReSTIR DI's target carries the GGX factor, ~1e4 at that highlight; its stored irradiance E = I NoL / d^2 must not.
+# Anything that limits target x W dims E there. Closed form: the mean of E over the ROI's pixels.
+SH_I, SH_H, SH_Z, SH_FOV = 5000.0, 0.6, 3.0, 50.0
+sh_pitch = -math.degrees(math.atan2(SH_H, SH_Z))
+shallow = material('qa_di_shallow_floor', n_mat, 0.5, 0.0, 0.15); n_mat += 1
+ents = [camera(n_ent, [0.0, SH_H, SH_Z], [sh_pitch, 0.0, 0.0], SH_FOV),
+        mesh(n_ent + 1, 'Floor', PLANE, shallow, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [12.0, 12.0, 1.0]),
+        light(n_ent + 2, 'Point', [0.0, SH_H, -SH_Z], [0.0, 0.0, 0.0], 'pointLight',
+              {"color": [1.0, 1.0, 1.0], "intensity": SH_I, "range": 1000.0})]
+n_ent += 3
+scene('qa_di_shallow', n_scene, ents); n_scene += 1
+print('scene    qa_di_shallow')
+
+
+def floor_irradiance(roi, w=480, h=360):
+    pr = math.radians(sh_pitch); t = math.tan(math.radians(SH_FOV) * 0.5); total = 0.0; count = 0
+    for y in range(h):
+        for x in range(w):
+            u, v = (x + 0.5) / w, (y + 0.5) / h
+            if ((u - roi[0]) * w / h) ** 2 + (v - roi[1]) ** 2 > roi[2] ** 2:
+                continue
+            sx, sy = (2.0 * u - 1.0) * t * w / h, (1.0 - 2.0 * v) * t
+            d = [sx, math.sin(pr) + sy * math.cos(pr), -math.cos(pr) + sy * math.sin(pr)]
+            k = -SH_H / d[1]
+            to = [-k * d[0], SH_H, -SH_Z - (SH_Z + k * d[2])]
+            total += SH_I * SH_H / sum(c * c for c in to) ** 1.5; count += 1
+    return round(total / count, 4)
+
+
+rois['shallow'] = {}
+for key, roi in (('highlight', [0.5, 0.5, 0.02]), ('beside', [0.2, 0.5, 0.02])):
+    rois['shallow'][key] = {"roi": roi, "irradiance": floor_irradiance(roi)}
+write(os.path.join(FIXDIR, 'qa_contract_rois.json'), rois)
+print('rois     shallow', rois['shallow'])

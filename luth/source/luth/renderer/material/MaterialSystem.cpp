@@ -143,11 +143,10 @@ namespace Luth
 
                 // Refresh GPU data each frame to pick up newly-loaded bindless texture indices.
                 m_Slots[i].material->UpdateGPUData();
-                const GPUMaterialData& data = m_Slots[i].material->GetGPUData();
+                GPUMaterialData data = m_Slots[i].material->UploadData();
+                data.emissive.w *= emissiveScale;   // before the copy: the mapped region is slow to read back
                 u8* dst = static_cast<u8*>(region.mappedPtr) + (i * MATERIAL_SIZE);
                 memcpy(dst, &data, MATERIAL_SIZE);
-                if (emissiveScale != 1.0f)
-                    reinterpret_cast<GPUMaterialData*>(dst)->emissive.w *= emissiveScale;
 
                 // Graph constants fill the parallel param region at the same slot (paramBase = i*MAT_GRAPH_STRIDE).
                 // The region is fresh each frame, so write every graph material; non-graph slots stay untouched.

@@ -80,13 +80,14 @@ namespace Luth
         vkBeginCommandBuffer(recorders.gA,      &beginInfo);
         vkBeginCommandBuffer(recorders.compute, &beginInfo);
         vkBeginCommandBuffer(recorders.gB,      &beginInfo);
+        VulkanContext::Get().RecordImageInits(recorders.gA);
         return recorders;
     }
 
     bool Renderer::RecordGraph(QueueRecorders recorders, RG::RenderGraph& graph, GPUTimerPool* timers)
     {
-        // RG::Execute routes per pass: AsyncCompute -> recorders.compute; Graphics -> recorders.gA (before first
-        // AsyncCompute pass) or recorders.gB (after). Returns true iff any pass routed to compute, so SubmitView
+        // RG::Execute routes per pass: AsyncCompute -> recorders.compute; Graphics -> recorders.gA (before the
+        // split) or recorders.gB (after; a pass writing a Present image is always gB). Returns true iff any pass routed to compute, so SubmitView
         // can skip the compute submit when the graph stayed graphics-only.
         return graph.Execute(recorders, timers);
     }
