@@ -11,7 +11,7 @@ import finite;
 [[vk::binding(2, 0)]] Sampler2D historyPrev;
 [[vk::binding(3, 0)]] Sampler2D sceneDepth;
 [[vk::binding(4, 0)]] Sampler2D reactiveMask;   // transparent coverage
-[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // RG16F: held highlight luma, frames since a sample last hit it
+[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // RG16F: held highlight luma, packed counters
 
 struct PC
 {
@@ -45,10 +45,12 @@ static const float TAAU_FRAME_WEIGHT = 0.785;
 static const float TAAU_STILL_CLIP = 0.2;
 static const float REACTIVE_MAX = 0.9;
 // Highlights: a light thinner than a texel is missing from most frames' samples, and clipping to those frames erases it.
-// Its luma is held for one jitter cycle, after which every sub-pixel position has been tried.
+// Its luma is held for as many frames as it has recently gone unsampled, at most one jitter cycle (every sub-pixel position
+// tried): a light that most frames hit is let go at once when it moves or turns off.
 static const float HIGHLIGHT_ISOLATED = 2.0;   // times the mean of the other 8 samples to count as one
 static const float HIGHLIGHT_STRONG   = 4.0;   // above this the pixel also averages over twice the samples
 static const float HIGHLIGHT_REFRESH  = 0.5;   // share of the held luma that renews it
+static const float HIGHLIGHT_PACK     = 40.0;  // y = gap * 40 + age, exact in fp16 up to a 50-phase cycle
 
 // Screen motion of texel t beyond what the camera explains, in output pixels.
 float ObjectMotion(int2 t, float2 inSize, float2 outSize)
@@ -114,13 +116,16 @@ FOut ResolveJittered(float2 uv)
     const float others = max((sum.x - hi.x) / 8.0, 1e-3);
     float       seen   = hi.x > HIGHLIGHT_ISOLATED * others ? hi.x : 0.0;
     if (seen > 0.0 && (reactive * moved > 0.1 || ObjectMotion(brightest, inSize, outSize) > 0.25)) seen = 0.0;
-    float2 held = float2(seen, 0.0);
+    const float cycle = float(taa.jitterCycle);
+    float2 held = float2(seen, cycle * HIGHLIGHT_PACK);   // a new one gets the benefit of the doubt: a whole cycle
     if (onScreen)
     {
-        const int2   hp   = clamp(int2(prevUv * outSize), int2(0), int2(ow, oh) - 1);   // never filtered: y is a counter
+        const int2   hp   = clamp(int2(prevUv * outSize), int2(0), int2(ow, oh) - 1);   // never filtered: y holds counters
         const float2 prev = highlightPrev.Load(int3(hp, 0)).rg * float2(taa.historyScale * (1.0 - reactive * moved), 1.0);
-        if (seen >= HIGHLIGHT_REFRESH * prev.x)          held = float2(max(seen, prev.x), 0.0);
-        else if (prev.y + 1.0 <= float(taa.jitterCycle)) held = float2(prev.x, prev.y + 1.0);
+        const float  gap  = floor(prev.y / HIGHLIGHT_PACK);          // longest recent run of frames that missed it
+        const float  age  = prev.y - gap * HIGHLIGHT_PACK + 1.0;     // frames since one hit it, this one included
+        if (prev.x > 0.0 && seen >= HIGHLIGHT_REFRESH * prev.x) held = float2(max(seen, prev.x), max(age, gap - 1.0) * HIGHLIGHT_PACK);
+        else if (prev.x > 0.0 && age <= min(gap + 1.0, cycle))  held = float2(prev.x, gap * HIGHLIGHT_PACK + age);
     }
 
     // 4. History, clamped to the neighbourhood's colour bounds; n = samples it holds.
