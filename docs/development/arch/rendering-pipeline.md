@@ -596,6 +596,9 @@ Normative. Code: `subsystems/GeometryCulling.cpp`, `GPUScene.h`,
   always means the side the vertex normals point to. invariant: the same facing in every pass, or the EQUAL depth test
   drops the pixels one pass kept. Rays never cull: the TLAS needs no facing flags, and a single-sided surface seen from
   behind is the one case where the path tracer shows what raster culls.
+- **Mirrored bitangents.** `cross(N, T)` is a pseudovector, so `cross(N, T) * tangent.w` points the wrong way under a
+  negative determinant. The four TBN vertex shaders multiply by `MirrorSign(model)` and `GatherHitGeometry` folds the same
+  sign into `tSign`; no other code may rebuild a world bitangent from the raw `tangent.w`.
 - **Two-pass occlusion** (graphics queue, per view): `CullEarly` flags opaque prepass items visible last frame and in
   the frustum; `DepthPrepassEarly` draws them into a cleared depth; `HzbBuild` reduces it to a max-depth pyramid
   (float buffer, ceil-halved levels, so texel t of level L covers pixels [t << (L+1), (t+1) << (L+1)): conservative

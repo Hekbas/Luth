@@ -216,3 +216,6 @@ Seven more boards run in both tiers under the uniform environment alone: mirrore
 vertex colour, texture encoding, `specularFactor` 0, thin-walled and IOR 1 spheres, the base-colour tint of closed glass
 and Beer-Lambert over block size and node scale. Each gate is a ratio on the board itself or the furnace bound (nothing
 passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs.
+
+`mirror_board.py` reflects whole boards in x: cutout, blend and closed glass in raster, and the normal-map board under its
+sun alone in both tiers. Raster and rays share the bitangent sign, so only the reflected original shows an error there.

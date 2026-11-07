@@ -816,6 +816,20 @@ if ($Suites -contains 'materials') {
         Add-Row 'materials' "mirrored board, $($b.What) (raster)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = a pass ignores the winding flip'
     }
 
+    # The normal-mapped board under its directional light alone: green in the map tilts along the bitangent, which must
+    # reflect with the instance. Raster and rays share that sign, so only the reflected original can show an error.
+    $nm = "$Out\khronos_NormalTangentMirrorTest_mirrored.luth"
+    & python (Join-Path $PSScriptRoot 'mirror_board.py') make (Join-Path $sceneDir 'khronos_NormalTangentMirrorTest.luth') $nm
+    foreach ($mode in 'raster', 'pt') {
+        $margs = $mw + $cam + @('--hdr-exposed', '--set', 'harness.sky=0') + $bt[$mode]
+        $fo = "$Out\mat_bitangent_original_$mode.pfm"; $fm = "$Out\mat_bitangent_mirrored_$mode.pfm"
+        $c1 = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'khronos_NormalTangentMirrorTest.luth')) + $margs + @('--hdr', $fo)) "$Out\mat_bitangent_original_$mode.log"
+        $c2 = Invoke-Shot (@($Project, '--scene', $nm) + $margs + @('--hdr', $fm)) "$Out\mat_bitangent_mirrored_$mode.log"
+        $code = [math]::Max($c1, $c2); $diff = 1.0
+        if ((Test-Path $fo) -and (Test-Path $fm)) { $diff = ((& python (Join-Path $PSScriptRoot 'mirror_board.py') compare $fo $fm) | ConvertFrom-Json).meanBlockDiff }
+        Add-Row 'materials' "mirrored board, normal map ($mode)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = the bitangent ignores a negative determinant'
+    }
+
     # Feature boards lit by the uniform environment alone, so each gate is a ratio on the board or the furnace bound.
     $fc = @{ NegativeScaleTest = '0,0,18.14809,0,0,0,30'; VertexColorTest = '0,0,3.99525,0,0,0,30'; SpecularTest = '0,0,1.72318,0,0,0,30'
              TextureEncodingTest = '0,0,24.79584,0,0,0,30'; TransmissionThinwallTestGrid = '0,0,29.06013,0,0,0,30'

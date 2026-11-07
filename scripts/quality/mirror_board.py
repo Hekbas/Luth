@@ -3,7 +3,8 @@
   python mirror_board.py make <scene.luth> <out.luth>       reflect every root entity in the x = 0 plane
   python mirror_board.py compare <original.pfm> <mirror.pfm> mean relative difference over 8x8 blocks, as JSON
 
-Holds for a camera in the x = 0 plane and lighting symmetric in x (the uniform environment, no sun). Every mirrored instance has a negative determinant, so a pass that ignores the winding flip fails.
+Holds for a camera in the x = 0 plane and an environment symmetric in x (the uniform one); the sun is reflected with the
+board. Every mirrored instance has a negative determinant, so a pass that ignores the winding flip or the bitangent sign fails.
 """
 import json
 import sys
@@ -17,12 +18,14 @@ def make(src, dst):
     with open(src, encoding='utf-8') as f:
         scene = json.load(f)
     for e in scene['entities']:
-        if e.get('parent') or 'directionalLight' in e or 'transform' not in e:
+        if e.get('parent') or 'transform' not in e:
             continue
         t = e['transform']
         # diag(-1,1,1) T R S = T' R' S': the reflection conjugates the rotation, which negates its y and z angles.
         t['rotation'][1] = -t['rotation'][1]
         t['rotation'][2] = -t['rotation'][2]
+        if 'directionalLight' in e:   # a light is a direction: the rotation alone reflects it
+            continue
         t['position'][0] = -t['position'][0]
         t['scale'][0] = -t['scale'][0]
     with open(dst, 'w', encoding='utf-8') as f:

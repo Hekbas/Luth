@@ -39,3 +39,9 @@ public float3x3 NormalMatrix(float4x4 model)
 {
     return transpose(Inverse3x3((float3x3)model));
 }
+
+// cross(N, T) is a pseudovector: a mirroring transform flips it. Not sign(): a flat (zero-scale) object keeps +1.
+public float MirrorSign(float4x4 model)
+{
+    return determinant((float3x3)model) < 0.0 ? -1.0 : 1.0;
+}
