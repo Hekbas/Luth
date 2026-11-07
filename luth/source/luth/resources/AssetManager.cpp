@@ -130,6 +130,7 @@ namespace Luth
 
         const auto& info = AssetDatabase::GetMetadata(handle);
         if (info.Path.empty()) return nullptr;
+        s_LoadFailures.insert(handle);   // until it has loaded
 
         // Ensure the artifact exists (self-import if missing), serialized against any in-flight import
         // of the same UUID so a background ImportDirty and this blocking load never write it twice.
@@ -155,6 +156,7 @@ namespace Luth
             newAsset->Handle = handle; 
             newAsset->LastAccessedTime = Time::GetTime();
             s_Assets[handle] = newAsset; 
+            s_LoadFailures.erase(handle);
         }
         return newAsset;
     }
@@ -238,6 +240,9 @@ namespace Luth
                 std::lock_guard<std::mutex> lock(s_ImportMutex);
                 generation = s_SourceGeneration[handle];
             }
+            // Generations are per process; the stamp also sees a change another process is cooking into the same
+            // Library, where this older artifact could land last under the newer key.
+            const u64 stamp = AssetDatabase::SourceStamp(info.Path, info.Type);
 
             // Catch importer exceptions here: a throw must not unwind across the fiber's asm context-switch
             // boundary (FiberEntryPoint has no catch), which would terminate the process.
@@ -255,8 +260,9 @@ namespace Luth
                 LH_LOG(Assets, error, "Importer threw (unknown) for {0}", info.Path.string());
             }
 
+            const bool sameSource = AssetDatabase::SourceStamp(info.Path, info.Type) == stamp;
             std::lock_guard<std::mutex> lock(s_ImportMutex);
-            if (s_SourceGeneration[handle] == generation) break;
+            if (sameSource && s_SourceGeneration[handle] == generation) break;
             LH_LOG(Assets, info, "AssetManager: {0} changed during its import; cooking again", info.Path.filename().string());
         }
     }
@@ -335,6 +341,23 @@ namespace Luth
     {
         std::lock_guard<std::mutex> lock(s_AssetMutex);
         return s_LoadingAssets.find(handle) != s_LoadingAssets.end();
+    }
+
+    void AssetManager::RefreshDeadMaps()
+    {
+        static u64 s_Database = ~0ull, s_Maps = ~0ull;
+        const u64 database = AssetDatabase::Revision(), maps = Material::MapRevision();
+        if (database == s_Database && maps == s_Maps) return;
+        s_Database = database;
+        s_Maps = maps;
+
+        std::vector<std::shared_ptr<Asset>> materials;
+        {
+            std::lock_guard<std::mutex> lock(s_AssetMutex);
+            for (const auto& [id, asset] : s_Assets)
+                if (asset->GetType() == AssetType::Material) materials.push_back(asset);
+        }
+        for (const auto& m : materials) static_cast<Material*>(m.get())->RefreshDeadEmissiveMap();
     }
 
     bool AssetManager::AnyLoading()
@@ -608,6 +631,9 @@ namespace Luth
                     newAsset->LastAccessedTime = Time::GetTime();
                 }
 
+                if (newAsset) s_LoadFailures.erase(upload.Handle);
+                else          s_LoadFailures.insert(upload.Handle);
+
                 std::shared_ptr<Asset> live;
                 {
                     std::lock_guard<std::mutex> assetLock(s_AssetMutex);
@@ -650,6 +676,8 @@ namespace Luth
             s_UploadQueue.clear();
         }
         for (const auto& asset : inPlace) NotifyReloaded(asset->Handle, asset, asset);
+
+        RefreshDeadMaps();   // last: a material this update loaded must not glow for its first frame
     }
 
     u32 AssetManager::AddReloadListener(ReloadListener fn)

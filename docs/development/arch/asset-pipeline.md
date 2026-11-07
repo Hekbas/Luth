@@ -59,9 +59,12 @@ Per frame (project loaded, main thread, before stage dispatch):
 - **`StartWatching` / `ProcessPendingChanges` / `AddChangeCallback`**: see Change detection
 - **`SuppressNextReimport(uuid)`**: editor self-write; the next Modified event for that asset is skipped
 - **Artifact key**: FNV-1a over the source mtime and size, the `.meta` mtime, and the importer `Version()` when
-  above 1. Project keys persist in `<project>/Library/State.json`. Engine-asset keys are not persisted: `InitEngine`
-  reads no state file, so each boot finds every engine key changed and re-cooks each engine asset that has an
-  importer.
+  above 1. A shader's key also covers the shared modules (`shaders/common`, `shaders/registry`: name, mtime, size),
+  which are imports and not assets, so an edit to any of them re-cooks every shader at the next scan. Keys persist per
+  root, `luth/Library/State.json` and `<project>/Library/State.json`, each holding only its own assets. Files are
+  written tmp + rename (an editor and a capture can share a Library); an unreadable one costs a full cook. The engine
+  file is written only when an engine key changed, and only those keys, so an open editor keeps what a capture cooked. A key is
+  saved before its cook runs: the stale artifact is deleted first, and an absent artifact is dirty whatever its key.
 
 ### MetaFile (`<source>.meta` JSON sidecar)
 ```json
@@ -179,7 +182,8 @@ ready.
   - **Modified**: re-keys; a self-write token (`SuppressNextReimport`) is consumed here and only refreshes the key; an
     unchanged key is ignored; otherwise the artifact is deleted, `RequestReload` is called, the asset is marked dirty,
     and every bake that used it is queued again.
-  - **Deleted**: removes the artifact and the `.meta`, unregisters the UUID.
+  - **Deleted**: removes the artifact and the `.meta`, unregisters the UUID. A file that exists again by then was
+    replaced, not deleted, and is handled as Modified.
 - `.meta`-only edits are not observed (the watcher ignores `.meta`).
 - Change callbacks (`AddChangeCallback`) fire after the batch, outside the database lock (also from `IngestFile`). The
   editor turns them into `AssetChangedSignal` on the MainThread bus; physics stages dirty UUIDs.
@@ -189,8 +193,8 @@ ready.
 
 Importers declare a `Version()` (part of the artifact key when above 1, so a bump re-cooks everything it made) and
 whether they `WritesSourceAssets()` (ModelImporter only: extracted materials, textures and clips, role stamps in other
-textures' metas). All importers are at version 1 today; artifact-format changes are handled by the serializer's version
-check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
+textures' metas). `ShaderImporter` folds the Slang release into its version, so a compiler upgrade re-cooks; the
+others are at version 1. Artifact-format changes are handled by the serializer's version check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
 
 - **Per-UUID token.** `TryBeginImport` / `WaitWhileImporting`: one writer per artifact; a waiter blocks on that asset
   only (workers yield, the main thread spins). Holding the token means the import is running, never merely queued.
@@ -198,7 +202,11 @@ check instead (see Binary Artifact Format). `EnsureImported` is the one gate eve
   cooks off, so no cook reads a `.meta` a model import is about to stamp. `RunSourceWrite` runs non-importer
   source-side work (a rebake) under the same gate.
 - **Source generation.** `s_SourceGeneration` counts source changes per UUID; an import overtaken by a change cooks
-  again (up to 4 attempts), so a stale artifact never survives.
+  again (up to 4 attempts), so a stale artifact never survives. A source stamp taken around the cook (`SourceStamp`)
+  catches the same change when another process sharing the Library sees it first.
+- **Read-only sources.** In a headless capture nothing is written beside the sources (see arch/capture-harness.md);
+  `ImportReport::Deferred` counts what an import still owes; a `.mat` that could not be written counts too, and drops the
+  model's artifact key so the next load imports it again.
 - **Exceptions.** Importer exceptions are caught inside `EnsureImported`: a throw must not unwind across a fiber switch.
 - **Quiesce.** During a project switch or shutdown (`JobSystem::Quiesce`), `DropForQuiesce` drops loads and imports of
   project assets; engine-asset work completes. A dropped import leaves the artifact absent, so the asset is dirty again
@@ -233,7 +241,7 @@ into `<model>_Textures/`), mints the `.meta` (`GetOrCreateUUID`), runs `Import` 
 | **ModelImporter** | .fbx .obj .gltf .glb .dae .blend .md5mesh | Assimp (Triangulate, FlipUVs, JoinIdenticalVertices, LimitBoneWeights, CalcTangentSpace always; GenSmoothNormals unless `import_normals` is off; OptimizeMeshes when `optimize_mesh`), axis correction, extracts embedded textures + materials as side-effect, and skinned clips as `<stem>_Animations/<clip>.anim` (first-import UUID derived from model UUID + clip name). Extracted assets live beside the model and are committed with it. Every mesh then goes through the geometry cook (below). Static models keep their node graph, cameras and lights; skinned models keep the skeleton | `[AssetHeader v8][ModelHeader][MaterialUUIDs][per mesh: name, MeshHeader, vertices, LOD 0 indices, LOD table, coarser indices][Skeleton][Clip UUIDs][Nodes][Cameras][Lights]` |
 | **MaterialImporter** | .mat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
 | **PhysicsMaterialImporter** | .physmat (JSON) | Wraps JSON in artifact | `[AssetHeader][JsonSize][JsonData]` |
-| **ShaderImporter** | .slang | Compiles via the in-process Slang session; stage read from the `[shader("...")]` attribute via reflection (the shared `common/*.slang` include modules have no entry point, so the importer skips them) | `[AssetHeader(v=2)][ShaderHeader{Stage,SpirVSize}][SpirV]` |
+| **ShaderImporter** | .slang | Compiles via the in-process Slang session; stage read from the `[shader("...")]` attribute via reflection (the shared `common/*.slang` include modules have no entry point, so the importer skips them). Engine shaders compile without the open project's generated modules: their artifacts outlive the project, and the runtime reload compiles the material-graph variants | `[AssetHeader(v=2)][ShaderHeader{Stage,SpirVSize}][SpirV]` |
 | **AnimationClipImporter** | .anim | The source is already the binary clip ModelImporter wrote; the re-cook validates and re-serializes it | `[AssetHeader v1][clip]` |
 
 Font, Scene and Environment have no importer. Importers never touch Vulkan. They run wherever `EnsureImported` is
@@ -255,6 +263,20 @@ creation is main thread only.
 
 ### Model import: texture resolution, bakes, side outputs
 
+- **Extracted ids** (`.mat`, `.anim`) derive from the model's id and the file's name (`MetaFile::Derive`), whoever meets
+  the file first: the import, the project scan or the watcher. Losing the files and sidecars therefore gives the same ids
+  back. That holds for files first made this way; one that already had a random id keeps it in its sidecar, and loses it
+  with the sidecar. A file the user moved or renamed keeps its id (a new file in its place gets another), and two models
+  sharing a stem in one folder make the scan fall back to a random id. A `.mat` on disk counts as existing whether or not
+  the database has registered it.
+- **Textures stay in the project.** A source can name files by absolute path (FBX does), and the author's folder may
+  still exist. An id minted there dies with the session, since the project scan never sees the file; the same holds
+  for a project file in a format the scan does not register (`.bmp`, `.jpeg`, `.psd`). `TextureAdopter` finds the project
+  file that stands for it, by content and never by name: the copy whose `.meta` records this source (`adopted_from`, a
+  hash, so no author path is stored), a project texture with the same bytes, else a new copy in `<model>_Textures/`,
+  suffixed when the name is taken and converted to PNG when the format needs it. A recorded copy may be edited and is
+  still found; a source that changed comes in as a new copy. A file that does not decode as an image is never copied,
+  and the search goes on for a usable one by name.
 - **Texture resolution.** `ResolveTexturePath` (`importers/TextureResolver.h`) tries nine strategies, widening from
   exact-local (direct, filename in parent, common sibling dirs, recursive, extension swap, case-insensitive) to
   project-wide (exact filename, stem, fuzzy) through `ProjectTextureIndex`. `ConventionAutoBind` binds textures to a
@@ -262,6 +284,8 @@ creation is main thread only.
 - **Auto-bind rule.** `ConventionAutoBind` never runs on glTF (its bindings are explicit); elsewhere it needs the
   material's name in the texture stem (the model's name stands in only for a single-material model), and every binding
   it makes is listed in `ImportReport::AutoBound`.
+- **Base colour factor.** glTF multiplies it with the map. FBX and Collada connect the map in the colour's place, and a
+  name-bound map was unknown to the source, so both get factor 1. An OBJ `Kd` is kept unless it is black.
 - **glTF material keys.** Factors (multiplied with their maps in the decode), `KHR_materials_ior` -> `ior`,
   `_transmission` + `_volume` -> `transmission`, `thickness`, `thinWalled` (no volume = thin), `attenuation`,
   `_clearcoat` -> `clearcoat`, `clearcoat_roughness`, `_specular` -> `specular` (factor x colour luminance),
@@ -272,7 +296,8 @@ creation is main thread only.
 - **Samplers.** A glTF sampler is stamped into the texture's `.meta` (per-axis wrap, nearest/linear filters) once
   (`sampler_imported`; a later inspector edit survives reimport). Samplers are per image, so an image the source samples
   two ways gets a copy per extra sampler (`<stem>_s<key>` in `<model>_Textures/`).
-- **Report.** `ImportReport` lists unresolved and degraded textures; the editor's remap dialog reads it and re-runs the
+- **Report.** `ImportReport` lists unresolved and degraded textures, and the texture ids any of the model's materials
+  names that no asset has (`DeadId`); the editor's remap dialog reads it and re-runs the
   import with user-picked paths.
 - **Bakes.** `TextureBaker` packs separate roughness + metalness maps into one metal-rough map, or converts
   specular-glossiness to metal-rough. Each bake writes a real PNG beside the model and its recipe (`bake`) into the
@@ -334,7 +359,9 @@ luth/                        ← engine (always available)
 │   ├── shaders/
 │   ├── styles/
 │   └── workspaces/
-├── Library/Artifacts/       ← engine artifacts keyed by UUID
+├── Library/
+│   ├── Artifacts/           ← engine artifacts keyed by UUID
+│   └── State.json           ← engine artifact key map
 └── source/                  ← engine source code
 
 <project>/                   ← user project (loaded via ProjectLauncher)

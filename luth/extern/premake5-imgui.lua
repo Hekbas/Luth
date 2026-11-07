@@ -27,7 +27,8 @@ project "imgui"
 	}
 
 	-- Item hooks for the editor control channel (luth/core/ImGuiItemHooks.h); must match every includer.
-	defines { "IMGUI_ENABLE_TEST_ENGINE" }
+	-- NO_PROTOTYPES makes the Vulkan backend take its entry points from Editor.cpp, which routes queue access.
+	defines { "IMGUI_ENABLE_TEST_ENGINE", "IMGUI_IMPL_VULKAN_NO_PROTOTYPES" }
 
 	includedirs
 	{

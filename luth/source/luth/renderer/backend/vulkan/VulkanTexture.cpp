@@ -105,9 +105,10 @@ namespace Luth
     }
 
     VKTexture::VKTexture(u32 width, u32 height, TextureFormat format, u32 arrayLayers,
-                         VkImageCreateFlags createFlags, u32 mipLevels, VkImageUsageFlags extraUsage)
+                         VkImageCreateFlags createFlags, u32 mipLevels, VkImageUsageFlags extraUsage, bool crossQueue)
         : m_Width(width), m_Height(height), m_Format(format),
-          m_ArrayLayers(arrayLayers), m_CreateFlags(createFlags), m_MipLevels(mipLevels), m_ExtraUsage(extraUsage)
+          m_ArrayLayers(arrayLayers), m_CreateFlags(createFlags), m_MipLevels(mipLevels), m_ExtraUsage(extraUsage),
+          m_CrossQueue(crossQueue)
     {
         CreateImage(nullptr);
         CreateViewAndSampler();
@@ -125,6 +126,7 @@ namespace Luth
         TextureBudget::Release(m_BudgetBytes);
         // Must precede image/view/sampler teardown so the pump cannot deref freed handles.
         UploadContext::Get().CancelPendingBind(m_ImageView);
+        VulkanContext::Get().CancelImageInit(m_Image);
 
         // The slot is released with the view, once no in-flight frame can sample it: an immediate release let
         // the next bind reissue it (newest first) under frames still reading the old texture. Sentinel-safe.
@@ -214,9 +216,11 @@ namespace Luth
 
         if (isDepth)
         {
-            // TRANSFER_SRC so the frame debugger can vkCmdCopyImage depth attachments into capture archives.
+            // TRANSFER_SRC so the frame debugger can vkCmdCopyImage depth attachments into capture archives,
+            // TRANSFER_DST for the clear at creation.
             imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                             | VK_IMAGE_USAGE_SAMPLED_BIT
+                            | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                             | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         }
         else if (isVolume)
@@ -247,14 +251,13 @@ namespace Luth
         //   * STORAGE_BIT: typical compute outputs (GTAO chain, future cluster textures) read on graphics-B.
         //   * DEPTH_STENCIL_ATTACHMENT_BIT + SAMPLED_BIT: depth textures sampled by compute (SceneDepth ->
         //     GTAODepthPrefilter). Depth has no DCC so CONCURRENT is overhead-free.
-        // Color-only RTs (RGBA16F SceneColor, LDR output) stay EXCLUSIVE to preserve AMD DCC. Compute never
-        // reads them; only graphics post-process samples them.
+        //   * crossQueue: color targets the async passes read (slim G-buffer).
+        //   * Uploaded textures: written on the transfer or graphics queue, sampled by raster and by RT shading.
+        // Other color RTs (SceneColor, LDR output) stay EXCLUSIVE to preserve AMD DCC; only graphics reads them.
         const bool isStorage  = (imageInfo.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
         const bool isSampledDepth = (imageInfo.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
                                  && (imageInfo.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0;
-        // Pre-baked uploads (BCn, explicit-size tables) run on the transfer queue then sample on graphics;
-        // CONCURRENT makes that cross-family access well-defined (free for BC: no DCC to preserve).
-        if (isStorage || isSampledDepth || isCompressed || m_UploadBytes > 0)
+        if (isStorage || isSampledDepth || isCompressed || data || m_CrossQueue)
             VulkanContext::Get().ApplyConcurrentSharing(imageInfo);
 
         m_Allocation = VulkanAllocator::AllocateImage(imageInfo, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, m_Image);
@@ -297,37 +300,53 @@ namespace Luth
         }
         else
         {
-            // No data (render target / shadow map): transition to a suitable initial layout.
-            // Color render targets -> SHADER_READ_ONLY_OPTIMAL (will be transitioned by RG as needed)
-            // Depth textures -> DEPTH_STENCIL_READ_ONLY_OPTIMAL (will be transitioned by RG as needed)
+            // No data (render target): clear, then leave in the read-only layout the RG imports assume. Entering it
+            // straight from UNDEFINED would offer undefined texels to the first reader. Color 0, depth 1 (far).
             VkImageAspectFlags aspect = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
             VkImageLayout newLayout = isDepth
                 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            VkPipelineStageFlags dstStage = isDepth
-                ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-            VkAccessFlags dstAccess = isDepth
-                ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                : VK_ACCESS_SHADER_READ_BIT;
+            VkAccessFlags dstAccess = VK_ACCESS_SHADER_READ_BIT;
+            if (isDepth) dstAccess |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
 
-            VulkanContext::Get().ImmediateSubmit([&](VkCommandBuffer cmd) {
+            VulkanContext::Get().DeferImageInit(m_Image, [image = m_Image, isDepth, aspect, newLayout, dstAccess,
+                                                          mips = m_MipLevels, layers = m_ArrayLayers](VkCommandBuffer cmd) {
                 VkImageMemoryBarrier barrier{};
                 barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-                barrier.newLayout = newLayout;
+                barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.image = m_Image;
+                barrier.image = image;
                 barrier.subresourceRange.aspectMask = aspect;
                 barrier.subresourceRange.baseMipLevel = 0;
-                barrier.subresourceRange.levelCount = m_MipLevels;
+                barrier.subresourceRange.levelCount = mips;
                 barrier.subresourceRange.baseArrayLayer = 0;
-                barrier.subresourceRange.layerCount = m_ArrayLayers;
+                barrier.subresourceRange.layerCount = layers;
                 barrier.srcAccessMask = 0;
-                barrier.dstAccessMask = dstAccess;
+                barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &barrier);
 
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStage,
+                if (isDepth)
+                {
+                    const VkClearDepthStencilValue farDepth{ 1.0f, 0 };
+                    vkCmdClearDepthStencilImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &farDepth, 1,
+                        &barrier.subresourceRange);
+                }
+                else
+                {
+                    const VkClearColorValue zero{};
+                    vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1,
+                        &barrier.subresourceRange);
+                }
+
+                barrier.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                barrier.newLayout     = newLayout;
+                barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                barrier.dstAccessMask = dstAccess;
+                // Every stage: the first use is a later command of the same primary, in a stage unknown here.
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     0, 0, nullptr, 0, nullptr, 1, &barrier);
             });
         }

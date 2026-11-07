@@ -23,7 +23,7 @@
 - Frame pacing uses timeline semaphores only: `AcquireImage` (main thread) block-waits the retiring slot's last
   graphics and compute values (CPU backpressure), then polls `IsFrameComplete` for the reclaim sweep.
   `VulkanContext::ImmediateSubmit` (fence wait, `vkWaitForFences`) is a documented deviation reserved for off-frame
-  work: IBL/sky bakes, frame-debugger captures, one-time layout transitions of data-less textures (see
+  work on the main thread: IBL/sky bakes, picking, captures, init (see
   multi-queue.md "Blocking submit paths").
 - At acquire, every consumer frame the GPU has finished frees its tag on both tagged heaps, and the slot's deletion
   queue is flushed. see memory.md
@@ -94,8 +94,8 @@ registry, so there is no shared mutable state to lock.
 
 Present runs one render stage late. The last view's `SubmitView` parks the frame's image
 (`VulkanSwapchain::QueuePresent`); the next render stage issues it from its first `SubmitView`, right before that
-frame's first submit (`FlushPendingPresent`). On the NVIDIA/Windows path `vkQueuePresentKHR` blocks the calling
-thread until every GPU submission queued ahead of it has finished, on any queue, a second present queue included.
+frame's first submit (`FlushPendingPresent`). On the NVIDIA/Windows path `vkQueuePresentKHR` usually blocks the
+calling thread until every GPU submission queued ahead of it has finished, on any queue, a second present queue included.
 Presented right after its own submit, it held the render stage for the frame's whole GPU time and the GPU sat idle
 while the next frame recorded (wall = CPU record + GPU). Issued before the next submit, it blocks only until the
 previous frame retires, so the recording has already overlapped that frame. Presenting after the next submit (from
@@ -111,6 +111,11 @@ previous frame retires, so the recording has already overlapped that frame. Pres
 - Known limit: a popped-out editor window (ImGui viewport) has its own swapchain and presents on the same queue from
   `Editor::EndFrame`. That present blocks the main thread until the queued GPU work retires, which cancels the gain
   while such a window is open.
+- **Present is not a synchronisation point.** Whether it blocks is up to the driver and the desktop: the same build on the
+  same machine spent 33 ms in it in one hour and 0.2 ms in the next. When it returns at once, frame N is submitted while
+  N-1 still runs and only the semaphores order the two, with `--present-sync` as well. Cross-frame ordering must come
+  from the timelines (see multi-queue.md "Per-view 3-submit topology"), and a clean run under `--present-sync` does not
+  prove that a missing dependency is the fault.
 - Latency: when the CPU is the bottleneck, a finished frame waits for the next frame's recording before it is
   handed to the presentation engine.
 

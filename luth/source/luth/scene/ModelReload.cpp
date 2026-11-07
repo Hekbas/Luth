@@ -32,15 +32,6 @@ namespace Luth::ModelReload
             return keys;
         }
 
-        UUID DefaultMaterial(const Model& m, u32 mesh)
-        {
-            const auto& meshes = m.GetCachedModelInfo().Meshes;
-            const auto& materials = m.GetMaterials();
-            if (mesh >= meshes.size()) return UUID::Invalid();
-            const u32 slot = meshes[mesh].MaterialIndex;
-            return slot < materials.size() ? materials[slot] : UUID::Invalid();
-        }
-
         // The content-less single-child root Scene::InstantiateModel folds away (no entity stands for it).
         i32 SkippedRoot(const std::vector<ModelNode>& nodes)
         {
@@ -206,6 +197,15 @@ namespace Luth::ModelReload
             while (Entity p = e.GetParent()) e = p;
             return e;
         }
+    }
+
+    UUID DefaultMaterial(const Model& m, u32 mesh)
+    {
+        const auto& meshes = m.GetCachedModelInfo().Meshes;
+        const auto& materials = m.GetMaterials();
+        if (mesh >= meshes.size()) return UUID::Invalid();
+        const u32 slot = meshes[mesh].MaterialIndex;
+        return slot < materials.size() ? materials[slot] : UUID::Invalid();
     }
 
     std::vector<i32> MapMeshes(const std::vector<std::string>& prev, const std::vector<std::string>& next)

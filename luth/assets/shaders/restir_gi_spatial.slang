@@ -7,6 +7,7 @@
 // filter then resets outlier reservoirs before the store (main has NO early returns: its barriers need
 // every thread). AsyncCompute; shade reads b6. see arch/rendering-pipeline.md
 import globals;
+import gbuffer_texel;
 import restir_common;        // OctDecode / PcgHash / RandFromSeed
 import restir_gi_common;     // GIReservoir + GiTargetFunction + Jacobian
 import material;
@@ -35,10 +36,7 @@ struct PC
 
 int2 GiGuide(int2 p)
 {
-    if (pc.gbufferScale == 1) return p;
-    float2 uv   = (float2(p) + 0.5) / float2(pc.dispatchW, pc.dispatchH);
-    int2   full = int2(ubo.viewportSize);
-    return clamp(int2(uv * float2(full)), int2(0), full - int2(1));
+    return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
 static const uint GI_MAX_DOMAINS = 9u;   // canonical + up to 8 neighbours (BASIC denominator records)
@@ -92,7 +90,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
     {
         depth     = u_SceneDepth.Load(int3(GiGuide(pixel), 0)).r;
         canonical = inRes[flatIdx];
-        canonical.W = GiFiniteW(canonical.W);
+        canonical.W = FiniteW(canonical.W);
     }
     bool alive = inBounds && depth < 1.0;   // sky passes canonical through unfiltered
 
@@ -157,7 +155,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
 
             uint qFlat = uint(q.y) * uint(size.x) + uint(q.x);
             GIReservoir nr = inRes[qFlat];
-            nr.W = GiFiniteW(nr.W);
+            nr.W = FiniteW(nr.W);
             if (nr.M == 0u) continue;   // gate on confidence only (RTXDI): a zero-W neighbour still owes its M to piSum
 
             float2 qUv      = (float2(q) + 0.5) / float2(size);
@@ -194,7 +192,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             piSum += ps * float(domM[d]);
             if (int(d) == selDomain) selPi = ps;
         }
-        c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u) ? GiBasicW(c.wSum, selPi, selTgt, piSum) : 0.0;
+        c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u) ? BasicW(c.wSum, selPi, selTgt, piSum) : 0.0;
 
         // Final visibility receiver -> selected sample, folded MULTIPLICATIVELY into W before this reservoir
         // becomes next frame's history (never into the BASIC denominator: that breaks the partition of unity).

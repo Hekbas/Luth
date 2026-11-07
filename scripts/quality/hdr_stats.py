@@ -4,6 +4,8 @@
                                                         the same convention as LuthShot --roi)
   python hdr_stats.py --compare <test> <ref>           relMSE / max rel err / mean-lum ratio, same
                                                         definitions as LuthShot's ImageMetrics (k_RelEps)
+  python hdr_stats.py --peak <file> <limit>            brightest channel value, and pixels above the limit (or
+                                                        not finite)
 
 Prints one JSON object: {"width", "height", "rois": [{"roi", "meanLum", "meanRgb", "pixels"}]}. Luminance is
 Rec.709. Used by reference.ps1 where one capture is scored over several regions (grey-patch stripes).
@@ -88,6 +90,12 @@ def compare(test, ref, eps):
 if __name__ == '__main__':
     if sys.argv[1] == '--compare':
         print(json.dumps(compare(read_hdr(sys.argv[2]), read_hdr(sys.argv[3]), EPS)))
+        sys.exit(0)
+    if sys.argv[1] == '--peak':
+        img = read_hdr(sys.argv[2])
+        finite = np.isfinite(img)
+        print(json.dumps({"max": float(img[finite].max()),
+                          "over": int(((img > float(sys.argv[3])) | ~finite).any(axis=2).sum())}))
         sys.exit(0)
     img = read_hdr(sys.argv[1])
     print(json.dumps({"width": img.shape[1], "height": img.shape[0],

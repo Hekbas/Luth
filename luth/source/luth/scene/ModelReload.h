@@ -28,6 +28,9 @@ namespace Luth
         // True when a reload changed the model's mesh list (names or order), so Apply has renderers to move.
         bool ChangesMeshes(const Model& prev, const Model& next);
 
+        // The material the model itself gives this mesh; invalid past its meshes.
+        UUID DefaultMaterial(const Model& m, u32 mesh);
+
         struct Result
         {
             u32 remapped = 0;   // renderers moved to another index

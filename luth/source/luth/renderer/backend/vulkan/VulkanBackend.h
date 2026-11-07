@@ -38,9 +38,9 @@ namespace Luth
         CommandAllocatorPool& GetComputeCommandAllocatorPool(u32 frameIndex) { return *m_ComputeCommandAllocatorPools[frameIndex % MAX_FRAMES_IN_FLIGHT]; }
 
         // Per-view x per-frame primary cmd buffer access. viewSlot in [0, MAX_VIEWS_PER_FRAME). gA = graphics work
-        // before first AsyncCompute pass; compute = AsyncCompute passes; gB = graphics work after. Each view
+        // before the split, compute = AsyncCompute passes, gB = graphics work after (see QueueRecorders). Each view
         // owns its own triplet so cross-queue semaphores at submit boundaries sequence view K -> view K+1 for
-        // shared resources (m_ShadowMap, IBL maps). See arch/multi-queue.md.
+        // shared resources (the TLAS, IBL maps). See arch/multi-queue.md.
         VkCommandBuffer GetGraphicsAPrimary(u64 frameIndex, u32 viewSlot) const { return m_GAPrimaries     [frameIndex % MAX_FRAMES_IN_FLIGHT][viewSlot]; }
         VkCommandBuffer GetComputePrimary  (u64 frameIndex, u32 viewSlot) const { return m_ComputePrimaries[frameIndex % MAX_FRAMES_IN_FLIGHT][viewSlot]; }
         VkCommandBuffer GetGraphicsBPrimary(u64 frameIndex, u32 viewSlot) const { return m_GBPrimaries     [frameIndex % MAX_FRAMES_IN_FLIGHT][viewSlot]; }

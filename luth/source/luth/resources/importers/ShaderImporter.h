@@ -22,5 +22,6 @@ namespace Luth
     {
     public:
         bool Import(const std::filesystem::path& source, const std::filesystem::path& destination) override;
+        u32  Version() const override;   // follows the Slang release too
     };
 }

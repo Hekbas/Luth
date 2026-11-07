@@ -109,6 +109,8 @@ alpha + segment count). Default-constructed in a runtime build (no camera, empty
 
 **Frame integration:** `App::Run()` calls `EditorHooks::Get()->BeginFrame()`, then `OnUpdate()` (app override), then `EditorHooks::Get()->Render()` and `EndFrame()`. The hook impl forwards each to the corresponding `Editor::*` static. ImGui draw data is consumed by `RenderPipeline::AddImGuiPass()` in the render graph. `ImGui::UpdatePlatformWindows` / `RenderPlatformWindowsDefault` run inside `Editor::EndFrame` when viewports are enabled.
 
+**ImGui Vulkan entry points:** the `imgui` project is built with `IMGUI_IMPL_VULKAN_NO_PROTOTYPES`, so the backend takes its Vulkan functions from `LoadImGuiVulkanFunction` (`Editor.cpp`). Two are replaced: `vkQueueSubmit` and `vkQueuePresentKHR` go through `VulkanContext::Submit` / `Present`, because popped-out windows use the engine's graphics queue and must take its mutex. The backend's `vkQueueWaitIdle` / `vkDeviceWaitIdle` (window resize, close, shutdown) still bypass it; they run on the main thread while no stage is submitting. The submit also widens the acquire wait to `ALL_COMMANDS`: the pinned 1.91.8 backend transitions a popped-out window's image from `TOP_OF_PIPE`, which its `COLOR_ATTACHMENT_OUTPUT` wait does not gate. Upstream has since changed the barrier; after an ImGui upgrade the widening can go, the mutex routing must stay.
+
 ## Widget library (`luthien/widgets/`)
 
 `Luth::UI` wrappers over ImGui, umbrella include `widgets/Widgets.h`. Panels prefer these over raw ImGui.
@@ -399,7 +401,14 @@ Every panel derives from `Panel` (`Editor.h`) and splits its frame into a worker
 - Top-right search filters rows across all sections
 - Commits trigger `SaveSettings` + `ApplyPersistence` so camera/skybox propagate live
 
+### AssetLinksDialog: Missing Assets
+- Modal when a scene opens with ids no asset has (see arch/scene-ecs.md "Asset links"); Assets > Check Scene Links
+  opens it on demand
+- "Relink Materials" gives every renderer with a dead material its model's own one (`MaterialRelinkCommand`, undoable)
+
 ### TextureRemapDialog: Asset Import Helper
-- Modal triggered by `ImportReport` when texture discovery finds ambiguous candidates
+- Modal triggered by `ImportReport` when textures stay unresolved, texture ids a kept material names but no asset has
+  included; every import publishes a new report (`Serial`), so a second import of one model shows again
+- A file picked outside the project is copied into `<model>_Textures/`
 - Per-texture combo of detected candidates + browse fallback
 - Commits write to the model's `.meta` and trigger a reimport

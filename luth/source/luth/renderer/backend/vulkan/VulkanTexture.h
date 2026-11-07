@@ -19,9 +19,10 @@ namespace Luth
         // Pre-baked compressed (BCn) constructor: data = full concatenated mip chain (sizeBytes), mipLevels stored.
         VKTexture(u32 width, u32 height, TextureFormat format, const void* data, u64 sizeBytes,
                   u32 mipLevels, const TextureSettings& settings);
-        // Cubemap / storage image constructor (no data upload; filled via compute or blit)
-        VKTexture(u32 width, u32 height, TextureFormat format, u32 arrayLayers,
-                  VkImageCreateFlags createFlags, u32 mipLevels, VkImageUsageFlags extraUsage = 0);
+        // Cubemap / storage / render target constructor (no data upload; filled via compute, blit or attachment).
+        // crossQueue: a color target that async compute reads. Storage and depth images are always shared.
+        VKTexture(u32 width, u32 height, TextureFormat format, u32 arrayLayers, VkImageCreateFlags createFlags,
+                  u32 mipLevels, VkImageUsageFlags extraUsage = 0, bool crossQueue = false);
         // 3D storage image (no data upload; filled via compute). Sampler is null; the consumer
         // subsystem provides its own (volumetrics wants linear-clamp, not bindless anisotropic).
         VKTexture(u32 width, u32 height, u32 depth, TextureFormat format, VkImageUsageFlags extraUsage = 0);
@@ -88,6 +89,7 @@ namespace Luth
         u64 m_BudgetBytes = 0; // bytes reserved in TextureBudget (asset textures); released with the texture
         VkImageCreateFlags m_CreateFlags = 0;
         VkImageUsageFlags m_ExtraUsage = 0;
+        bool m_CrossQueue = false;
 
         VkImage m_Image = VK_NULL_HANDLE;
         VmaAllocation m_Allocation = nullptr;
