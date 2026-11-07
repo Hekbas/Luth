@@ -1509,6 +1509,22 @@ if ($Suites -contains 'reconstruct') {
     Add-Row 'reconstruct' 'reactive mask off: refracted bars ghost (control)' 'ghost frames' $rf.off.f '>=2' (Status-For $rf.off.code ($rf.off.f -ge 2))
     Add-Row 'reconstruct' 'reactive mask on' 'ghost frames' $rf.on.f '<= half of off' (Status-For $rf.on.code ($null -ne $rf.on.f -and 2 * $rf.on.f -le $rf.off.f))
 
+    # A light about a pixel and a half wide crosses a black wall at 1.5 px a frame: none of it may stay behind.
+    $mvScene = Join-Path $sceneDir 'qa_moving_light.luth'
+    $walk = @(); for ($i = 4; $i -lt 44; $i++) { $walk += @('--seq-event', ("{0}:warp:Light,{1},1,0" -f $i, (-1.0 + 0.02 * ($i - 3)).ToString('0.####', [cultureinfo]::InvariantCulture))) }
+    $focal = ($rh / 2) / [math]::Tan(20 * [math]::PI / 180)
+    foreach ($v in @(@{ N = 'Native'; A = @() }, @{ N = 'Quality'; A = @('--set', 'upscaler.preset=1') }, @{ N = 'Performance'; A = @('--set', 'upscaler.preset=3') },
+                     @{ N = 'control: history unclamped'; A = @('--set', 'harness.taaNoClip=1'); Ctl = $true })) {
+        $dir = Join-Path $rDir "trail.$($v.N.Split(':')[0])"
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $c = Invoke-Shot (@($Project, '--scene', $mvScene, '--width', "$rw", '--height', "$rh", '--frames', '32', '--seq-frames', '48', '--seq-post-taa',
+                            '--seq-dump', $dir, '--set', 'renderMode=0', '--set', 'harness.emissive=30', '--sequence', "$dir\seq.json") + $walk + $v.A) "$dir\run.log"
+        $j = (& python (Join-Path $PSScriptRoot 'trail.py') $dir 4 43 -1.0 0.02 $focal) | ConvertFrom-Json
+        $ok = $null -ne $j -and $j.energy -gt 0 -and $(if ($v.Ctl) { $j.worst -ge 0.2 } else { $j.worst -le 0.02 })
+        Add-Row 'reconstruct' "moving light, $($v.N)" 'energy left behind, worst frame' $(if ($j) { [math]::Round($j.worst, 4) }) $(if ($v.Ctl) { '>=0.2' } else { '<=0.02' }) (Status-For $c $ok)
+    }
+
     # The kernel and the upscale against a frozen 64-phase accumulation at the output extent (same scene, TAA off).
     $views = @(@{ Name = 'smoke_helmet'; Proj = $Project; Path = $helmet })
     if (Test-Path $TestProject) { foreach ($s in $scenes) { $views += @{ Name = $s.Name; Proj = $TestProject; Path = (Join-Path $testScenes $s.Scene) } } }
@@ -1527,6 +1543,25 @@ if ($Suites -contains 'reconstruct') {
         Add-Row 'reconstruct' "$($s.Name): Native, Jittered vs accumulation" 'relMSE' $r.jittered.mse ("<= Legacy's {0:E2}" -f $r.legacy.mse) `
             (Status-For $r.jittered.code ($null -ne $r.jittered.mse -and $r.jittered.mse -le $r.legacy.mse)) ("CoV {0:N4}, Legacy {1:N4}" -f $r.jittered.cov, $r.legacy.cov)
         Add-Row 'reconstruct' "$($s.Name): Quality vs accumulation" 'relMSE' $r.quality.mse '<=0.02' (Status-For $r.quality.code ($null -ne $r.quality.mse -and $r.quality.mse -le 0.02))
+        # Energy: what the resolve puts out against what it was given, frame means over two jitter cycles. Against its own
+        # input, because lighting itself shifts a little with the internal extent; that shift is the second number.
+        foreach ($e in @(@{ N = 'jittered'; L = 'Native'; A = @(); Cyc = 16 }, @{ N = 'quality'; L = 'Quality'; A = @('--set', 'upscaler.preset=1'); Cyc = 36 })) {
+            $f = "$rDir\$($s.Name).$($e.N).in"
+            $c = Invoke-Shot ($base + $e.A + @('--sequence', "$f.json", '--seq-frames', '60')) "$f.log"
+            $in = Read-Json "$f.json"; $post = Read-Json "$rDir\$($s.Name).$($e.N).seq.json"
+            $mi = if ($in) { ($in.frames | Select-Object -Last $e.Cyc | Measure-Object -Average).Average }
+            $mo = if ($post) { ($post.frames | Select-Object -Last $e.Cyc | Measure-Object -Average).Average }
+            $x = if ($mi) { [math]::Round($mo / $mi, 4) } else { $null }
+            $m = Read-Json "$rDir\$($s.Name).$($e.N).json"
+            Add-Row 'reconstruct' "$($s.Name): $($e.L) energy" 'mean out / in' $x '1 +/- 0.03' (Status-For ([math]::Max($c, $r[$e.N].code)) ($null -ne $x -and [math]::Abs($x - 1) -le 0.03)) `
+                $(if ($m) { 'final frame vs accumulation {0:N4}' -f $m.meanLumRatio })
+            if ($s.Name -like 'Dimitrescu*' -and $e.N -eq 'quality') {
+                $c = Invoke-Shot ($base + $e.A + @('--set', 'harness.taaNoHold=1', '--seq-post-taa', '--sequence', "$f.ctl.json", '--seq-frames', '60')) "$f.ctl.log"
+                $ctl = Read-Json "$f.ctl.json"
+                $y = if ($ctl -and $mi) { [math]::Round(($ctl.frames | Select-Object -Last $e.Cyc | Measure-Object -Average).Average / $mi, 4) } else { $null }
+                Add-Row 'reconstruct' "$($s.Name): Quality energy control, no highlight hold" 'mean out / in' $y '<0.95' (Status-For $c ($null -ne $y -and $y -lt 0.95))
+            }
+        }
         Add-Row 'reconstruct' "$($s.Name): Quality flicker" 'post-TAA CoV / Native' $(if ($r.jittered.cov) { [math]::Round($r.quality.cov / $r.jittered.cov, 3) }) '<=1.25' `
             (Status-For $r.quality.code ($r.quality.cov -le 1.25 * $r.jittered.cov))
     }

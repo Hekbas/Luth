@@ -318,6 +318,15 @@ for i in range(24):
 scene('qa_glass_motion', 0x40, ents)
 rois['qa_glass_motion'] = {"glass": view_project([-0.75, 1.0, 0.0]) + [0.12]}
 
+# qa_moving_light: an emissive cube about a pixel and a half wide in front of a black wall. The reconstruct suite walks it
+# along +x (trail.py projects the same path): whatever it leaves behind is history that outlived the light.
+scene('qa_moving_light', 0x41, [
+    entity(0x440, 'Camera', CAM_V, [PITCH_V, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+           {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+            "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V}),
+    mesh(0x441, 'Wall', PLANE, bars[0], [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [6.0, 4.0, 1.0]),
+    mesh(0x442, 'Light', CUBE, bars[1], [-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.01, 0.01, 0.01])])
+
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')
 for k, v in expect.items():

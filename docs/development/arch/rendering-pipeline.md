@@ -533,8 +533,14 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   3x3 internal samples is weighted by its distance to the output pixel. The weight sum is the frame's confidence: the
   history alpha accumulates it and the blend is per sample, capped at `0.785 / taaTemporalAlpha`. Pixels with little
   history are filled by a wider spatial kernel. The jitter cycle is `ceil(8 (out / in)^2)`, so an output pixel sees 8
-  samples per cycle at every preset. `Legacy` is the constant-alpha Blackman-Harris resolve; it exists for regression and
+  samples per cycle at every preset. The history is clamped to the 3x3 bounds per channel (a ray towards the box centre
+  brightens a saturated highlight) and the blend is linear, so the resolve keeps the mean of its input. `Legacy` is the constant-alpha Blackman-Harris resolve; it exists for regression and
   only at Native.
+- **Held highlights.** A light thinner than an internal texel is missing from most frames, and clamping to those frames
+  erases it. `taaHighlight` (RG16F, output extent, ping-pong with the history) keeps the luma of an isolated bright sample
+  and the longest recent run of frames that missed it; the clamp lets history up to that luma through for as long, at most
+  one jitter cycle. Moving objects (motion the camera pair does not explain) and moving refractions never hold one, so a
+  light leaves no trail. `harness.taaNoHold` is the negative control.
 - **Reactive mask.** The transparent tier writes coverage `1 - prod(1 - a)` to an R8 target (third attachment of the sorted
   pass and of the OIT resolve). Where the surface moves or the clip fires, TAAU drops that share of the history (cap 0.9):
   refracted content does not follow the glass's motion vectors.
@@ -863,7 +869,7 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Slim G-buffer | normal RG16F + rough R8 + motion RG16F + matID R16U + SurfaceF0 RGBA8 sRGB ≈ 31 MB |
 | HDR sceneColor | RGBA16F ≈ 16.6 MB |
 | Volumetric froxel volume | 160×90×128 RGBA16F, 14.7 MB per atlas × 3 (raw/integrated, history A/B) ≈ 44 MB, per view |
-| TAA / TAAU history | RGBA16F A/B ping-pong at the output extent, per view ≈ 33 MB |
+| TAA / TAAU history | RGBA16F A/B + held highlights RG16F A/B at the output extent, per view ≈ 50 MB |
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
 | OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |
 | ReSTIR DI/GI reservoirs | device-local Garlic scratch + spatial/history (DI reservoir 36 B/px, GI reservoir 64 B/px), per view |
