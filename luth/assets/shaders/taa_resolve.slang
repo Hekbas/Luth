@@ -11,7 +11,7 @@ import finite;
 [[vk::binding(2, 0)]] Sampler2D historyPrev;
 [[vk::binding(3, 0)]] Sampler2D sceneDepth;
 [[vk::binding(4, 0)]] Sampler2D reactiveMask;   // transparent coverage
-[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // RG16F: held highlight luma, packed counters
+[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // RG16F: held highlight luma, packed counters (< 0: an object moves here)
 
 struct PC
 {
@@ -45,12 +45,13 @@ static const float TAAU_FRAME_WEIGHT = 0.785;
 static const float TAAU_STILL_CLIP = 0.2;
 static const float REACTIVE_MAX = 0.9;
 // Highlights: a light thinner than a texel is missing from most frames' samples, and clipping to those frames erases it.
-// Its luma is held for as many frames as it has recently gone unsampled, at most one jitter cycle (every sub-pixel position
+// Its luma is held for as long as it has recently gone unsampled, at most one jitter cycle (every sub-pixel position
 // tried): a light that most frames hit is let go at once when it moves or turns off.
 static const float HIGHLIGHT_ISOLATED = 2.0;   // times the mean of the other 8 samples to count as one
 static const float HIGHLIGHT_STRONG   = 4.0;   // above this the pixel also averages over twice the samples
 static const float HIGHLIGHT_REFRESH  = 0.5;   // share of the held luma that renews it
-static const float HIGHLIGHT_PACK     = 40.0;  // y = gap * 40 + age, exact in fp16 up to a 50-phase cycle
+static const float HIGHLIGHT_PACK     = 40.0;  // counters = gap * 40 + age, exact in fp16 up to a 50-phase cycle
+static const float OBJECT_MOVES       = 0.25;  // output pixels a frame
 
 // Screen motion of texel t beyond what the camera explains, in output pixels.
 float ObjectMotion(int2 t, float2 inSize, float2 outSize)
@@ -115,18 +116,24 @@ FOut ResolveJittered(float2 uv)
     // 3. The held highlight. Moving objects and moving refractions never hold one: it would trail behind them.
     const float others = max((sum.x - hi.x) / 8.0, 1e-3);
     float       seen   = hi.x > HIGHLIGHT_ISOLATED * others ? hi.x : 0.0;
-    if (seen > 0.0 && (reactive * moved > 0.1 || ObjectMotion(brightest, inSize, outSize) > 0.25)) seen = 0.0;
+    if (seen > 0.0 && (reactive * moved > 0.1 || ObjectMotion(brightest, inSize, outSize) > OBJECT_MOVES)) seen = 0.0;
     const float cycle = float(taa.jitterCycle);
     float2 held = float2(seen, cycle * HIGHLIGHT_PACK);   // a new one gets the benefit of the doubt: a whole cycle
+    bool   vacated = false;   // a moving object was here a render ago: whatever it left in the history goes at once
     if (onScreen)
     {
-        const int2   hp   = clamp(int2(prevUv * outSize), int2(0), int2(ow, oh) - 1);   // never filtered: y holds counters
-        const float2 prev = highlightPrev.Load(int3(hp, 0)).rg * float2(taa.historyScale * (1.0 - reactive * moved), 1.0);
+        const int2 hp   = clamp(int2(prevUv * outSize), int2(0), int2(ow, oh) - 1);   // never filtered: y is packed
+        float2     prev = highlightPrev.Load(int3(hp, 0)).rg * float2(taa.historyScale * (1.0 - reactive * moved), 1.0);
+        vacated = prev.y < 0.0;
+        if (vacated) prev.y = -prev.y - 1.0;
         const float  gap  = floor(prev.y / HIGHLIGHT_PACK);          // longest recent run of frames that missed it
         const float  age  = prev.y - gap * HIGHLIGHT_PACK + 1.0;     // frames since one hit it, this one included
-        if (prev.x > 0.0 && seen >= HIGHLIGHT_REFRESH * prev.x) held = float2(max(seen, prev.x), max(age, gap - 1.0) * HIGHLIGHT_PACK);
-        else if (prev.x > 0.0 && age <= min(gap + 1.0, cycle))  held = float2(prev.x, gap * HIGHLIGHT_PACK + age);
+        if (prev.x > 0.0 && seen >= HIGHLIGHT_REFRESH * prev.x)
+            held = float2(max(seen, prev.x), max(age, gap - 1.0) * HIGHLIGHT_PACK);
+        else if (prev.x > 0.0 && age <= min(gap + 1.0, cycle))
+            held = float2(prev.x, gap * HIGHLIGHT_PACK + age);
     }
+    if (ObjectMotion(closest, inSize, outSize) > OBJECT_MOVES) held.y = -held.y - 1.0;
 
     // 4. History, clamped to the neighbourhood's colour bounds; n = samples it holds.
     const float nMax = TAAU_FRAME_WEIGHT * ratio.x / max(taa.temporalAlpha, 1e-3)
@@ -148,7 +155,7 @@ FOut ResolveJittered(float2 uv)
             n   *= (1.0 - stale * stale) * (1.0 - min(reactive, REACTIVE_MAX) * max(stale, moved));
             // A still pixel's sub-pixel detail is absent from most frames' 3x3 samples, so only pull it part of the way;
             // a real lighting change is large, and the sample count above already dropped it.
-            hist = lerp(hist, clipped, max(moved, lerp(TAAU_STILL_CLIP, 1.0, smoothstep(0.25, 0.75, stale))));
+            hist = lerp(hist, clipped, vacated ? 1.0 : max(moved, lerp(TAAU_STILL_CLIP, 1.0, smoothstep(0.25, 0.75, stale))));
         }
     }
 

@@ -1543,14 +1543,14 @@ if ($Suites -contains 'reconstruct') {
         Add-Row 'reconstruct' "$($s.Name): Native, Jittered vs accumulation" 'relMSE' $r.jittered.mse ("<= Legacy's {0:E2}" -f $r.legacy.mse) `
             (Status-For $r.jittered.code ($null -ne $r.jittered.mse -and $r.jittered.mse -le $r.legacy.mse)) ("CoV {0:N4}, Legacy {1:N4}" -f $r.jittered.cov, $r.legacy.cov)
         Add-Row 'reconstruct' "$($s.Name): Quality vs accumulation" 'relMSE' $r.quality.mse '<=0.02' (Status-For $r.quality.code ($null -ne $r.quality.mse -and $r.quality.mse -le 0.02))
-        # Energy: what the resolve puts out against what it was given, frame means over two jitter cycles. Against its own
+        # Energy: what the resolve puts out against what it was given, means over 48 frames (a shorter window hangs on single firefly frames). Against its own
         # input, because lighting itself shifts a little with the internal extent; that shift is the second number.
-        foreach ($e in @(@{ N = 'jittered'; L = 'Native'; A = @(); Cyc = 16 }, @{ N = 'quality'; L = 'Quality'; A = @('--set', 'upscaler.preset=1'); Cyc = 36 })) {
+        foreach ($e in @(@{ N = 'jittered'; L = 'Native'; A = @() }, @{ N = 'quality'; L = 'Quality'; A = @('--set', 'upscaler.preset=1') })) {
             $f = "$rDir\$($s.Name).$($e.N).in"
             $c = Invoke-Shot ($base + $e.A + @('--sequence', "$f.json", '--seq-frames', '60')) "$f.log"
             $in = Read-Json "$f.json"; $post = Read-Json "$rDir\$($s.Name).$($e.N).seq.json"
-            $mi = if ($in) { ($in.frames | Select-Object -Last $e.Cyc | Measure-Object -Average).Average }
-            $mo = if ($post) { ($post.frames | Select-Object -Last $e.Cyc | Measure-Object -Average).Average }
+            $mi = if ($in) { ($in.frames | Select-Object -Last 48 | Measure-Object -Average).Average }
+            $mo = if ($post) { ($post.frames | Select-Object -Last 48 | Measure-Object -Average).Average }
             $x = if ($mi) { [math]::Round($mo / $mi, 4) } else { $null }
             $m = Read-Json "$rDir\$($s.Name).$($e.N).json"
             Add-Row 'reconstruct' "$($s.Name): $($e.L) energy" 'mean out / in' $x '1 +/- 0.03' (Status-For ([math]::Max($c, $r[$e.N].code)) ($null -ne $x -and [math]::Abs($x - 1) -le 0.03)) `
@@ -1558,7 +1558,7 @@ if ($Suites -contains 'reconstruct') {
             if ($s.Name -like 'Dimitrescu*' -and $e.N -eq 'quality') {
                 $c = Invoke-Shot ($base + $e.A + @('--set', 'harness.taaNoHold=1', '--seq-post-taa', '--sequence', "$f.ctl.json", '--seq-frames', '60')) "$f.ctl.log"
                 $ctl = Read-Json "$f.ctl.json"
-                $y = if ($ctl -and $mi) { [math]::Round(($ctl.frames | Select-Object -Last $e.Cyc | Measure-Object -Average).Average / $mi, 4) } else { $null }
+                $y = if ($ctl -and $mi) { [math]::Round(($ctl.frames | Select-Object -Last 48 | Measure-Object -Average).Average / $mi, 4) } else { $null }
                 Add-Row 'reconstruct' "$($s.Name): Quality energy control, no highlight hold" 'mean out / in' $y '<0.95' (Status-For $c ($null -ne $y -and $y -lt 0.95))
             }
         }

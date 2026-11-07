@@ -19,9 +19,11 @@ def main():
     d, first, last = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     x0, dx, focal = (float(v) for v in sys.argv[4:7])
     share, total = [], []
-    for f in range(first + 8, last + 3):   # from here on the light is clear of where it started
-        lum, w, _ = read_lum(os.path.join(d, 'frame_%03d.pfm' % f))
-        col = lum.sum(0)
+    frames = {f: read_lum(os.path.join(d, 'frame_%03d.pfm' % f)) for f in range(first + 8, last + 3)}   # clear of its start
+    background = np.median([v[0] for v in frames.values()], axis=0)   # the wall: the light is over any pixel for a few frames only
+    for f, (lum, w, _) in frames.items():
+        mid = lum.shape[0] // 2
+        col = np.maximum(lum - background, 0.0)[mid - 8:mid + 8].sum(0)
         edge = int(w / 2 + focal * (x0 + dx * (f - 1 - first)) / 4.5) - 6
         total.append(float(col.sum()))
         share.append(float(col[:max(edge, 0)].sum() / max(col.sum(), 1e-9)))
