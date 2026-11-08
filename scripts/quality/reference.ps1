@@ -1536,20 +1536,22 @@ if ($Suites -contains 'reconstruct') {
     Add-Row 'reconstruct' 'reactive mask off: refracted bars ghost (control)' 'ghost frames' $rf.off.f '>=2' (Status-For $rf.off.code ($rf.off.f -ge 2))
     Add-Row 'reconstruct' 'reactive mask on' 'ghost frames' $rf.on.f '<= half of off' (Status-For $rf.on.code ($null -ne $rf.on.f -and 2 * $rf.on.f -le $rf.off.f))
 
-    # A light about a pixel and a half wide crosses a black wall at 1.5 px a frame: none of it may stay behind.
+    # A light about a pixel and a half wide crosses a plain wall at 1.5 px a frame: none of it may stay behind. At Performance
+    # it is thinner than a texel, so where it rested may stay lit for as many frames as it used to be missed (scored after).
     $mvScene = Join-Path $sceneDir 'qa_moving_light.luth'
     $walk = @(); for ($i = 4; $i -lt 44; $i++) { $walk += @('--seq-event', ("{0}:warp:Light,{1},1,0" -f $i, (-1.0 + 0.02 * ($i - 3)).ToString('0.####', [cultureinfo]::InvariantCulture))) }
     $focal = ($rh / 2) / [math]::Tan(20 * [math]::PI / 180)
-    foreach ($v in @(@{ N = 'Native'; A = @() }, @{ N = 'Quality'; A = @('--set', 'upscaler.preset=1') }, @{ N = 'Performance'; A = @('--set', 'upscaler.preset=3') },
+    foreach ($v in @(@{ N = 'Native'; A = @() }, @{ N = 'Quality'; A = @('--set', 'upscaler.preset=1') }, @{ N = 'Performance'; A = @('--set', 'upscaler.preset=3'); Skip = 20; Max = 0.05 },
                      @{ N = 'control: history unclamped'; A = @('--set', 'harness.taaNoClip=1'); Ctl = $true })) {
         $dir = Join-Path $rDir "trail.$($v.N.Split(':')[0])"
         if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
         New-Item -ItemType Directory -Force $dir | Out-Null
         $c = Invoke-Shot (@($Project, '--scene', $mvScene, '--width', "$rw", '--height', "$rh", '--frames', '32', '--seq-frames', '48', '--seq-post-taa',
                             '--seq-dump', $dir, '--set', 'renderMode=0', '--set', 'harness.emissive=30', '--sequence', "$dir\seq.json") + $walk + $v.A) "$dir\run.log"
-        $j = (& python (Join-Path $PSScriptRoot 'trail.py') $dir 4 43 -1.0 0.02 $focal) | ConvertFrom-Json
-        $ok = $null -ne $j -and $j.energy -gt 0 -and $(if ($v.Ctl) { $j.worst -ge 0.2 } else { $j.worst -le 0.02 })
-        Add-Row 'reconstruct' "moving light, $($v.N)" 'energy left behind, worst frame' $(if ($j) { [math]::Round($j.worst, 4) }) $(if ($v.Ctl) { '>=0.2' } else { '<=0.02' }) (Status-For $c $ok)
+        $j = (& python (Join-Path $PSScriptRoot 'trail.py') $dir 4 43 -1.0 0.02 $focal $(if ($v.Skip) { $v.Skip } else { 8 })) | ConvertFrom-Json
+        $max = if ($v.Max) { $v.Max } else { 0.02 }
+        $ok = $null -ne $j -and $j.rest -gt 0 -and $(if ($v.Ctl) { $j.worst -ge 0.2 } else { $j.worst -le $max })
+        Add-Row 'reconstruct' "moving light, $($v.N)" 'energy left behind, worst frame' $(if ($j) { [math]::Round($j.worst, 4) }) $(if ($v.Ctl) { '>=0.2' } else { "<=$max" }) (Status-For $c $ok) $(if ($j) { 'energy moving / at rest {0:N2}' -f $j.moving })
     }
 
     # The kernel and the upscale against a frozen 64-phase accumulation at the output extent (same scene, TAA off).
