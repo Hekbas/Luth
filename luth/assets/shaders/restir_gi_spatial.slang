@@ -90,7 +90,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
     {
         depth     = u_SceneDepth.Load(int3(GiGuide(pixel), 0)).r;
         canonical = inRes[flatIdx];
-        canonical.W = GiFiniteW(canonical.W);
+        canonical.W = FiniteW(canonical.W);
     }
     bool alive = inBounds && depth < 1.0;   // sky passes canonical through unfiltered
 
@@ -155,7 +155,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
 
             uint qFlat = uint(q.y) * uint(size.x) + uint(q.x);
             GIReservoir nr = inRes[qFlat];
-            nr.W = GiFiniteW(nr.W);
+            nr.W = FiniteW(nr.W);
             if (nr.M == 0u) continue;   // gate on confidence only (RTXDI): a zero-W neighbour still owes its M to piSum
 
             float2 qUv      = (float2(q) + 0.5) / float2(size);
@@ -192,7 +192,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             piSum += ps * float(domM[d]);
             if (int(d) == selDomain) selPi = ps;
         }
-        c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u) ? GiBasicW(c.wSum, selPi, selTgt, piSum) : 0.0;
+        c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u) ? BasicW(c.wSum, selPi, selTgt, piSum) : 0.0;
 
         // Final visibility receiver -> selected sample, folded MULTIPLICATIVELY into W before this reservoir
         // becomes next frame's history (never into the BASIC denominator: that breaks the partition of unity).

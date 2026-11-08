@@ -512,9 +512,8 @@ namespace Luth
         gtaoFinalInfo.imageView   = ctx.gtaoFinalView;
         gtaoFinalInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        // Stable bindings: propagate to every cycled slot. Allocate-time write; the resize path
-        // (RenderPipeline::EnsureViewResources) gates on WaitForGPU before re-entering WriteView
-        // so no in-flight cmd buffer is bound.
+        // Stable bindings: propagate to every cycled slot. No in-flight command buffer binds these sets: a view rebuild
+        // (RenderPipeline::EnsureViewResources) allocates new ones, and ReloadSkybox waits for the GPU first.
         VkWriteDescriptorSet writes[6 * MAX_FRAMES_IN_FLIGHT] = {};
         u32 n = 0;
         for (u32 s = 0; s < MAX_FRAMES_IN_FLIGHT; ++s)

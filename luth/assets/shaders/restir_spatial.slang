@@ -127,7 +127,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
 
         // Canonical (this pixel): identity shift, no Jacobian. Records + seeds domain 0.
         domPos[0] = worldPos; domN[0] = N; domRough[0] = rough; domM[0] = canonical.M;
-        if (ReservoirMergeSel(c, canonical.lightIndex, canonical.uvPacked, canonical.targetPdf, canonical.W, canonical.M, RandFromSeed(seed)))
+        const float canonTgt = RestirSampleTarget(g_Lights, canonical.lightIndex, canonical.uvPacked, worldPos, N, V, rough);
+        if (ReservoirMergeSel(c, canonical.lightIndex, canonical.uvPacked, canonTgt, canonical.W, canonical.M, RandFromSeed(seed)))
             selDomain = 0;
         domCount = 1u;
 
@@ -189,20 +190,19 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             const float3 tCanon = casts ? Transmittance(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist)) : float3(1.0);
             const float vCanon = any(tCanon > 0.0) ? 1.0 : 0.0;
             c.transmit = PackTransmit(tCanon);
-            float  piSum  = 0.0;
-            float  selPi  = 0.0;
-            for (uint d = 0u; d < domCount; ++d)
+            float  piSum  = selTgt * vCanon * float(domM[0]);   // domain 0 is this pixel: its target and visibility are known
+            float  selPi  = (selDomain == 0) ? selTgt * vCanon : 0.0;
+            for (uint d = 1u; d < domCount; ++d)
             {
                 LightSample sd = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, domPos[d]);
                 float3 Vd  = normalize(ubo.cameraPos - domPos[d]);
                 float  ps  = RestirTargetPdf(domN[d], Vd, sd.L, sd.Li, domRough[d]);
                 if (ps > 0.0 && casts)
-                    ps *= (d == 0u) ? vCanon
-                        : (Visible(alpha, domPos[d], domN[d], sd.L, ShadowTMax(area, sd.dist)) ? 1.0 : 0.0);
+                    ps *= Visible(alpha, domPos[d], domN[d], sd.L, ShadowTMax(area, sd.dist)) ? 1.0 : 0.0;
                 piSum += ps * float(domM[d]);
                 if (int(d) == selDomain) selPi = ps;
             }
-            Wout = (selTgt > 0.0 && piSum > 0.0) ? (c.wSum * selPi / (selTgt * piSum)) * vCanon : 0.0;
+            Wout = (selTgt > 0.0 && piSum > 0.0) ? RestirBoundedW(c.wSum, selPi, selTgt, piSum, ss, N) * vCanon : 0.0;
         }
         c.W = Wout;
     }

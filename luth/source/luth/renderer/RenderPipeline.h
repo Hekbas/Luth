@@ -94,6 +94,8 @@ namespace Luth
 
         // Reset event + per-consumer validity for every history below. see arch/rendering-pipeline.md "Persistence"
         ViewHistory history;
+        // The images and reservoirs read before they are written were just (re)created; Execute clears them first.
+        bool needsBootstrapClear = false;
         // The HDR image the post chain read this render (TAA output, or scene colour when TAA did not run).
         std::shared_ptr<Texture> postInput;
 
@@ -611,6 +613,7 @@ namespace Luth
         // Split allocation + per-group descriptor writes for readability.
         void AllocateViewResources(ViewResources& vr, FrameTargets& targets);
         void RecreateViewTextures(ViewResources& vr, u32 fullW, u32 fullH, u32 halfW, u32 halfH);
+        void RecordBootstrapClear(ViewResources& vr, VkCommandBuffer cmd);
         void DestroyViewResources(ViewResources& vr);
 
         u64 HistorySettingsSignature(const RenderView& view) const;

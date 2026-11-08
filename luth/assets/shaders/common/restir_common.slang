@@ -53,7 +53,7 @@ public void ReservoirUpdate(inout Reservoir r, uint lightIndex, uint uvPacked, f
 
 public void ReservoirFinalize(inout Reservoir r)
 {
-    r.W = (r.targetPdf > 0.0 && r.M > 0u) ? (r.wSum / (float(r.M) * r.targetPdf)) : 0.0;
+    r.W = (r.targetPdf > 0.0 && r.M > 0u) ? FiniteW((r.wSum / r.targetPdf) / float(r.M)) : 0.0;
 }
 
 // Confidence-weighted spatiotemporal combine (Bitterli 2020); targetPdfAtCurr re-evaluated per pixel.
@@ -74,6 +74,17 @@ public bool ReservoirMergeSel(inout Reservoir c, uint lightIndex, uint uvPacked,
     c.M    += Msrc;
     if (c.wSum > 0.0 && rnd * c.wSum <= w) { c.lightIndex = lightIndex; c.uvPacked = uvPacked; c.targetPdf = targetPdfAtCurr; return true; }
     return false;
+}
+
+// invariant: a reservoir's W is finite. A non-finite W is absorbing under reuse (0 x inf = NaN spreads through every
+// temporal and spatial merge, and the shade pass zeroes NaN pixels), so it is clamped to zero where it is made.
+public float FiniteW(float w) { return (isnan(w) || isinf(w)) ? 0.0 : w; }
+
+// RTXDI BASIC finalize W = wSum selPi / (selTgt piSum), divided in two steps: selTgt and piSum are each > 0 but their
+// product underflows for faint grazing samples, which turned W into inf/NaN.
+public float BasicW(float wSum, float selPi, float selTgt, float piSum)
+{
+    return FiniteW((wSum / selTgt) * (selPi / piSum));
 }
 
 public float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

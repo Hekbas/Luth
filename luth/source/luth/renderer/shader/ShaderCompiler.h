@@ -19,6 +19,6 @@ namespace Luth
         // .slang [shader("...")] attribute via reflection (the extension can't carry it). An empty spirv or
         // Unknown stage means "not a single-stage shader asset", so the importer skips it.
         struct StagedSpirv { std::vector<u32> spirv; ShaderStage stage = ShaderStage::Unknown; };
-        static StagedSpirv CompileStaged(const std::filesystem::path& sourcePath, bool optimize = false);
+        static StagedSpirv CompileStaged(const std::filesystem::path& sourcePath, bool projectModules = true);
     };
 }

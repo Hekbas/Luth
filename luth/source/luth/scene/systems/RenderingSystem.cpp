@@ -231,7 +231,7 @@ namespace Luth
         // Per-view 3-submit topology: each view gets its own gA / compute / gB primary cmd buffers, submitted with
         // timeline-semaphore waits at boundaries. Queued views record first (their LDRs are sampled by the scene
         // view's ImGui pass), then the scene view closes with the ImGui pass + present barrier. Cross-view ordering
-        // for shared resources (m_ShadowMap, IBL maps) is enforced by view K+1's gA submit waiting on view K's gB
+        // for shared resources (the TLAS, IBL maps) is enforced by view K+1's gA submit waiting on view K's gB
         // signal at EARLY_FRAGMENT_TESTS_BIT.
         const u64 frameIndex  = Renderer::GetFrameData()->GetFrameIndex();
         const u32 totalViews  = (u32)m_QueuedViews.size() + 1;  // queued + scene view

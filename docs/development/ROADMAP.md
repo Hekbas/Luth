@@ -174,6 +174,8 @@
 | v3.30.3 | `validation-hazards` | Vulkan validation clean-up: images read on both queues are concurrent, the pass that writes the swapchain always records in graphics-B, ImGui pop-out windows submit and present through the queue mutex, data-less textures are cleared at creation | 2026-12-12 |
 | v3.30.4 | `half-res-texel` | ReSTIR DI corruption fixed: half-res RT passes pick their full-res G-buffer texel in integers (a float rounding tie let passes disagree about the surface and the reservoir weight explode), graphics-A waits for the last graphics-B, GPU-bound Bistro soak gate and a shader scan test | 2026-12-12 |
 | v3.30.5 | `asset-links` | Dead asset ids fail loudly and can be relinked: counted error and exit code 5, VOID gate rows, undoable editor repair, reimports and interrupted imports keep ids, textures adopted by source hash, read-only captures, black FBX factor fixed, static emissive triangles cost no CPU per frame. Closes #204 | 2026-12-12 |
+| v3.30.6 | `boot-and-submit` | Engine assets cook once instead of on every boot (persisted keys that also cover shared Slang modules), texture creation and view rebuilds record into the next graphics submit instead of blocking a worker, settings changes build a fresh view instead of rewriting descriptor sets in use | 2026-12-12 |
+| v3.30.7 | `restir-di-bounds` | ReSTIR DI cannot amplify a surface mismatch any more: temporal and spatial merges recompute the canonical target, finite and underflow guards shared with GI, stored irradiance capped at the half-float range, closed-form gate for a shallow light on a glossy floor | 2026-12-12 |
 
 ---
 

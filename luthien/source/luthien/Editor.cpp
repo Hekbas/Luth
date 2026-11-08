@@ -424,6 +424,9 @@ namespace Luth
             // Update/render detached platform windows.
             if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
                 ImGui::UpdatePlatformWindows();
+                // Detached windows submit here, before the frame's own primaries, and can show a target resized this
+                // frame.
+                if (ImGui::GetPlatformIO().Viewports.Size > 1) VulkanContext::Get().FlushImageInits();
                 ImGui::RenderPlatformWindowsDefault();
             }
 

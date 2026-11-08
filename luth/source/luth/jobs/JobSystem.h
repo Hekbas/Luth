@@ -207,6 +207,9 @@ namespace Luth::JobSystem
     // Returns the index of the current worker thread (0 to N-1)
     u32 GetWorkerThreadId();
 
+    // True on a job-system worker, where blocking on the OS is forbidden. False on main, IO and watcher threads.
+    bool IsPoolWorker();
+
     // Access the current fiber's context (TIB slot; null on threads outside the job system)
     JobContext* GetCurrentJobContext();
 
