@@ -60,7 +60,7 @@ FOut main(FIn i, bool frontFacing : SV_IsFrontFace)
     if (mi.baseColor.a < m.alphaCutoff) discard;
 
     float3 N = FinishShadingNormal<RasterFetch>(mi, m, i.uv0, i.uv1, i.T, i.B, i.N, true, rf);
-    if (!frontFacing) N = -N;   // two-sided (cull-None cutout foliage)
+    if (!frontFacing) N = -N;   // back face of a double-sided material
     o.normal = OctEncode(N);
 
     o.roughness  = SpecularAA(mi.roughness, N, ubo.specAaParams.xy);

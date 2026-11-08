@@ -176,6 +176,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 | `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog, glass and blend fixtures and their closed-form expectations |
 | `seq_compare.py` | Per-frame relMSE between two `--seq-dump` runs (history-reset gates) |
 | `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate) |
+| `mirror_board.py` | Reflects a scene in x and scores the render against the reflected original (winding gate) |
 | `hdr_stats.py` | ROI statistics, peak value or a comparison of `--hdr` captures |
 | `fit_ltc.py` | Fits the LTC table area lights use to the engine's GGX lobe |
 
@@ -214,7 +215,11 @@ panel of alpha a passes 1 - a of an emissive backdrop, raster and path tracer al
 Seven more boards run in both tiers under the uniform environment alone: mirrored instances (`NegativeScaleTest`),
 vertex colour, texture encoding, `specularFactor` 0, thin-walled and IOR 1 spheres, the base-colour tint of closed glass
 and Beer-Lambert over block size and node scale. Each gate is a ratio on the board itself or the furnace bound (nothing
-passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs. 
+passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs.
+
+`mirror_board.py` reflects whole boards in x: cutout, blend and closed glass in raster, and the normal-map board under its
+sun alone in both tiers. Raster and rays share the bitangent sign, so only the reflected original shows an error there.
+
 The `glass` suite holds the one gate that needs another renderer. Its white furnace passes for any self-consistent
 lobe, so the path tracer is also scored on rough closed spheres under an uneven sky against committed Cycles means
 (`rough_glass_cycles.json`, `make_rough_glass_reference.py`). Cycles gains 5% (roughness 0.5) to 19% (roughness 1) in

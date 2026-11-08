@@ -390,7 +390,8 @@ public HitGeometry GatherHitGeometry(GtGeomEntry* geomTable, uint customIndex, u
     float3 vt2 = float3(ge.vbuf[i2*sF + 10u], ge.vbuf[i2*sF + 11u], ge.vbuf[i2*sF + 12u]);
     float3 tanObj = wgt.x * vt0 + wgt.y * vt1 + wgt.z * vt2;
     g.hasTangent = dot(tanObj, tanObj) > 1.0e-12;
-    g.tSign = ge.vbuf[i0*sF + 13u];   // handedness sign, constant per triangle -> single-vertex read
+    // Handedness, constant per triangle -> single-vertex read; a mirrored instance flips it like MirrorSign in raster.
+    g.tSign = ge.vbuf[i0*sF + 13u] * (determinant((float3x3)o2w) < 0.0 ? -1.0 : 1.0);
     float3 Tw = normalize(mul((float3x3)o2w, tanObj));
     g.T = normalize(Tw - dot(Tw, g.ns) * g.ns);
 

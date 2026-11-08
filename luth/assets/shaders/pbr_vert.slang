@@ -44,7 +44,7 @@ VOut main(VSIn vin, uint baseInstance : SV_StartInstanceLocation)
     float3 N = normalize(mul(NormalMatrix(obj.model), vin.normal));
     float3 T = normalize(mul((float3x3)obj.model, vin.tangent.xyz));
     T = normalize(T - dot(T, N) * N);
-    float3 Bt = cross(N, T) * vin.tangent.w;   // handedness sign fixes mirrored-UV bitangents
+    float3 Bt = cross(N, T) * vin.tangent.w * MirrorSign(obj.model);   // signs: mirrored UVs, mirrored instance
     o.normal = N; o.T = T; o.B = Bt; o.N = N;
 
     o.materialIndex = obj.materialIndex;

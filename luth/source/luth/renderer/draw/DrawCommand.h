@@ -23,6 +23,7 @@ namespace Luth
         u32 entityIndex = 0;
         entt::entity entity = entt::null;
         Material::CullMode cullMode = Material::CullMode::Back;
+        bool mirrored = false;       // modelMatrix has a negative determinant: front faces wind clockwise
         UUID fragShaderUUID = UUID::Invalid();  // node-graph frag override; invalid = stock pbr fragment
         bool isSkinned = false;
         bool isDeformable = false;   // static wind-deformable; routes through the deformed pipeline

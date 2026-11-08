@@ -13,6 +13,7 @@
 #include "luth/renderer/resources/Buffer.h"
 #include "luth/renderer/resources/Model.h"
 #include "luth/renderer/draw/DrawCommand.h"
+#include "luth/renderer/draw/DrawFacing.h"
 #include "luth/renderer/shader/ShaderLibrary.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
@@ -243,12 +244,12 @@ namespace Luth
         auto attribDescs  = pbrLayout.GetAttributeDescriptions();
 
         m_GeoPipelineManager.Init(geoLayouts,
-            [bindingDescs, attribDescs](Material::RenderMode mode, Material::CullMode cullMode, VkPolygonMode polygonMode) -> PipelineConfig
+            [bindingDescs, attribDescs](Material::RenderMode mode, VkPolygonMode polygonMode) -> PipelineConfig
             {
                 PipelineConfig config;
                 config.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT };
                 config.depthFormat  = VK_FORMAT_D32_SFLOAT;
-                config.frontFace    = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                config.dynamicFacing = true;
                 config.bindingDescriptions   = bindingDescs;
                 config.attributeDescriptions = attribDescs;
                 config.polygonMode = polygonMode;
@@ -269,24 +270,18 @@ namespace Luth
                         config.blendEnabled = true;
                         break;
                 }
-                switch (cullMode)
-                {
-                    case Material::CullMode::Back:  config.cullMode = VK_CULL_MODE_BACK_BIT;  break;
-                    case Material::CullMode::Front: config.cullMode = VK_CULL_MODE_FRONT_BIT; break;
-                    case Material::CullMode::None:  config.cullMode = VK_CULL_MODE_NONE;      break;
-                }
                 return config;
             });
 
         // Skinned variant: empty vertex input; the deformable VS fetch pos/normal/tangent/uv from the
         // deformed buffer by gl_VertexIndex, so no VB is bound. see arch/rendering-pipeline.md
         m_GeoSkinnedPipelineManager.Init(geoLayouts,
-            [](Material::RenderMode mode, Material::CullMode cullMode, VkPolygonMode polygonMode) -> PipelineConfig
+            [](Material::RenderMode mode, VkPolygonMode polygonMode) -> PipelineConfig
             {
                 PipelineConfig config;
                 config.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT };
                 config.depthFormat  = VK_FORMAT_D32_SFLOAT;
-                config.frontFace    = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                config.dynamicFacing = true;
                 config.polygonMode    = polygonMode;
                 config.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
@@ -302,12 +297,6 @@ namespace Luth
                         config.depthTest = true; config.depthWrite = false;
                         config.blendEnabled = true;
                         break;
-                }
-                switch (cullMode)
-                {
-                    case Material::CullMode::Back:  config.cullMode = VK_CULL_MODE_BACK_BIT;  break;
-                    case Material::CullMode::Front: config.cullMode = VK_CULL_MODE_FRONT_BIT; break;
-                    case Material::CullMode::None:  config.cullMode = VK_CULL_MODE_NONE;      break;
                 }
                 return config;
             });
@@ -359,8 +348,7 @@ namespace Luth
             cfg.depthWrite   = true;
             cfg.depthCompareOp = VK_COMPARE_OP_LESS;
             cfg.blendEnabled = false;
-            cfg.cullMode     = VK_CULL_MODE_BACK_BIT;
-            cfg.frontFace    = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            cfg.dynamicFacing = true;
             cfg.bindingDescriptions   = posOnlyBindings;
             cfg.attributeDescriptions = posOnlyAttribs;
 
@@ -378,8 +366,7 @@ namespace Luth
             cfg.depthWrite   = true;
             cfg.depthCompareOp = VK_COMPARE_OP_LESS;
             cfg.blendEnabled = false;
-            cfg.cullMode     = VK_CULL_MODE_BACK_BIT;
-            cfg.frontFace    = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            cfg.dynamicFacing = true;
 
             m_DepthPrepassSkinnedPipeline = std::make_unique<VKPipeline>(
                 cfg, m_DepthPrepassSkinnedVertSpv, shadowFragSpv, geoLayouts);
@@ -405,8 +392,7 @@ namespace Luth
             cfg.depthWrite    = false;                       // DepthPrepass already wrote this depth
             cfg.depthCompareOp= VK_COMPARE_OP_EQUAL;         // exact prepass match; no overdraw
             cfg.blendEnabled  = false;
-            cfg.cullMode      = VK_CULL_MODE_BACK_BIT;       // CullMode::None / Wireframe deferred
-            cfg.frontFace     = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            cfg.dynamicFacing = true;                        // the forward pass's facing, or it culls what this kept
             cfg.polygonMode   = VK_POLYGON_MODE_FILL;
             cfg.bindingDescriptions   = bindings;
             cfg.attributeDescriptions = attribs;
@@ -420,9 +406,8 @@ namespace Luth
             auto cfg = makeConfig(bindings, attribs);
             cfg.depthWrite     = true;
             cfg.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-            cfg.cullMode       = VK_CULL_MODE_NONE;   // cutout foliage is two-sided; back faces must reach
-            return cfg;                               // the slim G-buffer (slim_gbuffer.slang flips the normal),
-        };                                            // else RT shadows/reflections read the geometry behind it
+            return cfg;
+        };
 
         if (!m_SlimGBufferVertSpv.empty() && !m_SlimGBufferFragSpv.empty())
         {
@@ -963,6 +948,7 @@ namespace Luth
                             p->Bind(cmd);
                             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->GetLayout(), 0, 6, sets, 0, nullptr);
                         }
+                        SetDrawFacing(cmd, b.cullMode, b.mirrored);
                         return true;
                     });
                     sys.GetFrameDebugger().EndCapturePass();
@@ -996,6 +982,7 @@ namespace Luth
                         }
                     }
 
+                    SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
                     // Deformable draws bind no VB; the VS fetches the deformed buffer by gl_VertexIndex.
                     if (!dc.isDeformed)
                     {
@@ -1021,7 +1008,7 @@ namespace Luth
                         sys.GetFrameDebugger().CaptureIndirectDraw("DepthPrepass",
                             dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
                             entName, dc.entityIndex, ib->GetCount(), dc.gpuObjectIndex, indirectOffset,
-                            { "depthPrepass", 0, static_cast<u32>(VK_CULL_MODE_BACK_BIT),
+                            { "depthPrepass", 0, static_cast<u32>(ToVkCullMode(dc.cullMode)),
                               VK_POLYGON_MODE_FILL, dc.isSkinned, true, true, false });
                     }
                 }
@@ -1158,6 +1145,7 @@ namespace Luth
                                 want->Bind(cmd);
                                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want->GetLayout(), 0, 6, sets, 0, nullptr);
                             }
+                            SetDrawFacing(cmd, b.cullMode, b.mirrored);
                             return true;
                         };
                     };
@@ -1196,6 +1184,7 @@ namespace Luth
                         }
                     }
 
+                    SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
                     // Deformable draws bind no VB; the VS fetches the deformed buffer by gl_VertexIndex.
                     if (!dc.isDeformed)
                     {
@@ -1221,7 +1210,7 @@ namespace Luth
                         sys.GetFrameDebugger().CaptureIndirectDraw("SlimGBufferPass",
                             dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
                             entName, dc.entityIndex, ib->GetCount(), dc.gpuObjectIndex, indirectOffset,
-                            { "slim_gbuffer", 0, static_cast<u32>(VK_CULL_MODE_BACK_BIT),
+                            { "slim_gbuffer", 0, static_cast<u32>(ToVkCullMode(dc.cullMode)),
                               VK_POLYGON_MODE_FILL, dc.isSkinned, true, false, false });
                     }
                 }
@@ -1256,6 +1245,7 @@ namespace Luth
                                 p->GetLayout(), 0, 6, sets, 0, nullptr);
                         }
 
+                        SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
                         // Deformable draws bind no VB; the VS fetches the deformed buffer by gl_VertexIndex.
                         if (!dc.isDeformed)
                         {
@@ -1281,7 +1271,7 @@ namespace Luth
                             sys.GetFrameDebugger().CaptureIndirectDraw("SlimGBufferPass",
                                 dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
                                 entName, dc.entityIndex, ib->GetCount(), dc.gpuObjectIndex, indirectOffset,
-                                { "slim_gbuffer", 0, static_cast<u32>(VK_CULL_MODE_BACK_BIT),
+                                { "slim_gbuffer", 0, static_cast<u32>(ToVkCullMode(dc.cullMode)),
                                   VK_POLYGON_MODE_FILL, dc.isSkinned, true, true, false });
                         }
                     }
@@ -1419,7 +1409,7 @@ namespace Luth
 
                 UUID pbrUUID = ShaderLibrary::Get("pbr_vert.slang")->Handle;
                 auto* opaquePipeline = m_GeoPipelineManager.GetOrCreate(
-                    pbrUUID, Material::RenderMode::Opaque, Material::CullMode::Back, polyMode, m_PBRVertSpv, m_PBRFragSpv);
+                    pbrUUID, Material::RenderMode::Opaque, polyMode, m_PBRVertSpv, m_PBRFragSpv);
                 if (!opaquePipeline) { sys.GetFrameDebugger().EndCapturePass(); return; }
                 VkPipelineLayout pipelineLayout = opaquePipeline->GetLayout();
 
@@ -1451,17 +1441,16 @@ namespace Luth
                 {
                     if (draws.empty()) return;
 
-                    // Sentinel cull never matches a real CullMode, so the first draw always binds.
-                    Material::CullMode currentCull = static_cast<Material::CullMode>(0xFF);
                     bool currentSkinned = false;
                     UUID currentFrag = UUID::Invalid();
                     VKPipeline* pipeline = nullptr;
+                    bool first = true;
 
                     for (const auto& dc : draws)
                     {
-                        if (dc.cullMode != currentCull || dc.isDeformed != currentSkinned || dc.fragShaderUUID != currentFrag)
+                        if (first || dc.isDeformed != currentSkinned || dc.fragShaderUUID != currentFrag)
                         {
-                            currentCull    = dc.cullMode;
+                            first          = false;
                             currentSkinned = dc.isDeformed;
                             currentFrag    = dc.fragShaderUUID;
 
@@ -1470,12 +1459,13 @@ namespace Luth
                             const UUID keyUUID = dc.fragShaderUUID.IsValid() ? dc.fragShaderUUID : pbrUUID;
                             const std::vector<u32>& fragSpv = ResolveFragSpv(dc.fragShaderUUID);
                             pipeline = currentSkinned
-                                ? m_GeoSkinnedPipelineManager.GetOrCreate(keyUUID, mode, currentCull, polyMode, m_PBRSkinnedVertSpv, fragSpv)
-                                : m_GeoPipelineManager.GetOrCreate       (keyUUID, mode, currentCull, polyMode, m_PBRVertSpv,        fragSpv);
+                                ? m_GeoSkinnedPipelineManager.GetOrCreate(keyUUID, mode, polyMode, m_PBRSkinnedVertSpv, fragSpv)
+                                : m_GeoPipelineManager.GetOrCreate       (keyUUID, mode, polyMode, m_PBRVertSpv,        fragSpv);
                             if (!pipeline) continue;
                             pipeline->Bind(cmd);
                         }
                         if (!pipeline) continue;
+                        SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
 
                         auto mesh = dc.model->GetMesh(dc.meshIndex);
                         auto vb = std::static_pointer_cast<VKVertexBuffer>(mesh->GetVertexBuffer());
@@ -1506,9 +1496,7 @@ namespace Luth
                             u32 idx = entt::to_entity(dc.entity);
                             if (idx < tags.size() && tags[idx])
                                 entName = tags[idx];
-                            u32 vkCull = (currentCull == Material::CullMode::Back) ? VK_CULL_MODE_BACK_BIT
-                                       : (currentCull == Material::CullMode::Front) ? VK_CULL_MODE_FRONT_BIT
-                                       : VK_CULL_MODE_NONE;
+                            const u32 vkCull = ToVkCullMode(dc.cullMode);
                             sys.GetFrameDebugger().CaptureIndirectDraw("GeometryPass",
                                 dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
                                 entName, dc.entityIndex, ib->GetCount(),
@@ -1531,10 +1519,11 @@ namespace Luth
                             const UUID keyUUID = b.frag.IsValid() ? b.frag : pbrUUID;
                             const std::vector<u32>& fragSpv = ResolveFragSpv(b.frag);
                             VKPipeline* p = b.deformed
-                                ? m_GeoSkinnedPipelineManager.GetOrCreate(keyUUID, mode, b.cullMode, polyMode, m_PBRSkinnedVertSpv, fragSpv)
-                                : m_GeoPipelineManager.GetOrCreate       (keyUUID, mode, b.cullMode, polyMode, m_PBRVertSpv,        fragSpv);
+                                ? m_GeoSkinnedPipelineManager.GetOrCreate(keyUUID, mode, polyMode, m_PBRSkinnedVertSpv, fragSpv)
+                                : m_GeoPipelineManager.GetOrCreate       (keyUUID, mode, polyMode, m_PBRVertSpv,        fragSpv);
                             if (!p) return false;
                             p->Bind(cmd);
+                            SetDrawFacing(cmd, b.cullMode, b.mirrored);
                             return true;
                         });
                     }

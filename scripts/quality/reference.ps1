@@ -762,10 +762,13 @@ if ($Suites -contains 'materials') {
     }
     # At native scale and under the sky alone: the traced light of an opaque back face, 0.1 m in front of another plane
     # (the shrunk scene above hides that gap inside the ray-origin offset).
-    $t = Shot-Mat 'double_sided' 'khronos_TextureSettingsTest_native' @('--camera', '0,0,28.0893,0,0,0,30', '--frames', '32', '--set', 'renderMode=0')
-    $s = Rgb $t.File @('0.521,0.358,0.018', '0.630,0.358,0.018')
-    $d = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
-    Add-Row 'materials' 'double-sided back face (TextureSettingsTest)' 'test/pass lum' ([math]::Round($d, 3)) '1+/-0.15' (Status-For $t.Code ([math]::Abs($d - 1) -le 0.15)) 'dark = opaque back faces missing from the prepass and the slim G-buffer'
+    # Both draw paths: the GPU-driven buckets and the per-object loop set the facing state separately.
+    foreach ($path in @(@{ Tag = 'GPU-driven'; Id = 'double_sided'; Set = @() }, @{ Tag = 'per-object'; Id = 'double_sided_obj'; Set = @('--set', 'geometry.gpuDriven=false') })) {
+        $t = Shot-Mat $path.Id 'khronos_TextureSettingsTest_native' (@('--camera', '0,0,28.0893,0,0,0,30', '--frames', '32', '--set', 'renderMode=0') + $path.Set)
+        $s = Rgb $t.File @('0.521,0.358,0.018', '0.630,0.358,0.018')
+        $d = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "double-sided back face (TextureSettingsTest, $($path.Tag))" 'test/pass lum' ([math]::Round($d, 3)) '1+/-0.15' (Status-For $t.Code ([math]::Abs($d - 1) -le 0.15)) 'dark = opaque back faces missing from the prepass and the slim G-buffer'
+    }
 
     # IOR + KHR_materials_specular on black dielectrics (reflection only): IOR 1 reflects nothing; specular 0.25 is a quarter of 1.
     $i = Shot-Mat 'ior' 'khronos_IORTestGrid' ($cam + @('--frames', '64', '--set', 'renderMode=0'))
@@ -799,6 +802,34 @@ if ($Suites -contains 'materials') {
         }
     }
 
+    # A whole board reflected in x (every instance det < 0) renders as the reflected image: cutout, blended and glass.
+    foreach ($b in @(@{ Scene = 'khronos_AlphaBlendModeTest'; Cam = '0,1.7977,5.1363,0,0.05,0,14'; What = 'cutout + blend' },
+                     @{ Scene = 'khronos_TransmissionRoughnessTest'; Cam = '0,0,3.23198,0,0,0,30'; What = 'closed glass' })) {
+        $mirrored = "$Out\$($b.Scene)_mirrored.luth"
+        & python (Join-Path $PSScriptRoot 'mirror_board.py') make (Join-Path $sceneDir "$($b.Scene).luth") $mirrored
+        $margs = $mw + @('--hdr-exposed', '--set', 'harness.sun=0', '--set', 'renderMode=0', '--frames', '48', '--camera', $b.Cam)
+        $fo = "$Out\mat_$($b.Scene)_original.pfm"; $fm = "$Out\mat_$($b.Scene)_mirrored.pfm"
+        $c1 = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($b.Scene).luth")) + $margs + @('--hdr', $fo)) "$Out\mat_$($b.Scene)_original.log"
+        $c2 = Invoke-Shot (@($Project, '--scene', $mirrored) + $margs + @('--hdr', $fm)) "$Out\mat_$($b.Scene)_mirrored.log"
+        $code = [math]::Max($c1, $c2); $diff = 1.0
+        if ((Test-Path $fo) -and (Test-Path $fm)) { $diff = ((& python (Join-Path $PSScriptRoot 'mirror_board.py') compare $fo $fm) | ConvertFrom-Json).meanBlockDiff }
+        Add-Row 'materials' "mirrored board, $($b.What) (raster)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = a pass ignores the winding flip'
+    }
+
+    # The normal-mapped board under its directional light alone: green in the map tilts along the bitangent, which must
+    # reflect with the instance. Raster and rays share that sign, so only the reflected original can show an error.
+    $nm = "$Out\khronos_NormalTangentMirrorTest_mirrored.luth"
+    & python (Join-Path $PSScriptRoot 'mirror_board.py') make (Join-Path $sceneDir 'khronos_NormalTangentMirrorTest.luth') $nm
+    foreach ($mode in 'raster', 'pt') {
+        $margs = $mw + $cam + @('--hdr-exposed', '--set', 'harness.sky=0') + $bt[$mode]
+        $fo = "$Out\mat_bitangent_original_$mode.pfm"; $fm = "$Out\mat_bitangent_mirrored_$mode.pfm"
+        $c1 = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'khronos_NormalTangentMirrorTest.luth')) + $margs + @('--hdr', $fo)) "$Out\mat_bitangent_original_$mode.log"
+        $c2 = Invoke-Shot (@($Project, '--scene', $nm) + $margs + @('--hdr', $fm)) "$Out\mat_bitangent_mirrored_$mode.log"
+        $code = [math]::Max($c1, $c2); $diff = 1.0
+        if ((Test-Path $fo) -and (Test-Path $fm)) { $diff = ((& python (Join-Path $PSScriptRoot 'mirror_board.py') compare $fo $fm) | ConvertFrom-Json).meanBlockDiff }
+        Add-Row 'materials' "mirrored board, normal map ($mode)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = the bitangent ignores a negative determinant'
+    }
+
     # Feature boards lit by the uniform environment alone, so each gate is a ratio on the board or the furnace bound.
     $fc = @{ NegativeScaleTest = '0,0,18.14809,0,0,0,30'; VertexColorTest = '0,0,3.99525,0,0,0,30'; SpecularTest = '0,0,1.72318,0,0,0,30'
              TextureEncodingTest = '0,0,24.79584,0,0,0,30'; TransmissionThinwallTestGrid = '0,0,29.06013,0,0,0,30'
@@ -814,6 +845,13 @@ if ($Suites -contains 'materials') {
         Add-Row 'materials' "mirrored sphere ($mode)" 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the winding flip of a negative determinant is ignored'
         $d = [math]::Abs([math]::Log([math]::Max($s[2][1] / [math]::Max($s[2][0], 1e-9), 1e-9) / [math]::Max($s[3][1] / [math]::Max($s[3][0], 1e-9), 1e-9)))
         Add-Row 'materials' "mirrored plane ($mode)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $n.Code ($d -lt 0.25)) 'red X = the wrong face was culled'
+
+        if ($mode -eq 'raster') {
+            $n = Shot-Mat 'NegativeScaleTest_obj' 'khronos_NegativeScaleTest' (@('--hdr-exposed', '--camera', $fc['NegativeScaleTest'], '--set', 'geometry.gpuDriven=false') + $bt['raster'])
+            $s = Rgb $n.File @('0.731,0.603,0.02', '0.577,0.603,0.02')
+            $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+            Add-Row 'materials' 'mirrored sphere (raster, per-object)' 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the per-object loop ignores the winding flip'
+        }
 
         # Vertex colour times texture: each test check matches its sample-pass check.
         $v = $fx['VertexColorTest']; $worst = 0.0
