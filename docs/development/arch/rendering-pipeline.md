@@ -200,15 +200,14 @@
 > to `+0.0` (glass branch unreachable, medium never engages), so legacy PT paths stay bit-identical (RNG stream
 > + arithmetic). **Corrected gap** (the ROADMAP's `gl_RayFlagsOpaqueEXT` note was stale GLSL): opacity is forced
 > C++-side in `TlasBuilder` (transparent = GLASS mask + FORCE_OPAQUE), so world-class rays already hit + commit
-> glass -- only the BSDF was missing, no TLAS change. **Transmission tint = the volume absorption
-> (`attenuationColor`), NOT baseColor** -- an achromatic clear interface in both tiers, so raster==RT holds and
-> a clear glass stays clear at any albedo. **Documented deviation (Option A, screen-space raster refraction):**
+> glass -- only the BSDF was missing, no TLAS change. *Superseded by "Single-path contracts" (glass energy, tint and
+> weight): base colour now tints the transmission, and the half-vector BTDF helpers are gone.* **Documented deviation (Option A, screen-space raster refraction):**
 > the realtime transparent pass samples a per-view pre-transparent scene snapshot (`RefractionBackdrop`, an RG
 > copy after the fog composite, Set 6 b3) along the refracted view ray, roughness-blurred (Vogel disk) +
 > Beer-Lambert tinted -- single-layer, parallax-approximate, no internal scatter, so PT is the oracle for
 > heavily-frosted glass; rt-reflections gets a bounded Fresnel + env glass tap (no sub-ray). **Deferred:**
-> refracted NEE / colored shadows (shadow rays keep the SOLID mask so glass casts no colored shadow),
-> anisotropic glass lobe, nested media, Kulla-Conty multiscatter.
+> refracted NEE, anisotropic glass lobe, nested media. (Coloured shadows and the multiple-scattering energy shipped
+> since: see "Single-path contracts".)
 
 > **Production sheen.** *Fast-path invariants and BSDF details superseded by "Single-path contracts".*
 > Estevez-Kulla 2017 cloth sheen (fabric / velvet /
@@ -441,24 +440,48 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   crossings on the way, from a second NON-SHADOWING query (`RAY_FLAG_FORCE_NON_OPAQUE`, crossings deduplicated in
   the shader) that runs only while the TLAS holds a `transmission > 0` instance (`rtShadowParams.w`). Per crossing: coverage,
   `transmission (1 - metallic)`, the dielectric Fresnel of the straight ray; a thin-walled sheet (`FLAG_THIN_WALLED`)
-  is one absorbing slab (`ThinSlab`, internal reflections summed, tinted by the base colour); closed glass adds Beer
+  is one absorbing slab (`ThinSlab`, internal reflections summed, tinted by the base colour); closed glass takes
+  the square root of the base colour per interface and adds Beer
   over the chord, summed order-free over candidates (entering faces subtract t, leaving faces add it, each scaled by
   cos_i / cos_t, an unclosed span closed at tMax). Blended surfaces that do not transmit (decals) never block light.
   ReSTIR DI keeps binary visibility in reuse and history; the spatial pass stores the final sample's colour
   (`Reservoir.transmit`, RGB10) and only the shade pass multiplies it in. The sun mask is RGBA8. Raster passes that
   trace read the TLAS-ready render-graph token (`RtSubsystem::GetTlasToken`); the TLAS is always built. Crossings read
-  the stock material record (graph-driven transmission and thickness maps are not seen by shadows), and a thin sheet
-  reflects with the single-interface F in raster and the PT alike (its internal reflections are left out).
+  the stock material record (graph-driven transmission and thickness maps are not seen by shadows).
 - **Thin-walled glass.** `Material::thinWalled` (default on, also for files that predate it: every pane authored
   before it is an open quad) makes a transmissive surface a two-sided sheet of `thickness`: shadow rays, the path
   tracer (straight crossing, never enters a medium) and the transparent pass (straight-through backdrop) share
   `ThinSlab`. Closed-volume glass opts out and refracts.
+- **Glass energy.** `SetGlass` (brdf.slang) fills the glass terms after `MakeSurfaceBRDF`; `HitSurfaceBRDF` is the one
+  ray-side builder. A thin sheet reflects the slab's R (constant over the lobe, x 1 / E of the GGX table) and passes
+  its T, both at the entering interface from either side, so clear glass returns R + T = 1. A closed interface scales
+  reflection and refraction by 1 / E of the rough-dielectric table (Set 0 b10, 33^3 RG16F, `glass_energy_lut.slang`,
+  over NoV, roughness and signed IOR amplitude: x reflected, y total). The path tracer weights a refraction by
+  `GlassTransmitWeight`, which needs no half-vector, so IOR 1 passes straight. Gate: `qa_glass_furnace_*`.
+- **Glass tint.** Base colour tints transmitted light once per passage. glTF asks for the tint but does not fix how a
+  volume's two faces share it; once per passage is our convention (Cycles' too): in full on a thin sheet and the raster
+  backdrop, by its square root per closed interface (`GlassInterfaceTint`) in the path tracer and shadow rays. It
+  multiplies the volume absorption; reflections, internal ones included, stay untinted. Cycles also tints the light its
+  multiple-scattering factor restores, so it renders rough coloured glass more saturated than Luth does.
+- **Emitters inside glass.** At a vertex inside closed glass the path tracer reaches emissive triangles by BSDF sampling
+  alone (full weight): a straight shadow ray is not the refracted path, and its lobe is too narrow to light-sample.
 - **Glass routing and raster refraction.** `transmission > 0` takes the transparent path whatever the render mode
   (`DrawListBuilder`; the mode only decides coverage), matching the TLAS, which keys on transmission too: an
   opaque-mode glass would otherwise transmit nothing. Glass therefore leaves the G-buffer (no RT reflection channel or
   ReSTIR surface of its own; front-layer reflections belong to the radiance cache). Closed glass measures its chord
   with one ray query from the entering face to the next glass face: Beer over the chord, the exit point for the
-  screen-space backdrop lookup, and the exit face's (1 - F); an open mesh keeps the authored thickness.
+  screen-space backdrop lookup, and the exit face's (1 - F); an open mesh keeps the authored thickness. What the exit
+  face reflects back (all of it under total reflection) is followed for up to four legs (`GlassInternalRadiance`);
+  each exit reads the radiance cache, the sky on a miss, or the backdrop colour at a surface without a trusted entry.
+  The walk starts from the share the exit face reflects, so a near-normal pixel stops after one leg.
+- **Glass in fog.** The backdrop is already fogged from the camera, so a glass fragment takes its own segment's
+  in-scatter out of it before adding the fragment fog once. Cache and sky reads are not: `GlassInternalRadiance` fogs
+  each exit leg in closed form (`FogSegment`, scene medium only, FogVolumes excluded). The straight view
+  keeps the fog the backdrop put in the glass's own length (8% at 0.15 / m over 0.6 m). Gates: the `*_fog` rows.
+- **Known glass limits.** An open mesh marked as closed glass, or an object inside coloured closed glass, takes the
+  whole tint in raster and its square root in the path tracer. Rough closed glass at IOR 2.4 and above makes
+  fireflies in the path tracer. Internal reflections can switch between backdrop, cache and sky as a surface's cache
+  entry comes and goes in motion.
 - **Ray coverage.** Blended (Transparent/Fade) instances pass world rays with probability = coverage, decoded like the
   raster fragment's alpha (`BlendCoverage`). Cutouts pass on their cutoff with vertex alpha; ray-side graph cutouts
   decode the graph. The path tracer gives an emitter reached through a glass refraction or a skipped blended surface
@@ -686,7 +709,7 @@ Code: `common/material_bindings_rt.slang`, `rt_sun_shadows.slang`, `restir_initi
 
 Ray-query compute passes bind hand-pinned sets:
 
-- Set 0: the view's global set (UBO, IBL, TLAS b6, environment cube b7, clamp stats b8, LTC b9).
+- Set 0: the view's global set (UBO, IBL, TLAS b6, environment cube b7, clamp stats b8, LTC b9, glass energy b10).
 - Set 1: the view's lighting set (raster Set 3, remapped per pipeline layout); shaders read b0 as a
   `ByteAddressBuffer` in the `lights.slang` layout.
 - Set 2: pass-local images and reservoir buffers.
@@ -751,7 +774,7 @@ Code: `lighting/IBLPrecompute.cpp`, `lighting/SkyExtraction.{h,cpp}`, `lighting/
   RGBA16F cube with a full mip chain (kept for Set 0 b7: skybox, mirror-ray misses, path tracer), irradiance 32²
   (b1), prefiltered 128² with 5 mips (b2, split-sum).
 - The albedo table (512² RG16F, Set 0 b3, `brdf_lut.slang`) is baked from `ggx` by VNDF sampling, with or without an
-  environment map.
+  environment map; so is the rough glass interface's (33³ RG16F, Set 0 b10, `glass_energy_lut.slang`).
 - The LTC table (64² RGBA32F, `LtcTable.inl`, fitted offline by `fit_ltc.py`) is immutable, uploaded at init and
   bound at Set 0 b9 for every view (bound directly, not bindless, so init waits for its upload).
 - `SkyExtraction::Extract` runs before any map is built: the removed region returns as an `ExtractedSun`

@@ -1,0 +1,24 @@
+{
+    "alpha_cutoff": 0.5,
+    "attenuation": [
+        0.10000000149011612,
+        0.5,
+        0.8999999761581421,
+        1.0
+    ],
+    "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+    ],
+    "metalness": 0.0,
+    "render_mode": 0,
+    "roughness": 0.0,
+    "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+    "textures": [],
+    "thickness": 1.5,
+    "thinWalled": false,
+    "transmission": 1.0,
+    "version": 3
+}

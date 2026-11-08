@@ -1,0 +1,729 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 19660.8,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": 14.0
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "AttenuationTest",
+   "uuid": "aed96c4f-6705-5bf2-9951-aa060d3d7995",
+   "transform": {
+    "position": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "active": true,
+   "parent": "aed96c4f-6705-5bf2-9951-aa060d3d7995",
+   "tag": "ROOT",
+   "uuid": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R2_Block_1.0",
+   "uuid": "6a928be8-67e6-50c8-9fbb-9952017e7429",
+   "transform": {
+    "position": [
+     0.0,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "995fe8af-f691-4e1f-9538-3b6df9110074",
+    "meshIndex": 0,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R2_Block_1.5",
+   "uuid": "8239042e-5992-5986-9d02-cced6b8ea542",
+   "transform": {
+    "position": [
+     2.5,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "95c8242a-b826-4c20-9545-e1e9550d5890",
+    "meshIndex": 1,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R2_Block_2.0",
+   "uuid": "562498e4-a1d5-5882-a973-af5693fa6a7c",
+   "transform": {
+    "position": [
+     6.0,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "eff07828-d27e-4c29-9218-424742bda2ec",
+    "meshIndex": 2,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R2_Block_0.50",
+   "uuid": "a2d1234f-fbce-5a5f-b4db-1990939cc2ad",
+   "transform": {
+    "position": [
+     -2.0,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "a23f28d8-e343-4095-9d80-d0ea2356a24e",
+    "meshIndex": 3,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R2_Block_0.25",
+   "uuid": "e6834468-977b-5e97-ab19-82be9e16cde2",
+   "transform": {
+    "position": [
+     -3.5,
+     3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "2fc6a89b-d208-4d84-a308-393523ce55fa",
+    "meshIndex": 4,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "Labels",
+   "uuid": "acb7d254-e74a-5071-921d-5461cbd87514",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "4ce3c416-ca4a-4448-bb8c-c2e1b03589ce",
+    "meshIndex": 5,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R4_Block_1.0",
+   "uuid": "efa4cccc-4dea-5a9c-b7ca-2ec0b2d5a7da",
+   "transform": {
+    "position": [
+     0.0,
+     -3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "995fe8af-f691-4e1f-9538-3b6df9110074",
+    "meshIndex": 0,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R4_Block_1.5",
+   "uuid": "58531821-e6fd-5c14-b213-b4cb42d46752",
+   "transform": {
+    "position": [
+     2.5,
+     -3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.5,
+     1.5,
+     1.5
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "995fe8af-f691-4e1f-9538-3b6df9110074",
+    "meshIndex": 0,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R4_Block_2.0",
+   "uuid": "f87620e6-e0a3-58a9-8711-83191ca0d272",
+   "transform": {
+    "position": [
+     6.0,
+     -3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     2.0,
+     2.0,
+     2.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "995fe8af-f691-4e1f-9538-3b6df9110074",
+    "meshIndex": 0,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R4_Block_0.50",
+   "uuid": "3a1b9ede-3344-56fb-bc90-0940546b611e",
+   "transform": {
+    "position": [
+     -2.0,
+     -3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     0.5,
+     0.5,
+     0.5
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "995fe8af-f691-4e1f-9538-3b6df9110074",
+    "meshIndex": 0,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R4_Block_0.25",
+   "uuid": "a38570b2-7d1c-5179-8f8c-480746d82196",
+   "transform": {
+    "position": [
+     -3.5,
+     -3.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     0.25,
+     0.25,
+     0.25
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "995fe8af-f691-4e1f-9538-3b6df9110074",
+    "meshIndex": 0,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R3_Block_Row",
+   "uuid": "b0f0fccd-e0bb-527b-a207-32bbf3157018",
+   "transform": {
+    "position": [
+     -3.5,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "e04123ca-7d3f-44c7-8189-edefc0bc424a",
+    "meshIndex": 6,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R5_Block_1.0",
+   "uuid": "c7e4c9d2-11e6-55b2-a08b-301190a1e71c",
+   "transform": {
+    "position": [
+     0.0,
+     -6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "2f1ce033-d44f-4d42-be8c-d188210d4cc8",
+    "meshIndex": 7,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R5_Block_1.5",
+   "uuid": "f0bd9c7e-ad0c-5dbd-9722-7fbd5c78c49b",
+   "transform": {
+    "position": [
+     2.5,
+     -6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "7b13d617-55c4-4e1d-aeab-3bda1ecdbe74",
+    "meshIndex": 8,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R5_Block_2.0",
+   "uuid": "619c4c50-1842-5916-aba0-6cffeb782ac6",
+   "transform": {
+    "position": [
+     6.0,
+     -6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "f17fb8de-1380-4c40-bcd2-943961871adf",
+    "meshIndex": 9,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R5_Block_0.50",
+   "uuid": "8c7a5b6c-ae51-53d4-b34f-c61ad292e311",
+   "transform": {
+    "position": [
+     -2.0,
+     -6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "132777f4-5384-419e-85f6-92e35a5d503e",
+    "meshIndex": 10,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R5_Block_0.25",
+   "uuid": "55d48dc1-5b05-5f93-afa1-a62ecaf207ca",
+   "transform": {
+    "position": [
+     -3.5,
+     -6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "c58a55fe-b57c-4ca8-916b-246d95c6779a",
+    "meshIndex": 11,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "MeterGrid",
+   "uuid": "990bc49d-6c74-55a4-812a-0998a5e76424",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     -2.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "cf4cff7e-e79d-46bd-a8c8-c3b037c25259",
+    "meshIndex": 12,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R1_Sample_1.0",
+   "uuid": "03734d18-5106-5ab5-9ef1-4804c4c3a26e",
+   "transform": {
+    "position": [
+     0.0,
+     6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "0345757a-8539-4e6f-bfdb-3fda5bb9ded5",
+    "meshIndex": 13,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R1_Sample_1.5",
+   "uuid": "9da58635-66e3-511a-9c3d-78b75ece2ded",
+   "transform": {
+    "position": [
+     2.5,
+     6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "d5b34881-c5a5-4dd7-af72-cfe53cee3837",
+    "meshIndex": 14,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R1_Sample_2.0",
+   "uuid": "523c4854-e015-56e5-aa06-6b8e603dd5af",
+   "transform": {
+    "position": [
+     6.0,
+     6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "2067bc44-72bd-4edf-b0c6-f134b2fac293",
+    "meshIndex": 15,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R1_Sample_0.50",
+   "uuid": "989011e5-9b59-5957-a9cb-959a8f8dad56",
+   "transform": {
+    "position": [
+     -2.0,
+     6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "475e02fc-374d-4590-b5c3-cca38f2a2c4b",
+    "meshIndex": 16,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  },
+  {
+   "active": true,
+   "parent": "02238301-2e2c-5a44-aa30-61981d52b5f8",
+   "tag": "R1_Sample_0.25",
+   "uuid": "94106fd0-7cab-59fd-91b7-de6f59498933",
+   "transform": {
+    "position": [
+     -3.5,
+     6.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "c3d8aa96-076b-4b50-8f65-cfda5f0809e1",
+    "meshIndex": 17,
+    "modelUUID": "7e31a944-38b8-4645-b586-cb851df651bd"
+   }
+  }
+ ]
+}

@@ -26,7 +26,7 @@ namespace Luth
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
     static constexpr u32 k_ViewPoolStorageImageCount    = 248;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips
     static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 326;  // + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 329;  // + Set 0 b10 glass energy table x3 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -50,6 +50,7 @@ namespace Luth
                 ctx.prefilteredView = std::static_pointer_cast<VKTexture>(lighting.GetPrefilteredMap())->GetImageView();
                 ctx.environmentView = std::static_pointer_cast<VKTexture>(lighting.GetEnvironmentMap())->GetImageView();
                 ctx.brdfView        = std::static_pointer_cast<VKTexture>(lighting.GetBRDFLut())->GetImageView();
+                ctx.glassEnergyView = std::static_pointer_cast<VKTexture>(lighting.GetGlassEnergyLut())->GetImageView();
             }
             ctx.gtaoFinalView = vr.gtaoFinal
                 ? std::static_pointer_cast<VKTexture>(vr.gtaoFinal)->GetImageView()

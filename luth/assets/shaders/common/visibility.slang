@@ -71,7 +71,7 @@ public bool VisibleFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, floa
 // the straight-line ray at the geometric normal (the outside angle on both faces, so no false total reflection):
 //   thin-walled sheet: T = (1 - a) + a tw c (1-F)^2 e / (1 - F^2 e^2), e = exp(-sigma thickness / cos_t),
 //                      c = base colour (glTF thin-walled tint), internal reflections summed;
-//   closed volume:     T = (1 - a) + a tw (1 - F) per interface, plus Beer over the chord between its faces.
+//   closed volume:     T = (1 - a) + a tw sqrt(c) (1 - F) per interface, plus Beer over the chord between its faces.
 // sigma = -ln(attenuationColor) / attenuationDistance. Blended surfaces that do not transmit (decals) stay invisible
 // to shadows, and a cutout's failed alpha test passes fully. see arch/rendering-pipeline.md
 
@@ -124,12 +124,12 @@ GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint prim
 
     float  cosI  = abs(dot(ng, dir));
     float3 sigma = AttenuationSigma(m.attenuation.rgb, m.attenuation.w);
+    float3 tint  = saturate(m.color.rgb * texel.rgb
+                          * (w.x * float3(ge.vbuf[i0*sF + 14u], ge.vbuf[i0*sF + 15u], ge.vbuf[i0*sF + 16u])
+                           + w.y * float3(ge.vbuf[i1*sF + 14u], ge.vbuf[i1*sF + 15u], ge.vbuf[i1*sF + 16u])
+                           + w.z * float3(ge.vbuf[i2*sF + 14u], ge.vbuf[i2*sF + 15u], ge.vbuf[i2*sF + 16u])));
     if ((m.flags & FLAG_THIN_WALLED) != 0u)
     {
-        float3 tint = saturate(m.color.rgb * texel.rgb
-                             * (w.x * float3(ge.vbuf[i0*sF + 14u], ge.vbuf[i0*sF + 15u], ge.vbuf[i0*sF + 16u])
-                              + w.y * float3(ge.vbuf[i1*sF + 14u], ge.vbuf[i1*sF + 15u], ge.vbuf[i1*sF + 16u])
-                              + w.z * float3(ge.vbuf[i2*sF + 14u], ge.vbuf[i2*sF + 15u], ge.vbuf[i2*sF + 16u])));
         float3 R, Ts; ThinSlab(cosI, m.ior, sigma, m.thickness, R, Ts);
         c.T = (1.0 - a) + a * tw * tint * Ts;
     }
@@ -138,7 +138,7 @@ GlassCrossing CrossGlass<A : IAlphaConfirm>(A alpha, uint customIndex, uint prim
         float ior  = max(m.ior, 1.0);
         float F    = F_Dielectric(cosI, 1.0 / ior);
         float cosT = sqrt(max(1.0 - (1.0 - cosI * cosI) / (ior * ior), 1.0e-4));
-        c.T      = float3((1.0 - a) + a * tw * (1.0 - F));
+        c.T      = (1.0 - a) + a * tw * GlassInterfaceTint(tint) * (1.0 - F);
         // The straight shadow ray's chord is d / cos_i, the refracted path inside d / cos_t. The ratio is applied to
         // the summed depth, not per face: per-face sigmas leave a residue that grows with the distance to the glass.
         c.sigma     = sigma;

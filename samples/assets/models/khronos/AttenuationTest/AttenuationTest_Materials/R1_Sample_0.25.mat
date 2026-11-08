@@ -1,0 +1,18 @@
+{
+    "alpha_cutoff": 0.5,
+    "color": [
+        0.5623413324356079,
+        0.8408964276313782,
+        0.9740037322044373,
+        1.0
+    ],
+    "cull_mode": 2,
+    "metalness": 0.0,
+    "render_mode": 0,
+    "roughness": 0.0,
+    "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+    "textures": [],
+    "thinWalled": true,
+    "transmission": 1.0,
+    "version": 3
+}

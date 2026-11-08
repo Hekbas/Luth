@@ -15,6 +15,9 @@ public float2 DfgLookup(float NoV, float roughness)
     return u_BrdfLUT.SampleLevel(float2(saturate(NoV), saturate(roughness)), 0.0).rg;
 }
 
+// Rough dielectric interface albedo (glass_energy_lut.slang): x = reflected, y = reflected + transmitted.
+[[vk::binding(10, 0)]] public Sampler3D u_GlassEnergy;
+
 // Turquin 2019 multiple-scattering factor 1 + F0 (1 - E) / E; view-only, so every path applies it identically.
 public float3 MsCompensation(float2 dfg, float3 F0)
 {
@@ -52,6 +55,12 @@ public struct SurfaceBRDF
     public float  sheenScale;  // 1 - sheen albedo: what the sheen layer leaves of the base below it
     public float  coatScale;   // 1 - coat albedo: what the coat leaves of everything below it (sheen included)
     public float  baseScale;   // sheenScale * coatScale: the base lobes' share, for signals delivered without layers
+    // Thin-walled glass (SetGlass): the slab's reflectance and base-colour-tinted transmittance at the macro
+    // normal, both per channel, summing to 1 for clear white glass.
+    public bool   thinSheet;
+    public float3 sheetR, sheetT;
+    public float3 glassR;      // reflected share of either kind of glass; a clear interface transmits 1 - glassR
+    public float  glassMs;     // glass multiple-scattering factor, 1 / E over both sides of the interface (SetGlass)
     // false where the PT random walk carries subsurface light, so the surface does not count it twice.
     public bool   localSss;
 }
@@ -108,7 +117,33 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
     }
     s.baseScale = s.sheenScale * s.coatScale;
     s.localSss  = true;
+    s.thinSheet = false; s.sheetR = float3(0.0); s.sheetT = float3(0.0); s.glassR = float3(0.0); s.glassMs = 1.0;
     return s;
+}
+
+// The glass terms of a transmissive surface: a closed interface, or a thin-walled sheet with air on both sides, whose
+// faces both see the entering interface and never totally reflect. invariant: call right after MakeSurfaceBRDF when
+// transmission > 0, before any evaluation or sampling; clear white glass then neither gains nor loses energy.
+public void SetGlass(inout SurfaceBRDF s, float3 V, bool thinWalled, float ior, float3 sigma, float thickness)
+{
+    const float NoV = max(dot(s.N, V), 1.0e-4);
+    if (thinWalled)
+    {
+        s.thinSheet = true;
+        s.relEta    = 1.0 / max(ior, 1.0);
+        ThinSlab(abs(dot(s.N, V)), ior, sigma, thickness, s.sheetR, s.sheetT);
+        s.sheetT *= saturate(s.albedo);
+        const float2 dfg = DfgLookup(NoV, s.roughness);
+        s.glassMs = 1.0 / max(dfg.x + dfg.y, 0.05);   // the sheet's reflectance is constant over the lobe
+        s.glassR  = s.sheetR;
+    }
+    else
+    {
+        const float2 e = u_GlassEnergy.SampleLevel(GlassEnergyCoord(NoV, s.roughness, s.relEta), 0.0).rg;
+        s.glassMs = 1.0 / max(e.y, 0.05);
+        s.glassR  = float3(e.x * s.glassMs);
+    }
+    s.specAlbedo = lerp(s.specAlbedo, s.glassR, s.transmission * (1.0 - s.metallic));
 }
 
 // ---- Subsurface scattering (skin / wax / marble): local diffusion approx + the PT random-walk inversion ----
@@ -172,11 +207,15 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     float  NoH = max(dot(s.N, H), 0.0);
     float  HoV = max(dot(H, V), 0.0);
     float3 F   = F_Schlick(HoV, s.F0);
+    float3 ms  = s.msComp;
     if (s.transmission > 0.0)
     {
-        // Interface reflection: blend the Schlick F toward the exact dielectric Fresnel by the transmission
-        // weight, so a glass interface reflects with the correct IOR-driven Fresnel (incl. the TIR ceiling).
-        F = lerp(F, float3(F_Dielectric(HoV, s.relEta)), s.transmission * (1.0 - s.metallic));
+        // The glass share reflects by the exact dielectric Fresnel (with total reflection), a thin sheet by its slab
+        // reflectance.
+        float  tw = s.transmission * (1.0 - s.metallic);
+        float3 Fg = (s.thinSheet ? s.sheetR : float3(F_Dielectric(HoV, s.relEta))) * s.glassMs;
+        F  = lerp(F * ms, Fg, tw);
+        ms = float3(1.0);
     }
 
     // invariant: no microfacet lobe for V below the shading normal, where the VNDF pdf is zero (PT f / pdf).
@@ -193,7 +232,7 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     else
         spec = D_GGX(s.N, H, s.roughness) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
 
-    float3 base = s.diffuseW * s.albedo / kPi + (viewAbove ? spec * s.msComp : float3(0.0));
+    float3 base = s.diffuseW * s.albedo / kPi + (viewAbove ? spec * ms : float3(0.0));
 
     // Sheen (Charlie) over the base, clear coat over both; each layer's scale is its own view-side albedo.
     float sheenW = max(s.sheenColor.r, max(s.sheenColor.g, s.sheenColor.b));
@@ -217,26 +256,12 @@ public float3 EvalSurfBRDFTimesNdotL(float3 L, float3 radiance, float3 V, Surfac
     return (base * NdotL + sssTerms) * radiance;
 }
 
-// CONTRACT: symmetric BTDF -- the (eta_o/eta_i)^2 radiance-compression factor is intentionally omitted; a
-// camera path through a closed interface enters AND exits so it cancels, and the raster refraction seam
-// carries no such factor. PdfGlassBTDF + path_trace's mixture weight assume this convention. Separable
-// Smith G2 = G1(V)*G1(L) keeps eval/pdf mutually consistent. see arch/rendering-pipeline.md
-public float3 EvalGlassBTDFTimesNdotL(float3 L, float3 V, SurfaceBRDF s)
+// A closed interface's refracted direction L, importance-sampled from the VNDF and the (1 - F) split: f |NoL| / pdf.
+// The half-vector density and Jacobian cancel, so a straight crossing (IOR 1), where no half-vector exists, stays exact.
+// CONTRACT: the (eta_o / eta_i)^2 radiance compression is omitted; a path through a closed mesh enters and exits, so it
+// cancels, and the raster backdrop carries no such factor. Separable Smith G2 = G1(V) G1(L), as the energy table.
+public float3 GlassTransmitWeight(float3 L, SurfaceBRDF s)
 {
-    float tw = s.transmission * (1.0 - s.metallic);
-    if (tw <= 0.0) return float3(0.0);
-    float3 h   = GlassHalfVector(V, L, s.relEta, s.N);
-    float  VoH = dot(V, h), LoH = dot(L, h);
-    if (VoH <= 0.0 || LoH >= 0.0) return float3(0.0);
-    float NoV = max(dot(s.N, V), 1.0e-4);
-    float NoL = abs(dot(s.N, L));
-    float a   = s.roughness * s.roughness;
-    float F   = F_Dielectric(VoH, s.relEta);
-    float d   = s.relEta * VoH + LoH;
-    float ft  = D_GGX(s.N, h, s.roughness) * G1_GGX(NoV, a) * G1_GGX(NoL, a)
-              * VoH * (-LoH) / max(NoV * d * d, 1.0e-6);   // f_t * |NoL|, the |NoL| denom cancelled
-    // Achromatic clear interface: the transmission tint is the VOLUME absorption (attenuationColor, applied
-    // as Beer-Lambert in the PT medium / raster beer term), NOT baseColor -- keeps raster == RT and lets a
-    // clear glass stay clear regardless of its albedo.
-    return float3(tw * (1.0 - F) * ft);
+    return GlassInterfaceTint(s.albedo) * (s.transmission * (1.0 - s.metallic) * s.baseScale * s.glassMs
+                                           * G1_GGX(abs(dot(s.N, L)), s.roughness * s.roughness));
 }
