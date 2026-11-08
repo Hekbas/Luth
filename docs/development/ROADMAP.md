@@ -176,6 +176,7 @@
 | v3.30.5 | `asset-links` | Dead asset ids fail loudly and can be relinked: counted error and exit code 5, VOID gate rows, undoable editor repair, reimports and interrupted imports keep ids, textures adopted by source hash, read-only captures, black FBX factor fixed, static emissive triangles cost no CPU per frame. Closes #204 | 2026-12-12 |
 | v3.30.6 | `boot-and-submit` | Engine assets cook once instead of on every boot (persisted keys that also cover shared Slang modules), texture creation and view rebuilds record into the next graphics submit instead of blocking a worker, settings changes build a fresh view instead of rewriting descriptor sets in use | 2026-12-12 |
 | v3.30.7 | `restir-di-bounds` | ReSTIR DI cannot amplify a surface mismatch any more: temporal and spatial merges recompute the canonical target, finite and underflow guards shared with GI, stored irradiance capped at the half-float range, closed-form gate for a shallow light on a glossy floor | 2026-12-12 |
+| v3.30.8 | `khronos-glass` | Glass conserves energy: thin sheets as one lossless reflect/transmit pair, rough closed glass with an energy table, IOR 1 invisible, base colour tints closed glass, raster follows total reflection, fog counted once, seven Khronos boards and white-furnace, tint and Cycles gates | 2026-12-12 |
 
 ---
 
