@@ -219,3 +219,8 @@ passive exceeds the sky), so none needs another renderer. Rows that fail documen
 
 `mirror_board.py` reflects whole boards in x: cutout, blend and closed glass in raster, and the normal-map board under its
 sun alone in both tiers. Raster and rays share the bitangent sign, so only the reflected original shows an error there.
+
+The `glass` suite holds the one gate that needs another renderer. Its white furnace passes for any self-consistent
+lobe, so the path tracer is also scored on rough closed spheres under an uneven sky against committed Cycles means
+(`rough_glass_cycles.json`, `make_rough_glass_reference.py`). Cycles gains 5% (roughness 0.5) to 19% (roughness 1) in
+its own furnace, so each mean is divided by that factor.

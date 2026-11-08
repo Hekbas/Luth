@@ -36,17 +36,18 @@ static const float TRANSPARENT_PI = 3.14159265358979;
 
 // Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus, for
 // an emitter NEE samples, its emission factor (the transparent pass samples no emitter triangles, so every emitter
-// counts here). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN (the entry is absent or untrusted).
+// counts here). t is the hit distance (1e30 on a miss). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN (the entry is absent or untrusted).
 static const uint RAY_MISS = 0u, RAY_CACHED = 1u, RAY_UNKNOWN = 2u;
-uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L)
+uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
 {
-    L = float3(0.0);
+    L = float3(0.0); t = 1.0e30;
     RayDesc ray; ray.Origin = SurfaceRayOrigin(x, n, dir); ray.TMin = 0.0; ray.Direction = dir; ray.TMax = 1.0e30;
     RayQuery<RAY_FLAG_NONE> rq;
     rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_SOLID, ray);
     RasterAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
     alpha.Confirm(rq);
     if (rq.CommittedStatus() == COMMITTED_NOTHING) return RAY_MISS;
+    t = rq.CommittedRayT();
     HitGeometry g = GatherHitGeometry(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                       rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), dir);
     if (!CacheQuery(g.pos, g.ng, L)) return RAY_UNKNOWN;
@@ -56,6 +57,68 @@ uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L)
         L += m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
     }
     return RAY_CACHED;
+}
+
+// The face a ray inside closed glass leaves through: distance and outward normal. False when none follows.
+bool GlassExit(float3 p, float3 dir, out float t, out float3 n)
+{
+    t = 0.0; n = dir;
+    RayDesc ray; ray.Origin = p; ray.TMin = 1.0e-4; ray.Direction = dir; ray.TMax = 1.0e3;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_NONSHADOWING, ray);
+    while (q.Proceed())
+    {
+        float3 nc;
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
+            && GlassFaceLeaves(pc.geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
+                               q.CandidateTriangleBarycentrics(), q.CandidateWorldToObject3x4(), dir, nc))
+        {
+            q.CommitNonOpaqueTriangleHit();   // later candidates are nearer, so the last commit is the exit
+            n = nc;
+        }
+    }
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+    t = q.CommittedRayT();
+    return true;
+}
+
+// Light a face reflects back into the glass (its share of the path is `weight`), followed until it leaves again. These
+// paths seldom end on the screen: each exit reads the cache, the sky on a miss, or `unknown` at a surface without a
+// trusted entry (never sky indoors). Cache and sky know no fog, so the exit leg and viewT, the fog between the camera
+// and the glass, apply here; `unknown` comes from the fogged backdrop.
+// invariant: the last leg leaves whole, so the bounded walk returns no black remainder.
+float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, float roughness, float weight, float viewT,
+                             float3 unknown)
+{
+    float3 L = float3(0.0), T = float3(weight);
+    const uint kLegs = 4u;
+    for (uint leg = 0u; leg < kLegs; ++leg)
+    {
+        float t; float3 n;
+        const bool closed = GlassExit(p, dir, t, n);
+        p += dir * t;
+        T *= exp(-sigma * t);
+        const float F = closed ? F_Dielectric(saturate(dot(dir, n)), ior) : 0.0;
+        const bool  last = !closed || leg + 1u == kLegs || F * max(T.r, max(T.g, T.b)) < 0.02;
+        if (last || F < 1.0)
+        {
+            const float3 d = (closed && F < 1.0) ? refract(dir, -n, ior) : dir;
+            float3 Lo; float tHit;
+            const uint r = RadianceAlongRay(p, n, d, Lo, tHit);
+            if (r != RAY_MISS && (r == RAY_UNKNOWN || !CacheFlag(CACHE_ON) || !CacheFlag(CACHE_TRANSPARENT))) Lo = unknown;
+            else
+            {
+                if (r == RAY_MISS) Lo = (roughness < 0.1) ? SkyRadiance(d) : PrefilteredSky(d, roughness) * ubo.iblIntensity;
+                const float4 fog = ((pc.flags & TRANSPARENT_FLAG_FOG) != 0u) ? FogSegment(p, d, tHit) : float4(0.0, 0.0, 0.0, 1.0);
+                Lo = (Lo * fog.a + fog.rgb) * viewT;
+            }
+            L += T * Lo * (last ? 1.0 : 1.0 - F);
+        }
+        if (last) break;
+        T  *= F;
+        dir = reflect(dir, -n);
+    }
+    return L;
 }
 
 // Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
@@ -126,6 +189,9 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                                        mi.clearcoat, mi.clearcoatRoughness, mi.anisotropy, mi.anisotropyRotation,
                                        mi.transmission, mi.ior, frontFacing, mi.sheenColor, mi.sheenRoughness,
                                        mi.subsurfaceColor, mi.subsurfaceRadius, mi.subsurfaceThickness);
+    if (mi.transmission > 0.0)
+        SetGlass(surf, V, (m.flags & FLAG_THIN_WALLED) != 0u, mi.ior,
+                 AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness);
 
     float3 sunVis = TraceSunShadow(worldPos, nrm);
     DirectionalLightData dl = LoadDirLight();
@@ -147,32 +213,34 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         // exactly nothing: skip its ray. The specular ray draws no random numbers, so the skip moves no sample.
         uint seed = PcgHash(uint(fragCoord.x) ^ PcgHash(uint(fragCoord.y) ^ (ubo.geomTable.z * 2654435761u)));
         const float3 face = frontFacing ? normalize(N) : -normalize(N);
-        float pdf; float3 L, Ls;
+        float pdf, tHit; float3 L, Ls;
         const float3 diffW = surf.albedo * (surf.diffuseW * surf.baseScale * mi.occlusion);
         if (any(diffW != 0.0))
         {
             float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
-            const uint dr = RadianceAlongRay(worldPos, face, d, L);
+            const uint dr = RadianceAlongRay(worldPos, face, d, L, tHit);
             if (dr != RAY_UNKNOWN)
                 color += diffW * (dr == RAY_CACHED ? L : SkyRadiance(d)) - ibl.diffuseIBL;
         }
         if (any(ibl.envBRDF != 0.0))
         {
             float3 R = reflect(-V, nrm);
-            const uint sr = RadianceAlongRay(worldPos, face, R, Ls);
+            const uint sr = RadianceAlongRay(worldPos, face, R, Ls, tHit);
             if (sr != RAY_UNKNOWN)
                 color += (sr == RAY_CACHED ? Ls : PrefilteredSky(R, mi.roughness) * ubo.iblIntensity) * ibl.envBRDF
                        - ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
         }
     }
 
-    // Per-fragment froxel fog at the fragment's depth (the fullscreen composite already fogged opaque).
+    // Per-fragment froxel fog at the fragment's depth (the fullscreen composite already fogged opaque). The backdrop
+    // holds this segment's in-scatter too, so glass takes it out again (max: the fog varies between the two pixels).
+    float4 fog = float4(0.0, 0.0, 0.0, 1.0);
     if ((pc.flags & TRANSPARENT_FLAG_FOG) != 0u)
     {
         const float  viewZ = FroxelDepthToViewZ(fragCoord.z, ubo.nearZ, ubo.farZ);
         const float3 toFrag = worldPos - ubo.cameraPos;
-        const float4 fog    = FogAlongRay(volInScatter, fragCoord.xy / ubo.viewportSize, normalize(toFrag),
-                                          length(toFrag) / max(viewZ, 1.0e-4), viewZ, 0.0);
+        fog = FogAlongRay(volInScatter, fragCoord.xy / ubo.viewportSize, normalize(toFrag),
+                          length(toFrag) / max(viewZ, 1.0e-4), viewZ, 0.0);
         color = color * fog.a + fog.rgb;
     }
 
@@ -183,16 +251,13 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // Base-colour alpha is coverage only in a blended render mode (the ray side's rule); glass routed here from an
     // opaque mode covers fully.
     float alphaOut = cov;
-    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) != 0u)
+    if (surf.thinSheet)
     {
         // Thin sheet: the background is seen straight through (no bend), filtered by the sheet's transmittance
-        // and tinted by the base colour, the same ThinSlab the PT and the shadow rays use.
+        // and tinted by the base colour, the same sheet the PT and the shadow rays use.
         float  tw = mi.transmission * (1.0 - mi.metallic);
-        float3 R, Ts;
-        ThinSlab(abs(dot(nrm, V)), mi.ior, AttenuationSigma(mi.attenuationColor, mi.attenuationDistance), mi.thickness,
-                 R, Ts);
-        float3 back = refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb;
-        color      += back * saturate(mi.baseColor.rgb) * Ts * tw;
+        float3 back = max(refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb - fog.rgb, float3(0.0));
+        color      += back * surf.sheetT * (tw * surf.baseScale);
         alphaOut    = lerp(cov, 1.0, tw);
     }
     else if (mi.transmission > 0.0)
@@ -206,34 +271,18 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
             // an open mesh with none keeps the authored thickness.
             float chord = mi.thickness;
             float tExit = 1.0;   // the far face's transmittance (1 - F), 0 under total internal reflection
-            if (frontFacing)
+            float3 nExit = float3(0.0); float tFace;
+            if (frontFacing && GlassExit(worldPos, rRefr, tFace, nExit))
             {
-                RayDesc ray; ray.Origin = worldPos; ray.TMin = 1.0e-4; ray.Direction = rRefr; ray.TMax = 1.0e3;
-                RayQuery<RAY_FLAG_NONE> q;
-                q.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_NONSHADOWING, ray);
-                float3 nExit = float3(0.0);
-                while (q.Proceed())
-                {
-                    float3 n;
-                    if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
-                        && GlassFaceLeaves(pc.geomTable, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
-                                           q.CandidateTriangleBarycentrics(), q.CandidateWorldToObject3x4(), rRefr, n))
-                    {
-                        q.CommitNonOpaqueTriangleHit();   // later candidates are nearer, so the last commit is the exit
-                        nExit = n;
-                    }
-                }
-                if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-                {
-                    chord = q.CommittedRayT();
-                    tExit = 1.0 - F_Dielectric(saturate(dot(rRefr, nExit)), mi.ior);
-                }
+                chord = tFace;
+                tExit = 1.0 - F_Dielectric(saturate(dot(rRefr, nExit)), mi.ior);
             }
             float3 exitP  = worldPos + rRefr * chord;
             float4 clip   = mul(ubo.viewProjection, float4(exitP, 1.0));
             float2 refrUV = (clip.w > 1.0e-4) ? (clip.xy / clip.w * float2(0.5, 0.5) + 0.5)
                                               : (fragCoord.xy / ubo.viewportSize);
-            float3 beer   = exp(-AttenuationSigma(mi.attenuationColor, mi.attenuationDistance) * chord);
+            const float3 sigma = AttenuationSigma(mi.attenuationColor, mi.attenuationDistance);
+            float3 beer   = exp(-sigma * chord);
             // Roughness-driven frost: a rough interface scatters the transmitted view, so blur the backdrop by
             // roughness (Vogel disk, per-fragment rotated to dither) -- makes the raster path respond to roughness
             // like the PT BTDF. Screen-space can't model internal scatter, so PT stays the oracle for frosted glass.
@@ -247,9 +296,12 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                 float2 uv = clamp(refrUV + float2(cos(th), sin(th)) * rr, float2(0.0), float2(1.0));
                 back += refractionBackdrop.SampleLevel(uv, 0.0).rgb;
             }
-            back *= beer * (1.0 / 16.0);
-            float  Fv     = F_Dielectric(saturate(dot(nrm, V)), relEta);
-            color        += back * ((1.0 - Fv) * tExit * tw);
+            back = max(back * (1.0 / 16.0) - fog.rgb, float3(0.0));
+            if (tExit < 1.0)
+                back = back * tExit + GlassInternalRadiance(exitP, reflect(rRefr, -nExit), mi.ior, sigma, mi.roughness,
+                                                            1.0 - tExit, fog.a, back);
+            back *= beer * saturate(mi.baseColor.rgb);   // tinted once per passage
+            color        += back * (1.0 - surf.glassR) * (tw * surf.baseScale);
             alphaOut      = lerp(cov, 1.0, tw);   // glass provides its own (refracted) background
         }
     }

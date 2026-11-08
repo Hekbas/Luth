@@ -66,17 +66,15 @@ namespace Luth
     }
 
 
-    // Directional-albedo table (512x512, RG16F). Every shading path reads it (MakeSurfaceBRDF), so it is baked
-    // whether or not an environment map loaded.
-    static std::shared_ptr<VKTexture> BakeBrdfLut(VkDevice device)
+    // Fill one BSDF energy table: a compute shader with the storage image at Set 0 b0 and no other input. Every
+    // shading path reads them (MakeSurfaceBRDF, SetGlass), so they are baked whether or not an environment loaded.
+    static std::shared_ptr<VKTexture> BakeEnergyTable(VkDevice device, const std::shared_ptr<VKTexture>& lut,
+                                                      const char* shader, u32 groupsX, u32 groupsY, u32 groupsZ)
     {
-        LH_PROFILE_SCOPE("BRDFLut");
+        LH_PROFILE_SCOPE("BsdfEnergyTable");
         VkDescriptorPool iblPool = CreateIBLDescriptorPool(device, 1);
-        const u32 lutSize = 512;
-        auto lut = std::make_shared<VKTexture>(lutSize, lutSize, TextureFormat::RG16F, 1, 0, 1,
-            VK_IMAGE_USAGE_STORAGE_BIT);
 
-        auto sh = ShaderLibrary::LoadEngine("shaders/brdf_lut.slang");
+        auto sh = ShaderLibrary::LoadEngine(shader);
         auto spv = sh ? sh->GetSpirV() : std::vector<u32>{};
 
         VkDescriptorSetLayoutBinding layoutBinding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
@@ -87,7 +85,7 @@ namespace Luth
         VkDescriptorSetLayout descLayout;
         vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &descLayout);
 
-        VkDescriptorSet descSet = AllocateIBLSet(device, iblPool, descLayout, "IBL.BRDFLut");
+        VkDescriptorSet descSet = AllocateIBLSet(device, iblPool, descLayout, "IBL.EnergyTable");
 
         auto vkLut = lut;
 
@@ -116,7 +114,7 @@ namespace Luth
                 lutPipeline.Bind(cmd);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     lutPipeline.GetLayout(), 0, 1, &descSet, 0, nullptr);
-                vkCmdDispatch(cmd, (lutSize + 15) / 16, (lutSize + 15) / 16, 1);
+                vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
             });
         }
 
@@ -641,7 +639,13 @@ namespace Luth
                 result.environmentMap = envCubemap;
                 vkDestroyDescriptorPool(device, iblPool, nullptr);
             }
-            result.brdfLut = BakeBrdfLut(device);
+            // Group counts follow the shaders' numthreads (16x16x1 and 8x8x8).
+            result.brdfLut = BakeEnergyTable(device,
+                std::make_shared<VKTexture>(512, 512, TextureFormat::RG16F, 1, 0, 1, VK_IMAGE_USAGE_STORAGE_BIT),
+                "shaders/brdf_lut.slang", 32, 32, 1);
+            result.glassEnergyLut = BakeEnergyTable(device,
+                std::make_shared<VKTexture>(k_GlassEnergySize, k_GlassEnergySize, k_GlassEnergySize, TextureFormat::RG16F, VK_IMAGE_USAGE_STORAGE_BIT),
+                "shaders/glass_energy_lut.slang", (k_GlassEnergySize + 7) / 8, (k_GlassEnergySize + 7) / 8, (k_GlassEnergySize + 7) / 8);
 
             // ---- 8. IBL sampler ----
             {
