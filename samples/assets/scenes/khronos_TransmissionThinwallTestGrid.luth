@@ -1,0 +1,468 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 19660.8,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": 14.0
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "TransmissionThinwallTestGrid",
+   "uuid": "375460ed-6230-54b8-be2f-8c6babd4ed01",
+   "transform": {
+    "position": [
+     1.6565918922424316,
+     -4.343443691730498,
+     -0.22571150958538055
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "active": true,
+   "parent": "375460ed-6230-54b8-be2f-8c6babd4ed01",
+   "tag": "ROOT",
+   "uuid": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "CheckerBackdrop",
+   "uuid": "0c5ea3b5-788e-5e96-8c59-11bcad9bc54c",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "226b60ee-ecf6-41f0-baaf-52ecb4f0bb85",
+    "meshIndex": 0,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "ThinWall_IOR1.00",
+   "uuid": "204bd19e-533b-51ae-9e79-82fff40172b6",
+   "transform": {
+    "position": [
+     -3.300614595413208,
+     4.400000095367432,
+     0.35051628947257996
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "a1b4102a-91cd-4a56-ac11-527e2575b12e",
+    "meshIndex": 1,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "ThinWall_IOR1.33",
+   "uuid": "8b08be9c-629a-5c6f-a3d9-47bdd3afa7c0",
+   "transform": {
+    "position": [
+     -1.1006138324737549,
+     4.400000095367432,
+     0.35051625967025757
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "add62592-4ba2-4210-99f6-42fb7f3ae51b",
+    "meshIndex": 2,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "ThinWall_IOR1.50",
+   "uuid": "9c87be9f-d7e2-574b-be1f-fecf733bfa39",
+   "transform": {
+    "position": [
+     1.0993871688842773,
+     4.400000095367432,
+     0.3505162000656128
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "7a8dc103-22ee-437b-a719-0ff7abc760ff",
+    "meshIndex": 3,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "ThinWall_IOR1.76",
+   "uuid": "22d1b886-051f-5466-a021-691cccdfdc22",
+   "transform": {
+    "position": [
+     3.2993879318237305,
+     4.400000095367432,
+     0.3505161702632904
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "1be86c0f-bd7d-4334-aea2-99dd93b1b81e",
+    "meshIndex": 4,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "Volume_IOR1.00",
+   "uuid": "5bf842a7-cc24-51cc-aa1b-e84390342a95",
+   "transform": {
+    "position": [
+     -3.300614833831787,
+     2.200000286102295,
+     0.350516140460968
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "922e6846-2811-4782-9f03-6a6233cd6f12",
+    "meshIndex": 5,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "Volume_IOR1.33",
+   "uuid": "30a7ac8b-37cc-5bab-b4e4-4a18f698a87f",
+   "transform": {
+    "position": [
+     -1.100614070892334,
+     2.200000286102295,
+     0.35051611065864563
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "aad903b3-5ffa-4b58-af3b-710a002c6d36",
+    "meshIndex": 6,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "Volume_IOR1.50",
+   "uuid": "ad14d9fb-a799-51cb-a2b4-cdf209a1330d",
+   "transform": {
+    "position": [
+     1.0993868112564087,
+     2.200000286102295,
+     0.35051608085632324
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "45879c76-e6c3-4736-b1cc-0ce692fea6e0",
+    "meshIndex": 7,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "Volume_IOR1.76",
+   "uuid": "16ab60e3-982b-57c9-8b2b-eef5856f0228",
+   "transform": {
+    "position": [
+     3.2993876934051514,
+     2.200000286102295,
+     0.35051602125167847
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "4308859f-c1eb-45f3-b55b-39094b2e455f",
+    "meshIndex": 8,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "TextBackdrop",
+   "uuid": "8681cb2b-4a7d-5415-8c48-5603baefd87e",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "fb20b398-a952-4890-9e72-6d1da75171ac",
+    "meshIndex": 9,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "TextXaxis",
+   "uuid": "d534f62b-a0b9-50f5-b361-1feddc63f547",
+   "transform": {
+    "position": [
+     0.0,
+     1.9073486328125e-06,
+     1.1368683772161603e-13
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     0.9999998807907104,
+     0.9999998807907104
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "a180d9cc-8c73-4a28-985f-e028965d959c",
+    "meshIndex": 10,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "TextYaxis",
+   "uuid": "57216bbe-8253-5fba-8ca3-f78301293bf2",
+   "transform": {
+    "position": [
+     0.0,
+     9.5367431640625e-07,
+     0.0
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     0.9999998807907104,
+     0.9999998807907104
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "a180d9cc-8c73-4a28-985f-e028965d959c",
+    "meshIndex": 11,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "ThinWall_IOR2.42",
+   "uuid": "1352284e-02b4-5281-9eb3-de691b4cd7b3",
+   "transform": {
+    "position": [
+     5.529480457305908,
+     4.400000095367432,
+     0.3505161702632904
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "0c4f2e2f-d79c-4b07-b659-2592f3ae19b7",
+    "meshIndex": 12,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  },
+  {
+   "active": true,
+   "parent": "6eef3f67-f680-5ce4-9084-e51f8a307919",
+   "tag": "Volume_IOR2.42",
+   "uuid": "53b659eb-dfa1-5e1f-a1a8-f53476714abc",
+   "transform": {
+    "position": [
+     5.529480457305908,
+     2.200000286102295,
+     0.35051602125167847
+    ],
+    "rotation": [
+     -89.99999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "2e2a24d2-fce1-4ebf-b27e-df013650abb9",
+    "meshIndex": 13,
+    "modelUUID": "af585fca-001f-400b-b2fc-17d6be63d909"
+   }
+  }
+ ]
+}

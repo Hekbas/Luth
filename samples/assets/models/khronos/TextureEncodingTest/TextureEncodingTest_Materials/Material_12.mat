@@ -1,0 +1,35 @@
+{
+    "alpha_cutoff": 0.5,
+    "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+    ],
+    "cull_mode": 2,
+    "emissive": [
+        1.0,
+        1.0,
+        1.0,
+        19660.80078125
+    ],
+    "metalness": 1.0,
+    "render_mode": 1,
+    "roughness": 1.0,
+    "shader": "dce001da-6901-4c29-bfd5-0ba5df122c23",
+    "textures": [
+        {
+            "type": 0,
+            "useTexture": true,
+            "uuid": "adba3c00-2a06-43f7-8f73-03b4fbf582f3",
+            "uv": 0
+        },
+        {
+            "type": 7,
+            "useTexture": true,
+            "uuid": "adba3c00-2a06-43f7-8f73-03b4fbf582f3",
+            "uv": 0
+        }
+    ],
+    "version": 3
+}

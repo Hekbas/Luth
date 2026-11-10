@@ -808,6 +808,10 @@ if ($Suites -contains 'materials') {
         return @($j.rois | ForEach-Object { , @($_.meanRgb) })
     }
     function Lum($c) { return 0.2126 * $c[0] + 0.7152 * $c[1] + 0.0722 * $c[2] }
+    function Worst-Channel($c, $ref) {   # largest channel difference over the reference's brightest channel
+        $peak = [math]::Max([math]::Max($ref[0], [math]::Max($ref[1], $ref[2])), 1e-9)
+        return (0..2 | ForEach-Object { [math]::Abs($c[$_] - $ref[$_]) } | Measure-Object -Maximum).Maximum / $peak
+    }
 
     # Factor x texture: the probe is the tangent-test material with metallic factor 0 over a map with metal in B.
     $p = Shot-Mat 'factor_probe' 'khronos_FactorProbe' ($cam + @('--shade', '14', '--frames', '16'))
@@ -843,6 +847,15 @@ if ($Suites -contains 'materials') {
         $d = [math]::Abs([math]::Log(($s[0][1] / [math]::Max($s[0][0], 1e-9)) / ($s[1][1] / [math]::Max($s[1][0], 1e-9))))
         Add-Row 'materials' "sampler $k (TextureSettingsTest)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $t.Code ($d -lt 0.25)) 'red X = the sampler was not imported'
     }
+    # At native scale and under the sky alone: the traced light of an opaque back face, 0.1 m in front of another plane
+    # (the shrunk scene above hides that gap inside the ray-origin offset).
+    # Both draw paths: the GPU-driven buckets and the per-object loop set the facing state separately.
+    foreach ($path in @(@{ Tag = 'GPU-driven'; Id = 'double_sided'; Set = @() }, @{ Tag = 'per-object'; Id = 'double_sided_obj'; Set = @('--set', 'geometry.gpuDriven=false') })) {
+        $t = Shot-Mat $path.Id 'khronos_TextureSettingsTest_native' (@('--camera', '0,0,28.0893,0,0,0,30', '--frames', '32', '--set', 'renderMode=0') + $path.Set)
+        $s = Rgb $t.File @('0.521,0.358,0.018', '0.630,0.358,0.018')
+        $d = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "double-sided back face (TextureSettingsTest, $($path.Tag))" 'test/pass lum' ([math]::Round($d, 3)) '1+/-0.15' (Status-For $t.Code ([math]::Abs($d - 1) -le 0.15)) 'dark = opaque back faces missing from the prepass and the slim G-buffer'
+    }
 
     # IOR + KHR_materials_specular on black dielectrics (reflection only): IOR 1 reflects nothing; specular 0.25 is a quarter of 1.
     $i = Shot-Mat 'ior' 'khronos_IORTestGrid' ($cam + @('--frames', '64', '--set', 'renderMode=0'))
@@ -876,6 +889,100 @@ if ($Suites -contains 'materials') {
         }
     }
 
+    # A whole board reflected in x (every instance det < 0) renders as the reflected image: cutout, blended and glass.
+    foreach ($b in @(@{ Scene = 'khronos_AlphaBlendModeTest'; Cam = '0,1.7977,5.1363,0,0.05,0,14'; What = 'cutout + blend' },
+                     @{ Scene = 'khronos_TransmissionRoughnessTest'; Cam = '0,0,3.23198,0,0,0,30'; What = 'closed glass' })) {
+        $mirrored = "$Out\$($b.Scene)_mirrored.luth"
+        & python (Join-Path $PSScriptRoot 'mirror_board.py') make (Join-Path $sceneDir "$($b.Scene).luth") $mirrored
+        $margs = $mw + @('--hdr-exposed', '--set', 'harness.sun=0', '--set', 'renderMode=0', '--frames', '48', '--camera', $b.Cam)
+        $fo = "$Out\mat_$($b.Scene)_original.pfm"; $fm = "$Out\mat_$($b.Scene)_mirrored.pfm"
+        $c1 = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($b.Scene).luth")) + $margs + @('--hdr', $fo)) "$Out\mat_$($b.Scene)_original.log"
+        $c2 = Invoke-Shot (@($Project, '--scene', $mirrored) + $margs + @('--hdr', $fm)) "$Out\mat_$($b.Scene)_mirrored.log"
+        $code = [math]::Max($c1, $c2); $diff = 1.0
+        if ((Test-Path $fo) -and (Test-Path $fm)) { $diff = ((& python (Join-Path $PSScriptRoot 'mirror_board.py') compare $fo $fm) | ConvertFrom-Json).meanBlockDiff }
+        Add-Row 'materials' "mirrored board, $($b.What) (raster)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = a pass ignores the winding flip'
+    }
+
+    # The normal-mapped board under its directional light alone: green in the map tilts along the bitangent, which must
+    # reflect with the instance. Raster and rays share that sign, so only the reflected original can show an error.
+    $nm = "$Out\khronos_NormalTangentMirrorTest_mirrored.luth"
+    & python (Join-Path $PSScriptRoot 'mirror_board.py') make (Join-Path $sceneDir 'khronos_NormalTangentMirrorTest.luth') $nm
+    foreach ($mode in 'raster', 'pt') {
+        $margs = $mw + $cam + @('--hdr-exposed', '--set', 'harness.sky=0') + $bt[$mode]
+        $fo = "$Out\mat_bitangent_original_$mode.pfm"; $fm = "$Out\mat_bitangent_mirrored_$mode.pfm"
+        $c1 = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'khronos_NormalTangentMirrorTest.luth')) + $margs + @('--hdr', $fo)) "$Out\mat_bitangent_original_$mode.log"
+        $c2 = Invoke-Shot (@($Project, '--scene', $nm) + $margs + @('--hdr', $fm)) "$Out\mat_bitangent_mirrored_$mode.log"
+        $code = [math]::Max($c1, $c2); $diff = 1.0
+        if ((Test-Path $fo) -and (Test-Path $fm)) { $diff = ((& python (Join-Path $PSScriptRoot 'mirror_board.py') compare $fo $fm) | ConvertFrom-Json).meanBlockDiff }
+        Add-Row 'materials' "mirrored board, normal map ($mode)" 'mean block difference' ([math]::Round($diff, 4)) '<=0.05' (Status-For $code ($diff -le 0.05)) 'large = the bitangent ignores a negative determinant'
+    }
+
+    # Feature boards lit by the uniform environment alone, so each gate is a ratio on the board or the furnace bound.
+    $fc = @{ NegativeScaleTest = '0,0,18.14809,0,0,0,30'; VertexColorTest = '0,0,3.99525,0,0,0,30'; SpecularTest = '0,0,1.72318,0,0,0,30'
+             TextureEncodingTest = '0,0,24.79584,0,0,0,30'; TransmissionThinwallTestGrid = '0,0,29.06013,0,0,0,30'
+             TransmissionRoughnessTest = '0,0,3.23198,0,0,0,30'; AttenuationTest = '6.25847,8.34463,41.72316,0,0,0,30' }
+    foreach ($mode in 'raster', 'pt') {
+        $fx = @{}
+        foreach ($m in $fc.Keys) { $fx[$m] = Shot-Mat "$($m)_$mode" "khronos_$m" (@('--hdr-exposed', '--camera', $fc[$m]) + $bt[$mode]) }
+
+        # Mirrored instances (det < 0): a white sphere and a single-sided check plane match their unmirrored twins.
+        $n = $fx['NegativeScaleTest']
+        $s = Rgb $n.File @('0.731,0.603,0.02', '0.577,0.603,0.02', '0.501,0.343,0.018', '0.795,0.343,0.018')
+        $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "mirrored sphere ($mode)" 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the winding flip of a negative determinant is ignored'
+        $d = [math]::Abs([math]::Log([math]::Max($s[2][1] / [math]::Max($s[2][0], 1e-9), 1e-9) / [math]::Max($s[3][1] / [math]::Max($s[3][0], 1e-9), 1e-9)))
+        Add-Row 'materials' "mirrored plane ($mode)" '|ln G/R test - ln G/R pass|' ([math]::Round($d, 3)) '<0.25' (Status-For $n.Code ($d -lt 0.25)) 'red X = the wrong face was culled'
+
+        if ($mode -eq 'raster') {
+            $n = Shot-Mat 'NegativeScaleTest_obj' 'khronos_NegativeScaleTest' (@('--hdr-exposed', '--camera', $fc['NegativeScaleTest'], '--set', 'geometry.gpuDriven=false') + $bt['raster'])
+            $s = Rgb $n.File @('0.731,0.603,0.02', '0.577,0.603,0.02')
+            $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+            Add-Row 'materials' 'mirrored sphere (raster, per-object)' 'scale -1/scale 1 lum' ([math]::Round($r, 3)) '1+/-0.15' (Status-For $n.Code ([math]::Abs($r - 1) -le 0.15)) 'dark = the per-object loop ignores the winding flip'
+        }
+
+        # Vertex colour times texture: each test check matches its sample-pass check.
+        $v = $fx['VertexColorTest']; $worst = 0.0
+        foreach ($u in 0.308, 0.500, 0.708) {
+            $s = Rgb $v.File @("$u,0.340,0.06", "$u,0.747,0.06")
+            $worst = [math]::Max($worst, (Worst-Channel $s[0] $s[1]))
+        }
+        Add-Row 'materials' "vertex colour (VertexColorTest, $mode)" 'worst |test - pass| / peak' ([math]::Round($worst, 3)) '<0.1' (Status-For $v.Code ($worst -lt 0.1)) 'COLOR_0 multiplies the base colour'
+
+        # Texture encoding: factor, plain, gAMA and ICC columns decode to one value per row.
+        $c = $fx['TextureEncodingTest']; $worst = 0.0
+        foreach ($y in 0.349, 0.575, 0.801) {
+            $s = Rgb $c.File @("0.345,$y,0.05", "0.514,$y,0.05", "0.683,$y,0.05", "0.853,$y,0.05")
+            for ($k = 1; $k -lt 4; $k++) { $worst = [math]::Max($worst, [math]::Abs((Lum $s[$k]) / [math]::Max((Lum $s[0]), 1e-9) - 1)) }
+        }
+        Add-Row 'materials' "texture encoding (TextureEncodingTest, $mode)" 'worst |texture/factor - 1|' ([math]::Round($worst, 3)) '<0.05' (Status-For $c.Code ($worst -lt 0.05)) 'sRGB colour, linear data, PNG gamma and ICC chunks ignored'
+
+        # KHR_materials_specular factor 0 at IOR 1.5 reflects nothing (head on, black base).
+        $p = $fx['SpecularTest']; $s = Rgb $p.File @('0.559,0.143,0.015', '0.917,0.143,0.015')
+        $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "specular factor 0 (SpecularTest, $mode)" 'factor 0/factor 1 lum' ([math]::Round($r, 3)) '<0.05' (Status-For $p.Code ($r -lt 0.05)) '1 = specularFactor 0 dropped by the importer'
+
+        # Glass: passive spheres never exceed the radiance of a unit furnace, and an IOR 1 volume is invisible.
+        $g = $fx['TransmissionThinwallTestGrid']
+        $s = Rgb $g.File @('0.527,0.496,0.06', '0.633,0.496,0.06', '0.740,0.496,0.06', '0.848,0.496,0.06', '0.420,0.638,0.04', '0.420,0.496,0.04')
+        $hi = ($s[0..3] | ForEach-Object { Lum $_ } | Measure-Object -Maximum).Maximum
+        Add-Row 'materials' "thin-walled sphere energy ($mode)" 'max sphere mean / furnace' ([math]::Round($hi, 3)) '<=1' (Status-For $g.Code ($hi -le 1)) 'above 1 = the sheet creates energy when hit from behind'
+        $r = (Lum $s[4]) / [math]::Max((Lum $s[5]), 1e-9)
+        Add-Row 'materials' "IOR 1 volume ($mode)" 'volume/thin-wall lum' ([math]::Round($r, 3)) '1+/-0.3' (Status-For $g.Code ([math]::Abs($r - 1) -le 0.3)) '0 = the straight crossing has no half-vector'
+
+        # Base colour tints a transmissive volume: the 1.5 glass tile (0.5, 0.7, 0.9) over the neutral board.
+        $t2 = $fx['TransmissionRoughnessTest']; $s = Rgb $t2.File @('0.49,0.500,0.015', '0.150,0.500,0.04')
+        $r = ($s[0][2] / [math]::Max($s[0][0], 1e-9)) / [math]::Max($s[1][2] / [math]::Max($s[1][0], 1e-9), 1e-9)
+        Add-Row 'materials' "volume glass tint (TransmissionRoughnessTest, $mode)" 'tile B/R over board B/R' ([math]::Round($r, 3)) '>1.4' (Status-For $t2.Code ($r -gt 1.4)) '1 = base colour ignored by closed glass (0.9/0.5 = 1.8)'
+
+        # Beer-Lambert: a 2 m block shows its sample quad (base colour = attenuationColor ^ 2), and a node-scaled 1 m
+        # block equals the modelled 2 m one.
+        $a = $fx['AttenuationTest']; $s = Rgb $a.File @('0.703,0.240,0.030', '0.703,0.385,0.030', '0.697,0.652,0.030')
+        $d = Worst-Channel $s[1] $s[0]
+        Add-Row 'materials' "volume attenuation (AttenuationTest, $mode)" 'worst |block - sample| / peak' ([math]::Round($d, 3)) '<0.1' (Status-For $a.Code ($d -lt 0.1)) 'attenuationColor ^ (distance / attenuationDistance)'
+        $r = (Lum $s[2]) / [math]::Max((Lum $s[1]), 1e-9)
+        Add-Row 'materials' "volume node scale (AttenuationTest, $mode)" 'scaled/modelled lum' ([math]::Round($r, 3)) '1+/-0.1' (Status-For $a.Code ([math]::Abs($r - 1) -le 0.1)) 'thickness follows the node scale'
+    }
+
     # Blend coverage, closed form: a black blended panel passes (1 - alpha) of an emissive backdrop in both tiers.
     foreach ($mode in 'raster', 'pt') {
         $b = Shot-Mat "blend_$mode" 'qa_blend_coverage' (@('--set', 'harness.sky=0', '--set', 'harness.sun=0') + $bt[$mode])
@@ -906,7 +1013,7 @@ if ($Suites -contains 'glass') {
                 '--frames', '16')
     $pt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
             '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '64')
-    foreach ($name in 'qa_glass_slab', 'qa_glass_slab_oblique', 'qa_glass_pane', 'qa_glass_pane_oblique', 'qa_glass_pane_closed') {
+    foreach ($name in 'qa_glass_slab', 'qa_glass_slab_oblique', 'qa_glass_slab_tint', 'qa_glass_pane', 'qa_glass_pane_oblique', 'qa_glass_pane_closed') {
         $exp = $gfx.expected.$name; $roi = $gfx.rois.$name
         foreach ($mode in 'raster', 'pt') {
             if ($mode -eq 'pt' -and $name -eq 'qa_glass_pane_closed') { continue }
@@ -951,16 +1058,32 @@ if ($Suites -contains 'glass') {
     # and a wrong thickness: the transmission route and the measured chord are what pass), raster and path tracer.
     $vpt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=6',
              '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '128')
-    foreach ($name in 'qa_glass_view_pane', 'qa_glass_view_block') {
+    # The fog row is the block in an absorbing medium: light the walls reflect is fogged like the straight view.
+    $fogSet = @('--fog', 'on', '--set', 'scene:environment.fog.enabled=true', '--set', 'scene:environment.fog.extinction=0.15',
+                '--set', 'scene:environment.fog.falloff=0', '--set', 'scene:environment.fog.baseHeight=-50')
+    foreach ($name in 'qa_glass_view_pane', 'qa_glass_view_block', 'qa_glass_view_block_tint', 'qa_glass_view_block_fog') {
+        $fogged = $name -like '*_fog'; $tol = if ($fogged) { 0.04 } else { 0.02 }
         $exp = $gfx.expected.$name; $roi = $gfx.rois.$name
         foreach ($mode in 'raster', 'pt') {
             $f = "$Out\$name.$mode.pfm"
             $args_ = if ($mode -eq 'raster') { $raster } else { $vpt }
-            $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
+            if ($fogged) { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[0,0,0]') }
+            $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($name -replace '_fog$', '').luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
             $r = Glass-Ratio $f $roi 'under'
             $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
             $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
-            Add-Row 'glass' "$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For $c ($worst -le 0.02)) $note
+            if ($fogged -and $mode -eq 'raster') {
+                # The backdrop was fogged before the glass was drawn, the block's own length included: about 8% low here.
+                Add-Row 'glass' "$name.$mode" 'worst channel error (record)' ([math]::Round($worst, 4)) 'record' 'PASS' $note
+            } else {
+                Add-Row 'glass' "$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) "<=$tol" (Status-For $c ($worst -le $tol)) $note
+            }
+            if ($roi.tir) {
+                # Total reflection inside the block: black = the path ends at the wall.
+                $expT = $gfx.expected."${name}_tir"; $r = Glass-Ratio $f $roi 'tir'; $tolT = [math]::Max($tol, 0.03)
+                $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $expT[$_] - 1) } | Measure-Object -Maximum).Maximum
+                Add-Row 'glass' "$name.tir.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) "<=$tolT" (Status-For $c ($worst -le $tolT)) ("rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $expT[0], $expT[1], $expT[2])
+            }
         }
         $j = (& python $hdrStats '--compare' "$Out\$name.raster.pfm" "$Out\$name.pt.pfm") | ConvertFrom-Json
         Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' 'PASS' ("lumRatio {0:N4}" -f $j.lumRatio)
@@ -980,6 +1103,52 @@ if ($Suites -contains 'glass') {
         $b = ((& python $hdrStats $pb (($proi.$k) -join ',')) | ConvertFrom-Json).rois[0].meanRgb
         $worst = [math]::Max([math]::Max([math]::Abs($a[0] / $b[0] - 1), [math]::Abs($a[1] / $b[1] - 1)), [math]::Abs($a[2] / $b[2] - 1))
         Add-Row 'glass' "qa_glass_panel.$k" 'NEE / BSDF-only, worst channel' ([math]::Round($worst, 4)) '<=0.02' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.02))
+    }
+
+    # White furnace: lossless glass spheres under a unit sky vanish whatever the IOR and the roughness. The path tracer
+    # gates every sphere, raster its worst one, also in a lossless fog (albedo 1), which vanishes under that sky too.
+    foreach ($name in 'qa_glass_furnace_closed', 'qa_glass_furnace_thin') {
+        $keys = @($gfx.rois.$name.PSObject.Properties.Name)
+        foreach ($mode in 'pt', 'raster', 'raster_fog') {
+            $f = "$Out\$name.$mode.pfm"
+            $args_ = if ($mode -ne 'pt') { @('--set', 'renderMode=0', '--frames', '64') } else { @('--reference', '--frames', '4', '--spp', "$Spp") }
+            if ($mode -eq 'raster_fog') { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[1,1,1]', '--set', 'scene:environment.fog.anisotropy=0') }
+            $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
+                                '--env', $uniformEnv) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
+            $l = @(Roi-Lum $f @($keys | ForEach-Object { $gfx.rois.$name.$_ -join ',' }))
+            if ($mode -ne 'pt') {
+                $tol = if ($mode -eq 'raster') { 0.01 } else { 0.05 }
+                $w = ($l | ForEach-Object { [math]::Abs($_.meanLum - 1) } | Measure-Object -Maximum).Maximum
+                Add-Row 'glass' "$name.$mode" 'worst |sphere / sky - 1|' ([math]::Round($w, 4)) "<=$tol" (Status-For $c ($w -le $tol)) (($l | ForEach-Object { '{0:N3}' -f $_.meanLum }) -join ' ')
+                continue
+            }
+            for ($k = 0; $k -lt $keys.Count; $k++) {
+                $v = $l[$k].meanLum
+                Add-Row 'glass' "$name.$($keys[$k]).pt" 'sphere / sky' ([math]::Round($v, 4)) '1+/-0.02' (Status-For $c ([math]::Abs($v - 1) -le 0.02)) 'above 1 = created energy, below 1 = lost energy'
+            }
+        }
+    }
+
+    # Rough glass against Cycles (make_rough_glass_reference.py): the furnace passes for any self-consistent lobe, the same
+    # white spheres under an uneven sky do not. Each sphere's disc and four spots on it, every channel, over Cycles' own
+    # furnace. That factor is a region mean, so the spots get the wider tolerance.
+    $cyc = Get-Content (Join-Path $PSScriptRoot 'fixtures\rough_glass_cycles.json') -Raw | ConvertFrom-Json
+    $keys = @($cyc.PSObject.Properties.Name); $f = "$Out\qa_glass_rough.pt.pfm"
+    $c = Invoke-Shot @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_furnace_closed.luth'), '--width', '320', '--height', '240',
+                       '--env', (Join-Path $PSScriptRoot 'fixtures\qa_studio_env.hdr'), '--hdr-exposed', '--reference',
+                       '--frames', '8', '--spp', '1024', '--hdr', $f) "$Out\qa_glass_rough.pt.log"
+    $l = if (Test-Path $f) { @(Roi-Lum $f @($keys | ForEach-Object { $cyc.$_.roi })) } else { @() }
+    foreach ($part in 'disc', 'spots') {
+        $worst = 0.0; $at = ''
+        for ($k = 0; $k -lt $l.Count; $k++) {
+            if (($keys[$k] -like '*_disc') -ne ($part -eq 'disc')) { continue }
+            for ($ch = 0; $ch -lt 3; $ch++) {
+                $e = [math]::Abs($l[$k].meanRgb[$ch] / $cyc.($keys[$k]).rgb[$ch] - 1)
+                if ($e -gt $worst) { $worst = $e; $at = $keys[$k] }
+            }
+        }
+        $tol = if ($part -eq 'disc') { 0.03 } else { 0.10 }
+        Add-Row 'glass' "rough closed glass, $part (pt)" 'worst |PT / Cycles - 1|' ([math]::Round($worst, 4)) "<=$tol" (Status-For $c ($l.Count -gt 0 -and $worst -le $tol)) $at
     }
 
     # ReSTIR DI through a pane: the raw estimator (time-averaged) against the exhaustive loop, both tinted.

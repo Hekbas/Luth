@@ -12,5 +12,12 @@ Unmodified copies from [KhronosGroup/glTF-Sample-Assets](https://github.com/Khro
 | EmissiveStrengthTest | CC-BY 4.0 | Ed Mackey, (c) 2022 AGI |
 | ClearCoatTest | CC-BY 4.0 | Ed Mackey, (c) 2020 Analytical Graphics, Inc. |
 | IORTestGrid | CC0 1.0 | Eric Chadwick |
+| NegativeScaleTest | CC-BY 4.0 | Ed Mackey, (c) 2023 Analytical Graphics, Inc. |
+| VertexColorTest | CC-BY 4.0 | Ed Mackey, (c) 2018 Analytical Graphics, Inc. |
+| TextureEncodingTest | CC0 1.0 | lexaknyazev |
+| SpecularTest | CC-BY 4.0 | Ed Mackey, (c) 2021 Analytical Graphics, Inc. |
+| AttenuationTest | CC-BY 4.0 | Ed Mackey, (c) 2021 Analytical Graphics, Inc. |
+| TransmissionRoughnessTest | CC-BY 4.0 | Ed Mackey, (c) 2021 Analytical Graphics, Inc. |
+| TransmissionThinwallTestGrid | CC0 1.0 | Eric Chadwick |
 
 CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/ . CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/ .

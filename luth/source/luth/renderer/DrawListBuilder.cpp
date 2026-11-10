@@ -1,6 +1,7 @@
 #include "luthpch.h"
 #include "luth/renderer/DrawListBuilder.h"
 #include "luth/core/RenderSnapshot.h"
+#include "luth/renderer/draw/DrawFacing.h"
 #include "luth/renderer/draw/DrawList.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
@@ -76,6 +77,7 @@ namespace Luth
                 }
             }
             dc.cullMode = cullMode;
+            dc.mirrored = IsMirrored(meshSnap.worldMatrix);
 
             if (meshSnap.isSkinned)
             {

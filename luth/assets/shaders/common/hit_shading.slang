@@ -9,20 +9,11 @@ import material_bindings_rt;   // HitSurface + RtAlphaConfirm
 import restir_common;          // light buffer accessors + DrawLightCandidate / ReSampleLight
 import restir_gi_common;       // SampleCosHemisphere
 import brdf;
-import bsdf_sampling;
+__exported import bsdf_sampling;   // HitSurfaceBRDF for the passes that shade through this module
 import sky;
 import visibility;
 import radiance_cache;
 import env_sampling;
-
-// The BSDF surface of a fetched hit, seen from V (V = direction back toward the vertex the hit radiance goes to).
-public SurfaceBRDF HitSurfaceBRDF(HitSurface s, float3 V)
-{
-    return MakeSurfaceBRDF(s.ns, s.T, cross(s.ns, s.T) * s.tSign, s.hasTangent, V, s.baseColor, s.metalness,
-                           s.roughness, s.specular, s.clearcoat, s.clearcoatRoughness, s.anisotropy,
-                           s.anisotropyRotation, s.transmission, s.ior, s.frontFace, s.sheenColor, s.sheenRoughness,
-                           s.subsurfaceColor, s.subsurfaceRadius, s.subsurfaceThickness);
-}
 
 // invariant: one light sample plus the sun, no emission and no MIS; callers own the emitter partition.
 public float3 HitDirectLighting(ByteAddressBuffer lb, GtGeomEntry* geomTable, float3 x, float3 V, HitSurface hs,

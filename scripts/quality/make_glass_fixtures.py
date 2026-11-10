@@ -20,6 +20,21 @@ beside it, per channel):
   qa_glass_view_pane        the thin pane: T = c (1-F)^2 e / (1 - F^2 e^2) at the view angle.
   qa_glass_view_block       a closed 0.6 m block, attenuation C at 0.6 m, authored OPAQUE render mode with a 5 cm
                             thickness: T = (1-F)^2 C; an opaque-mode route or the authored thickness both fail.
+                            Its frame (ROI 'tir') shows the backdrop by total reflection off the side wall: same T.
+
+Base colour of closed glass, TINT on lossless or absorbing volumes: light takes it once per passage, so a missing tint,
+one per interface and one per internal reflection all miss the closed form:
+
+  qa_glass_slab_tint        qa_glass_slab with a base colour (shadow rays): T = TINT (1-F)^2 C.
+  qa_glass_view_block_tint  qa_glass_view_block with a base colour (camera paths, 'tir' included): T = TINT (1-F)^2 C.
+
+qa_glass_view_block also runs in an absorbing fog (FOG_SIGMA, reference.ps1 sets it): both ROIs then gain
+exp(FOG_SIGMA x the path inside the block), which holds no fog, over the open backdrop.
+
+White furnace (uniform unit sky, lossless white glass, so every pixel is 1 whatever the IOR and roughness):
+
+  qa_glass_furnace_closed   spheres of closed glass, columns IOR 1 / 1.5 / 2, rows roughness 0.05 / 0.5 / 1.
+  qa_glass_furnace_thin     the same grid of thin-walled spheres (each ray meets sheets from both sides).
 
 Run:  python scripts/quality/make_glass_fixtures.py
 """
@@ -33,6 +48,7 @@ FIXDIR = os.path.join(REPO, 'scripts', 'quality', 'fixtures')
 SHADER = 'dce001da-6901-4c29-bfd5-0ba5df122c23'   # stock Lit
 PLANE  = 'd9399440-9110-4ed9-af43-d9ea2f98fdd3'   # Plane.fbx: [-1,1]^2 in local XY, facing +Z
 CUBE   = 'fd7f6b5d-9d15-4112-9a9f-b682bf62ca40'   # Cube.fbx: [-1,1]^3
+SPHERE = '4c5ad301-7125-475e-954d-80c64c38a552'   # Sphere.fbx: radius 1 at the origin
 ENV    = {"sky": {"hdri": "00000000-0000-0000-0000-000000000000", "intensity": 0.0, "rotation": 0.0,
                   "sunThreshold": 0.0},
           "exposure": {"ev100": -math.log2(1.2)}}
@@ -41,6 +57,7 @@ IOR, D_SLAB, D_PANE = 1.5, 0.05, 0.005
 C_SLAB = [0.55, 0.8, 0.95]          # attenuation colour reached at the slab thickness
 C_PANE = [0.9, 0.95, 0.7]           # attenuation colour reached at the pane thickness
 TINT   = [0.9, 0.45, 0.25]          # thin-walled base colour (glTF thin-walled tint)
+FOG_SIGMA = 0.15                    # 1/m, the absorbing fog of the view_block fog rows
 CAM, PITCH, FOV = [0.0, 2.2, 4.5], -30.0, 60.0
 
 
@@ -76,6 +93,7 @@ def material(name, n, color, emissive=0.0, glass=None):
         mat.update({"roughness": 0.05, "specular": 1.0, "transmission": 1.0, "ior": IOR,
                     "thickness": glass['thickness'], "attenuation": glass['attenuation'],
                     "thinWalled": glass['thin']})
+        mat.update({k: glass[k] for k in ('ior', 'roughness') if k in glass})
     write(os.path.join(ASSETS, 'materials', name + '.mat'), mat)
     write(os.path.join(ASSETS, 'materials', name + '.mat.meta'), {
         "dependencies": [], "type_settings": {"blend_mode": "Opaque", "shader": "Lit"}, "uuid": uid(8, n),
@@ -110,8 +128,9 @@ def sun(n, elev_deg, az_deg, lux=1.0):
                   {"color": [1.0, 1.0, 1.0], "intensity": lux, "castShadows": True})
 
 
-def scene(name, n, ents):
-    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": ENV, "entities": ents})
+def scene(name, n, ents, sky=0.0):
+    env = dict(ENV, sky=dict(ENV["sky"], intensity=sky))
+    write(os.path.join(ASSETS, 'scenes', name + '.luth'), {"version": 2, "environment": env, "entities": ents})
     write(os.path.join(ASSETS, 'scenes', name + '.luth.meta'), {
         "dependencies": [], "type_settings": {}, "uuid": uid(0xa, n), "version": 1})
     print('scene   ', name)
@@ -240,6 +259,13 @@ for name, glass in [('qa_glass_view_pane', mesh(0, 'Glass', PLANE, mats['pane'],
     else:
         F = fresnel(ci, 1.0 / IOR)
         expect[name] = [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
+        # The frame of the block: rays that totally reflect off its left wall, then leave through the back face onto the
+        # backdrop. Unfolded, the path is the straight one, so the same closed form holds at that view angle.
+        edge = [-1.400, 1.0, 0.3]
+        rois[name]['tir'] = view_project(edge) + [0.012]
+        ci = view_cos(edge)
+        F = fresnel(ci, 1.0 / IOR)
+        expect[name + '_tir'] = [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
 
 # Closed glass whose shadow rays enter one face and leave another at a different angle: two identical absorbing
 # cubes, one low and one high, sun at 30 degrees, camera straight down (so a floor ROI is the same size anywhere).
@@ -326,6 +352,60 @@ scene('qa_moving_light', 0x41, [
             "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V}),
     mesh(0x441, 'Wall', PLANE, bars[0], [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [6.0, 4.0, 1.0]),
     mesh(0x442, 'Light', CUBE, bars[1], [-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.01, 0.01, 0.01])])
+
+# White furnace grids: the camera faces the grid, one ROI per sphere (0.95 of its radius).
+FURNACE_IOR, FURNACE_ROUGH, FURNACE_R, FURNACE_DIST = [1.0, 1.5, 2.0], [0.05, 0.5, 1.0], 0.4, 9.0
+n_mat = 9
+for kind, thin in (('closed', False), ('thin', True)):
+    name = 'qa_glass_furnace_' + kind
+    ents = [entity(n_ent, 'Camera', [0.0, 0.0, FURNACE_DIST], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+                   {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                    "orthographicSize": 10.0, "projection": 0, "verticalFOV": 20.0})]
+    n_ent += 1
+    rois[name] = {}
+    t = math.tan(math.radians(10.0))
+    for i, ior in enumerate(FURNACE_IOR):
+        for j, rough in enumerate(FURNACE_ROUGH):
+            key = 'i%03d_r%03d' % (round(ior * 100), round(rough * 100))
+            mat = material('%s_%s' % (name, key), n_mat, [1.0, 1.0, 1.0],
+                           glass={"thickness": 0.0, "attenuation": [1.0, 1.0, 1.0, 0.0], "thin": thin,
+                                  "ior": ior, "roughness": rough})
+            n_mat += 1
+            x, y = float(i - 1), float(1 - j)
+            ents.append(mesh(n_ent, key, SPHERE, mat, [x, y, 0.0], [0.0, 0.0, 0.0], [FURNACE_R] * 3)); n_ent += 1
+            rois[name][key] = [round(0.5 + x / (FURNACE_DIST * 2.0 * t * 4.0 / 3.0), 4),
+                               round(0.5 - y / (FURNACE_DIST * 2.0 * t), 4),
+                               round(0.95 * FURNACE_R / (FURNACE_DIST * 2.0 * t), 4)]
+    scene(name, n_scene, ents, sky=1.0); n_scene += 1
+
+# Tinted closed glass: the slab's shadow and the block seen through, each the untinted fixture with a base colour.
+mats['slabT'] = material('qa_glass_slab_tint', n_mat, TINT,
+                         glass={"thickness": D_SLAB, "attenuation": C_SLAB + [D_SLAB], "thin": False}); n_mat += 1
+mats['blockT'] = material('qa_glass_block_tint', n_mat, TINT,
+                          glass={"thickness": 0.05, "attenuation": C_BLOCK + [0.6], "thin": False}); n_mat += 1
+scene('qa_glass_slab_tint', n_scene,
+      [camera(n_ent), FLOOR(n_ent + 1), sun(n_ent + 2, 90.0, 180.0),
+       mesh(n_ent + 3, 'Glass', CUBE, mats['slabT'], [0.0, GLASS_Y, 0.0], [0.0, 0.0, 0.0], [1.6, D_SLAB * 0.5, 1.6])])
+n_ent += 4; n_scene += 1
+scene('qa_glass_view_block_tint', n_scene,
+      [entity(n_ent, 'Camera', CAM_V, [PITCH_V, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+              {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+               "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V}),
+       mesh(n_ent + 1, 'Glass', CUBE, mats['blockT'], [-0.75, 1.0, 0.0], [0.0, 0.0, 0.0], [0.7, 0.9, 0.3]),
+       mesh(n_ent + 2, 'Backdrop', PLANE, backdrop, [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [3.0, 2.0, 1.0])])
+n_ent += 3; n_scene += 1
+for base in 'qa_glass_slab', 'qa_glass_view_block':
+    rois[base + '_tint'] = rois[base]
+    for tir in ('', '_tir') if base == 'qa_glass_view_block' else ('',):
+        expect[base + '_tint' + tir] = [k * t for k, t in zip(TINT, expect[base + tir])]
+
+# Absorbing fog around the block. The open ROI mirrors 'under' and has its own view angle, so each path length counts.
+rois['qa_glass_view_block_fog'] = rois['qa_glass_view_block']
+air = lambda ci: (CAM_V[2] + 2.0) / ci        # camera to the backdrop, straight
+for tir, p in (('', [-0.75, 1.0, 0.0]), ('_tir', edge)):
+    ci = view_cos(p)
+    d = air(ci) - 0.6 / ci - air(view_cos(beside))
+    expect['qa_glass_view_block_fog' + tir] = [t * math.exp(-FOG_SIGMA * d) for t in expect['qa_glass_view_block' + tir]]
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')

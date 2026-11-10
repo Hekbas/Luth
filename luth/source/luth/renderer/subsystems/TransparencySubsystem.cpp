@@ -2,6 +2,7 @@
 #include "luth/renderer/subsystems/TransparencySubsystem.h"
 
 #include "luth/renderer/RenderPipeline.h"
+#include "luth/renderer/draw/DrawFacing.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
@@ -138,14 +139,13 @@ namespace Luth
                                            : layout.GetBindingDescriptions();
             auto attribDescs  = emptyInput ? std::vector<VkVertexInputAttributeDescription>{}
                                            : layout.GetAttributeDescriptions();
-            return [bindingDescs, attribDescs, pcRange, oitStore](Material::RenderMode, Material::CullMode cullMode,
-                                                                  VkPolygonMode polygonMode) -> PipelineConfig
+            return [bindingDescs, attribDescs, pcRange, oitStore](Material::RenderMode, VkPolygonMode polygonMode) -> PipelineConfig
             {
                 PipelineConfig config;
                 if (!oitStore)
                     config.colorFormats      = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R8_UNORM };
                 config.depthFormat           = VK_FORMAT_D32_SFLOAT;
-                config.frontFace             = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                config.dynamicFacing         = true;
                 config.bindingDescriptions   = bindingDescs;
                 config.attributeDescriptions = attribDescs;
                 config.polygonMode           = polygonMode;
@@ -154,12 +154,6 @@ namespace Luth
                 config.depthWrite            = false;
                 config.blendEnabled          = !oitStore;
                 config.pushConstantRanges    = { pcRange };
-                switch (cullMode)
-                {
-                    case Material::CullMode::Back:  config.cullMode = VK_CULL_MODE_BACK_BIT;  break;
-                    case Material::CullMode::Front: config.cullMode = VK_CULL_MODE_FRONT_BIT; break;
-                    case Material::CullMode::None:  config.cullMode = VK_CULL_MODE_NONE;      break;
-                }
                 return config;
             };
         };
@@ -508,10 +502,9 @@ namespace Luth
                 const UUID fragUUID = shader->Handle;
 
                 auto& geo = m_Pipeline->GetGeometry();
-                Material::CullMode currentCull = Material::CullMode::Back;
                 bool currentSkinned = false;
                 auto* pipeline = m_OitPm.GetOrCreate(fragUUID, Material::RenderMode::Transparent,
-                    currentCull, polyMode, geo.GetPBRVertSpv(), m_OitStoreFragSpv);
+                    polyMode, geo.GetPBRVertSpv(), m_OitStoreFragSpv);
                 if (!pipeline) { sys.GetFrameDebugger().EndCapturePass(); return; }
                 pipeline->Bind(cmd);
 
@@ -548,20 +541,20 @@ namespace Luth
                 const auto& indirectRegion = geo.GetIndirectRegion();
                 for (const auto& dc : draws)
                 {
-                    if (dc.cullMode != currentCull || dc.isDeformed != currentSkinned)
+                    if (dc.isDeformed != currentSkinned)
                     {
-                        currentCull    = dc.cullMode;
                         currentSkinned = dc.isDeformed;
                         VKPipeline* newPipeline = currentSkinned
                             ? m_OitSkinnedPm.GetOrCreate(fragUUID, Material::RenderMode::Transparent,
-                                  currentCull, polyMode, geo.GetPBRSkinnedVertSpv(), m_OitStoreFragSpv)
+                                  polyMode, geo.GetPBRSkinnedVertSpv(), m_OitStoreFragSpv)
                             : m_OitPm.GetOrCreate(fragUUID, Material::RenderMode::Transparent,
-                                  currentCull, polyMode, geo.GetPBRVertSpv(), m_OitStoreFragSpv);
+                                  polyMode, geo.GetPBRVertSpv(), m_OitStoreFragSpv);
                         if (!newPipeline) continue;
                         newPipeline->Bind(cmd);
                         vkCmdPushConstants(cmd, newPipeline->GetLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                             0, sizeof(TransparentPC), &pc);
                     }
+                    SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
 
                     auto mesh = dc.model->GetMesh(dc.meshIndex);
                     if (!mesh) continue;
@@ -591,9 +584,7 @@ namespace Luth
                         u32 idx = entt::to_entity(dc.entity);
                         if (idx < tags.size() && tags[idx])
                             entName = tags[idx];
-                        u32 vkCull = (currentCull == Material::CullMode::Back) ? VK_CULL_MODE_BACK_BIT
-                                   : (currentCull == Material::CullMode::Front) ? VK_CULL_MODE_FRONT_BIT
-                                   : VK_CULL_MODE_NONE;
+                        const u32 vkCull = ToVkCullMode(dc.cullMode);
                         sys.GetFrameDebugger().CaptureIndirectDraw("OITStore",
                             dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
                             entName, dc.entityIndex, ib->GetCount(),
@@ -737,10 +728,9 @@ namespace Luth
                 const UUID fragUUID = shader->Handle;
 
                 auto& geo = m_Pipeline->GetGeometry();
-                Material::CullMode currentCull = Material::CullMode::Back;
                 bool currentSkinned = false;
                 auto* pipeline = m_SortedPm.GetOrCreate(fragUUID, Material::RenderMode::Transparent,
-                    currentCull, polyMode, geo.GetPBRVertSpv(), m_TransparentFragSpv);
+                    polyMode, geo.GetPBRVertSpv(), m_TransparentFragSpv);
                 if (!pipeline) { sys.GetFrameDebugger().EndCapturePass(); return; }
                 pipeline->Bind(cmd);
 
@@ -778,20 +768,20 @@ namespace Luth
                 {
                     const DrawCommand& dc = draws[data.order[k]];
 
-                    if (dc.cullMode != currentCull || dc.isDeformed != currentSkinned)
+                    if (dc.isDeformed != currentSkinned)
                     {
-                        currentCull    = dc.cullMode;
                         currentSkinned = dc.isDeformed;
                         VKPipeline* newPipeline = currentSkinned
                             ? m_SortedSkinnedPm.GetOrCreate(fragUUID, Material::RenderMode::Transparent,
-                                  currentCull, polyMode, geo.GetPBRSkinnedVertSpv(), m_TransparentFragSpv)
+                                  polyMode, geo.GetPBRSkinnedVertSpv(), m_TransparentFragSpv)
                             : m_SortedPm.GetOrCreate(fragUUID, Material::RenderMode::Transparent,
-                                  currentCull, polyMode, geo.GetPBRVertSpv(), m_TransparentFragSpv);
+                                  polyMode, geo.GetPBRVertSpv(), m_TransparentFragSpv);
                         if (!newPipeline) continue;
                         newPipeline->Bind(cmd);
                         vkCmdPushConstants(cmd, newPipeline->GetLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                             0, sizeof(TransparentPC), &pc);
                     }
+                    SetDrawFacing(cmd, dc.cullMode, dc.mirrored);
 
                     auto mesh = dc.model->GetMesh(dc.meshIndex);
                     if (!mesh) continue;
@@ -823,9 +813,7 @@ namespace Luth
                         u32 idx = entt::to_entity(dc.entity);
                         if (idx < tags.size() && tags[idx])
                             entName = tags[idx];
-                        u32 vkCull = (currentCull == Material::CullMode::Back) ? VK_CULL_MODE_BACK_BIT
-                                   : (currentCull == Material::CullMode::Front) ? VK_CULL_MODE_FRONT_BIT
-                                   : VK_CULL_MODE_NONE;
+                        const u32 vkCull = ToVkCullMode(dc.cullMode);
                         sys.GetFrameDebugger().CaptureIndirectDraw("TransparentPass",
                             dc.model->GetName() + "[" + std::to_string(dc.meshIndex) + "]",
                             entName, dc.entityIndex, ib->GetCount(),

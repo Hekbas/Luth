@@ -61,6 +61,7 @@ namespace Luth
         bool               cutout   = false;
         bool               deformed = false;
         Material::CullMode cullMode = Material::CullMode::Back;
+        bool               mirrored = false;
         UUID               frag     = UUID::Invalid();
         u32                vbChunk  = ~0u;   // ~0: deformed (no vertex buffer bound)
         u32                ibChunk  = 0;

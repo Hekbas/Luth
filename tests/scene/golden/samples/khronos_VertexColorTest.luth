@@ -1,0 +1,133 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "parent": "",
+            "tag": "VertexColorTest",
+            "transform": {
+                "position": [
+                    -5.960464477539063e-08,
+                    -0.0,
+                    -0.024312619119882584
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "75bcb3bb-0e78-59fd-bbbe-37c5997d5c19"
+        },
+        {
+            "active": true,
+            "parent": "75bcb3bb-0e78-59fd-bbbe-37c5997d5c19",
+            "tag": "ROOT",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    -0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "c6ca42d9-48ad-59e3-92a7-5018d942e26b"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "b762dbd6-d74e-4269-b156-e0a4ec601552",
+                "meshIndex": 0,
+                "modelUUID": "18173135-742d-46d0-ad96-2b59d0bef02b"
+            },
+            "parent": "c6ca42d9-48ad-59e3-92a7-5018d942e26b",
+            "tag": "Labels",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.9126079678535461
+                ],
+                "rotation": [
+                    90.00000762939453,
+                    -0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0000001192092896,
+                    1.0000001192092896
+                ]
+            },
+            "uuid": "91d5ce69-e214-53d0-9bbf-2fb258a6b78a"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "eb698548-70d5-4fd9-9262-51a93b0bf7e9",
+                "meshIndex": 1,
+                "modelUUID": "18173135-742d-46d0-ad96-2b59d0bef02b"
+            },
+            "parent": "c6ca42d9-48ad-59e3-92a7-5018d942e26b",
+            "tag": "VertexColorTest",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    -0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    0.07413393259048462
+                ]
+            },
+            "uuid": "3d213e3a-256f-5295-a0e2-755210c462fa"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": 14.0
+        },
+        "fog": {
+            "albedo": [
+                0.8999999761581421,
+                0.8999999761581421,
+                0.8999999761581421
+            ],
+            "anisotropy": 0.6000000238418579,
+            "baseHeight": 0.0,
+            "enabled": false,
+            "extinction": 0.019999999552965164,
+            "falloff": 0.05000000074505806,
+            "height": 100.0
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 19660.80078125,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

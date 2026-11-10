@@ -195,6 +195,7 @@ namespace Luth
                 key.cutout   = cutout;
                 key.deformed = dc.isDeformed;
                 key.cullMode = dc.cullMode;
+                key.mirrored = dc.mirrored;
                 key.frag     = dc.fragShaderUUID;
                 key.ibChunk  = ib->GetPoolChunk();
                 key.vbChunk  = dc.isDeformed ? ~0u : (vb && vb->IsPooled() ? vb->GetPoolChunk() : ~1u);
@@ -203,7 +204,7 @@ namespace Luth
                 for (; b < m_Buckets.size(); ++b)
                 {
                     const CullBucket& o = m_Buckets[b];
-                    if (o.cutout == key.cutout && o.deformed == key.deformed && o.cullMode == key.cullMode
+                    if (o.cutout == key.cutout && o.deformed == key.deformed && o.cullMode == key.cullMode && o.mirrored == key.mirrored
                         && o.frag == key.frag && o.ibChunk == key.ibChunk && o.vbChunk == key.vbChunk)
                         break;
                 }
@@ -226,6 +227,7 @@ namespace Luth
             if (x.cutout != y.cutout)     return !x.cutout;
             if (x.deformed != y.deformed) return !x.deformed;
             if (x.cullMode != y.cullMode) return x.cullMode < y.cullMode;
+            if (x.mirrored != y.mirrored) return !x.mirrored;
             if (x.ibChunk != y.ibChunk)   return x.ibChunk < y.ibChunk;
             return x.vbChunk < y.vbChunk;
         });

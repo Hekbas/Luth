@@ -43,7 +43,7 @@ VOut main(uint vid : SV_VertexID, uint baseInstance : SV_StartInstanceLocation)
     float3 N = normalize(mul(NormalMatrix(obj.model), dNrm));
     float3 T = normalize(mul((float3x3)obj.model, dTan.xyz));
     T = normalize(T - dot(T, N) * N);
-    float3 Bt = cross(N, T) * dTan.w;   // handedness sign fixes mirrored-UV bitangents
+    float3 Bt = cross(N, T) * dTan.w * MirrorSign(obj.model);   // signs: mirrored UVs, mirrored instance
     o.T = T; o.B = Bt; o.N = N;
 
     o.materialIndex = obj.materialIndex;
