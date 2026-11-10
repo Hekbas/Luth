@@ -502,7 +502,7 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         const RestirGiSettings& settings = m_Pipeline->GetSystem().GetRestirGiSettings();
-        if (!settings.enabled || !m_InitialPipeline || !m_TemporalPipeline || !m_SpatialPipeline || !m_ShadePipeline) return {};
+        if (!IsEnabled() || !m_InitialPipeline || !m_TemporalPipeline || !m_SpatialPipeline || !m_ShadePipeline) return {};
 
         ViewResources* preflightVr = m_Pipeline ? m_Pipeline->GetCurrentViewResources() : nullptr;
         if (!preflightVr || !preflightVr->restirGiDI
