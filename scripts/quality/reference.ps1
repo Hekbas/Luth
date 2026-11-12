@@ -577,8 +577,10 @@ if ($Suites -contains 'history') {
         @{ Name = 'relight';      A = @($sceneA, $relight);                                     B = $null },
         @{ Name = 'scene switch'; A = @($sceneA, @('--seq-event', "10:scene:$sceneB"));         B = @($sceneB, @('--seq-event', "10:scene:$sceneB")) },
         @{ Name = 'camera switch'; A = @($sceneA, @('--seq-event', '10:camera:Camera2'));       B = @($sceneA, @('--seq-event', '0:camera:Camera2', '--seq-event', '10:reset-scene')) },
-        @{ Name = 'GI half-res toggle (in-place realloc)'; A = @($sceneA, @('--set', 'restirGi.halfResolution=1', '--seq-event', '10:set:restirGi.halfResolution=0'));
-           B = @($sceneA, @('--set', 'restirGi.halfResolution=0', '--seq-event', '10:reset')) },
+        # Legacy kernel: it blends whatever the fresh (zeroed) history holds, so skipping the reset shows. The jittered one
+        # reads zero samples in it and starts over by itself, which leaves the control nothing to fail on.
+        @{ Name = 'GI half-res toggle (in-place realloc)'; A = @($sceneA, @('--set', 'upscaler.kernel=0', '--set', 'restirGi.halfResolution=1', '--seq-event', '10:set:restirGi.halfResolution=0'));
+           B = @($sceneA, @('--set', 'upscaler.kernel=0', '--set', 'restirGi.halfResolution=0', '--seq-event', '10:reset')) },
         @{ Name = 'fog relight';  A = @($sceneA, ($relight + @('--fog', 'on')));                B = @($sceneB, @('--seq-event', '10:reset-scene', '--fog', 'on')) }
     )
     $relightA = $null

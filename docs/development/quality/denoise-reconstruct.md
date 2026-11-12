@@ -48,3 +48,51 @@ The TAA-on control differs least: the resolve's own `max(rgb, 0)` drops a NaN at
 neighbourhood statistics carry it. A scene edit made after sequence frame N is scored at N + 2 (one render later
 than a camera reset), so the switch and teleport references use the scene-carried reset. Post-TAA temporal CoV and the
 reconstruct rows are unchanged from the baselines above.
+
+## Upscaler (`-Suites reconstruct`)
+
+Measured 2026-12-12, RTX 3080, 960x540 output, against `--accumulate 64` at the output extent (same scene, TAA off).
+Energy is the mean of what the resolve puts out over the mean of what it was given, 48 frames.
+
+| Scene | Native relMSE (Legacy) | Quality relMSE | Native CoV (Legacy) | Quality CoV / Native | Energy, Native | Energy, Quality |
+|---|---|---|---|---|---|---|
+| smoke_helmet | 1.6e-4 (1.3e-3) | 4.2e-4 | 0.0013 (0.0020) | 0.76 | 0.999 | 0.998 |
+| Sponza | 2.3e-4 (5.6e-4) | 1.1e-3 | 0.070 (0.107) | 0.77 | 0.997 | 1.004 |
+| Dimitrescu | 3.4e-3 (4.5e-3) | 1.4e-2 | 0.104 (0.234) | 0.81 | 0.980 | 0.982 |
+| Bistro | 9.1e-3 (2.6e-2) | 1.9e-2 | 0.049 (0.089) | 0.70 | 0.997 | 0.992 |
+
+Control without the highlight hold (`harness.taaNoHold=1`), Dimitrescu at Quality: 0.83.
+
+- **Dimitrescu at Quality ends 9 % under the accumulated image.** 7 % of it is there before the upscaler runs: a few
+  specular glints on the chandelier shade darker at a lower internal extent, also in a 64-phase accumulation at 640x360
+  (0.909 of the 960x540 one). That belongs to the half-resolution specular path and its denoiser.
+- **relMSE hangs on few pixels.** On Bistro at Quality the 100 worst pixels, each one texel off the edge of a string light,
+  carry 81 % of it.
+
+A light 1.5 px wide crosses a wall at 1.5 px a frame (`qa_moving_light`). Energy more than 6 px behind it, worst frame, as a
+share of its energy at rest:
+
+| Preset | Left behind | Target |
+|---|---|---|
+| Native / Quality | 0.012 / 0.016 | <= 0.02 |
+| Performance, from 20 frames after the start | 0.036 | <= 0.05 |
+| Control: history unclamped | 2.2 | >= 0.2 |
+
+At Performance that light is thinner than a texel: many frames miss it, so it blinks while it moves and keeps 4 % of its
+energy. Where it rested it stays lit for as long as it used to go unsampled (about 10 frames).
+
+## Cost and extents
+
+Release, 2560x1440, present immediate, 200 frames, two runs each, no game running.
+
+| | Sponza | Bistro |
+|---|---|---|
+| GPU span, Native | 36.4 / 36.7 ms | 69.6 / 72.2 ms |
+| GPU span, Quality | 19.0 / 18.4 ms | 34.6 / 34.9 ms |
+| TaaResolve, Jittered (Legacy) | 0.30 (0.18) ms | 0.29 (0.18) ms |
+| Device-local memory, Native / Quality | 5266 / 4500 MB | 5270 / 4755 MB |
+
+- LOD: with occlusion culling off, Native and Quality draw the same meshes (227 and 2315 draws; triangles equal on Sponza,
+  4 of 2.49 M apart on Bistro).
+- Picking returns the same entity at every preset. Changing preset, entering and leaving play, and switching between the
+  Scene and Game panels log no validation errors.
