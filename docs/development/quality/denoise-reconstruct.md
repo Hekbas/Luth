@@ -58,14 +58,18 @@ Energy is the mean of what the resolve puts out over the mean of what it was giv
 |---|---|---|---|---|---|---|
 | smoke_helmet | 1.6e-4 (1.3e-3) | 4.2e-4 | 0.0013 (0.0020) | 0.76 | 0.999 | 0.998 |
 | Sponza | 2.3e-4 (5.6e-4) | 1.1e-3 | 0.070 (0.107) | 0.77 | 0.997 | 1.004 |
-| Dimitrescu | 3.4e-3 (4.5e-3) | 1.4e-2 | 0.104 (0.234) | 0.81 | 0.980 | 0.982 |
-| Bistro | 9.1e-3 (2.6e-2) | 1.9e-2 | 0.049 (0.089) | 0.70 | 0.997 | 0.992 |
+| Dimitrescu | 3.2e-3 (4.2e-3) | 1.4e-2 | 0.105 (0.235) | 0.81 | 0.981 | 0.976 |
+| Bistro | 9.0e-3 (2.6e-2) | 1.9e-2 | 0.049 (0.088) | 0.70 | 0.997 | 0.992 |
 
-Control without the highlight hold (`harness.taaNoHold=1`), Dimitrescu at Quality: 0.83.
+Control without the highlight hold (`harness.taaNoHold=1`), Dimitrescu at Quality: 0.81.
 
-- **Dimitrescu at Quality ends 9 % under the accumulated image.** 7 % of it is there before the upscaler runs: a few
+- **Dimitrescu at Quality ends 10 % under the accumulated image.** 7 % of it is there before the upscaler runs: a few
   specular glints on the chandelier shade darker at a lower internal extent, also in a 64-phase accumulation at 640x360
   (0.909 of the 960x540 one). That belongs to the half-resolution specular path and its denoiser.
+- **Mip offset 0 is the best of 0, -0.5 and -1** at Quality: relMSE 9.7e-4 / 1.1e-3 / 1.2e-3 on Sponza, 1.8e-2 / 1.9e-2 /
+  2.0e-2 on Bistro, 1.6e-2 / 2.6e-2 / 8.5e-2 on Dimitrescu.
+- A camera move without a reset ghosts for 8 frames (Legacy 6, history unclamped 14). With the reactive mask refracted
+  content ghosts for 1 frame instead of 3.
 - **relMSE hangs on few pixels.** On Bistro at Quality the 100 worst pixels, each one texel off the edge of a string light,
   carry 81 % of it.
 
