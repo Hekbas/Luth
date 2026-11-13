@@ -198,6 +198,23 @@ A run that dies (device loss, crash) writes no image and no metrics. Its rows mu
 as NaN, which passes no gate, and the exit code voids the row. A suite must neither stop at a lost run nor leave its rows
 out. `test_gates.py` runs every suite against a stub that always dies; run it after editing `reference.ps1`.
 
+### Repeatability
+
+Warm-up start resets the seeds and every view history, so two runs of one build normally agree to a few pixels. What is
+left, measured on Bistro at 1280x720 (RTX 3080, driver 621.24):
+
+- **Depth ties.** One to three pixels change owner between runs. The depth buffer is bit-identical.
+- **Rounding.** After 120 frames 1 to 5% of the pixels differ by about one half-float step (relMSE up to 4e-7).
+- **Ray results.** About 1 run in 20 starts from another state: scattered indirect samples differ in the first frame
+  (2k to 79k pixels after the denoiser) and the image keeps that difference. The mean moves by 3e-6, but relMSE against a
+  normal run reaches 0.025 through a few bright pixels. Over 98 runs the instances, materials, LODs, lights, alias table,
+  seeds and TLAS contents were identical in normal and deviating runs, and the rate is the same with the radiance cache
+  off, so the difference arises on the GPU. The exact cause is not known. Compare means over runs, or use
+  `parity_ab.ps1`, before blaming a change.
+
+The sealed-room fog row once flickered between 7e-5 and 1e-3. That was history from the load frames, traced before the
+scene's acceleration structures existed; the warm-up reset removed it, and `harness.historyReset=0` brings it back.
+
 ### Measurement discipline
 
 - A comparison is valid only if its control run does not move; if the control drifts, the run is void.
