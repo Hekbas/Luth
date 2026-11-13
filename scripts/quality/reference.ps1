@@ -1002,6 +1002,22 @@ if ($Suites -contains 'glass') {
         Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' 'PASS' ("lumRatio {0:N4}" -f $j.lumRatio)
     }
 
+    # Seen through glass in a mirror: the reflection ray goes on behind the glass, where a sky tap would be black here.
+    $mroi = $gfx.rois.qa_glass_mirror
+    # Path tracer: the pane with light sampling (MIS across a straight sheet), the slab by BSDF sampling alone, since
+    # light sampling owns an emitter behind closed glass and almost never hits a mirror's lobe.
+    foreach ($v in @(@{ Mode = 'raster';  Glass = @('pane', 'slab'); Set = $raster + @('--set', 'reflections.enabled=1') },
+                     @{ Mode = 'pt';      Glass = @('pane');         Set = $vpt },
+                     @{ Mode = 'pt-bsdf'; Glass = @('slab');         Set = $vpt + @('--set', 'pathTrace.nee=0') })) {
+        $mode = $v.Mode; $f = "$Out\qa_glass_mirror.$mode.pfm"
+        $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_glass_mirror.luth')) + $v.Set + @('--hdr', $f)) "$Out\qa_glass_mirror.$mode.log"
+        foreach ($g in $v.Glass) {
+            $exp = $gfx.expected."qa_glass_mirror_$g"; $r = Glass-Ratio $f $mroi $g
+            $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $exp[$_] - 1) } | Measure-Object -Maximum).Maximum
+            Add-Row 'glass' "qa_glass_mirror.$g.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.03' (Status-For $c ($worst -le 0.03)) ("rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2])
+        }
+    }
+
     # Independent estimator: a large emissive panel over a slab and a pane, black sky. Next-event estimation (the
     # shadow-ray transmittance) against BSDF sampling alone (real refraction, Fresnel and Beer), per ROI and channel.
     $panel = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_panel.luth'), '--width', '320', '--height', '240',
