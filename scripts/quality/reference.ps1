@@ -109,9 +109,22 @@ if (-not (Test-Path $TestProject)) {
 }
 
 $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
+# A run that died (device loss, crash) wrote no image: its statistics read NaN, which passes no gate and, unlike a null
+# divisor, does not end the script. The exit code marks the row VOID.
 function Roi-Lum([string] $file, [string[]] $list) {
+    if (-not (Test-Path $file)) {
+        $nan = [double]::NaN
+        return @($list | ForEach-Object { [pscustomobject]@{ roi = $_; meanLum = $nan; meanRgb = @($nan, $nan, $nan); pixels = $nan } })
+    }
     $j = (& python $hdrStats $file @list) | ConvertFrom-Json
     return @($j.rois | ForEach-Object { $_ })
+}
+function Hdr-Compare([string] $test, [string] $ref) {
+    if (-not ((Test-Path $test) -and (Test-Path $ref))) {
+        $nan = [double]::NaN
+        return [pscustomobject]@{ relMSE = $nan; maxRelErr = $nan; lumRatio = $nan; refMeanLum = $nan }
+    }
+    return (& python $hdrStats --compare $test $ref) | ConvertFrom-Json
 }
 
 # ---- Closed-form fixtures ----
@@ -225,6 +238,7 @@ if ($Suites -contains 'fixtures') {
         Add-Row 'decay' $name 'frames to <1% after lights-off' $off.framesTo1pctOfStart '<=60' (Status-For $code ($off.framesTo1pctOfStart -ge 0 -and $off.framesTo1pctOfStart -le 60)) ("settled {0:N4}" -f $off.settled)
         Add-Row 'decay' $name 'frames to 90% after lights-on' $on.framesTo90pct '<=60' (Status-For $code ($on.framesTo90pct -ge 0 -and $on.framesTo90pct -le 60))
     }
+    else { Add-Row 'decay' $name 'lights off / on response' $null '<=60 frames' 'VOID(no sequence)' }
 }
 
 # ---- Display chain: synthetic HDR at the composite ----
@@ -251,20 +265,22 @@ if ($Suites -contains 'display') {
         }
     }
     # Uniform field through bloom: a normalised pyramid returns the field unchanged.
-    $codes = @{}
+    $codes = @{}; $cu = 0
     foreach ($bloom in 0, 1) {
         $tag = "display_uniform_bloom$bloom"
         $code = Invoke-Shot @($Project, '--scene', $scene, '--width', '512', '--height', '288', '--frames', '4',
                               '--set', 'harness.inject=1', '--set', 'postProcess.bloomThreshold=0',
                               '--set', "postProcess.bloomIntensity=$(if ($bloom) {0.5} else {0})",
                               '--ldr-metrics', "$Out\$tag.json") "$Out\$tag.log"
+        $cu = [math]::Max($cu, $code)
         $j = Read-Json "$Out\$tag.json"
         $codes[$bloom] = if ($j) { $j.meanCode[1] } else { $null }
     }
     if ($codes[0] -ne $null -and $codes[1] -ne $null) {
         $d = [math]::Round($codes[1] - $codes[0], 2)
-        Add-Row 'display' 'uniform field' 'bloom on - off (codes)' $d '+/-1' (Status-For 0 ([math]::Abs($d) -le 1.0))
+        Add-Row 'display' 'uniform field' 'bloom on - off (codes)' $d '+/-1' (Status-For $cu ([math]::Abs($d) -le 1.0))
     }
+    else { Add-Row 'display' 'uniform field' 'bloom on - off (codes)' $null '+/-1' 'VOID(no metrics)' }
 }
 
 # ---- Signal correctness (fidelity Phase 1 exit criteria) ----
@@ -313,9 +329,8 @@ if ($Suites -contains 'signal') {
             $tag  = "scale.$mode.$($c.S)"
             $code = Invoke-Shot ($base + @('--hdr', "$Out\$tag.pfm", '--set', "harness.scale=$($c.S)",
                                            '--set', "harness.evOffset=$($c.Ev)")) "$Out\$tag.log"
-            $m = (& python (Join-Path $PSScriptRoot 'hdr_stats.py') --compare "$Out\$tag.pfm" $ref) | ConvertFrom-Json
-            $v = if ($m) { $m.relMSE } else { $null }
-            Add-Row 'signal' "scale $mode $($c.Tag)" 'relMSE vs x1' $v '<= 1e-4' (Status-For ([math]::Max($c0, $code)) ($m -and $v -le 1e-4))
+            $v = (Hdr-Compare "$Out\$tag.pfm" $ref).relMSE
+            Add-Row 'signal' "scale $mode $($c.Tag)" 'relMSE vs x1' $v '<= 1e-4' (Status-For ([math]::Max($c0, $code)) ($v -le 1e-4))
         }
     }
 
@@ -360,6 +375,7 @@ if ($Suites -contains 'signal') {
         for ($f = 23; $f -le 30; $f++) { $worst = [math]::Max($worst, [math]::Abs($a.frames[$f] / $b.frames[$f] - 1)) }
         Add-Row 'signal' 'exposure step EV+3' 'max |step / steady - 1|, frames 3-10 after' ([math]::Round($worst, 5)) '<= 0.01' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.01))
     }
+    else { Add-Row 'signal' 'exposure step EV+3' 'max |step / steady - 1|' $null '<= 0.01' 'VOID(no sequence)' }
 }
 
 # ---- Single-path contracts: every path evaluates the same BSDF, lights and visibility ----
@@ -414,6 +430,7 @@ if ($Suites -contains 'contracts') {
     if ($e) { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' "meanLumRatio, mean of $($e.N) seeds" ([math]::Round($e.Mean, 4)) '1+/-0.01, seed sd<=0.015' (Status-For ([math]::Max($c1, $e.Code)) ([math]::Abs($e.Mean - 1) -le 0.01 -and $e.Sd -le 0.015)) ("sd {0:N4}, relMSE {1:N4}" -f $e.Sd, $e.RelMSE) }
     else    { Add-Row 'contracts' 'DI estimator (time-avg) vs loop' 'meanLumRatio' $null '1+/-0.01' 'VOID(no metrics)' }
     if ($d) { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' ([math]::Round($d.meanLumRatio, 4)) 'record' (Status-For ([math]::Max($c1, $c3)) $true) ("relMSE {0:N4}" -f $d.relMSE) }
+    else    { Add-Row 'contracts' 'DI default pipeline vs loop' 'meanLumRatio' $null 'record' 'VOID(no metrics)' }
 
     # Glossy floor, one point light at a shallow angle: the DI irradiance (shade mode 19, full res, no denoiser) against
     # I NoL / d^2, on the specular highlight, where the reservoir target is ~1e4 times the irradiance, and beside it.
@@ -511,7 +528,7 @@ if ($Suites -contains 'contracts') {
                      @{ Tag = 'noquarantine'; Extra = @('--set', 'harness.slotQuarantine=0') })) {
         $c = Invoke-Shot ($slotArgs + $v.Extra + @('--sequence', "$Out\qa_light_slots.$($v.Tag).seq.json")) "$Out\qa_light_slots.$($v.Tag).log"
         $seq = Read-Json "$Out\qa_light_slots.$($v.Tag).seq.json"
-        if (-not $seq) { continue }
+        if (-not $seq) { Add-Row 'contracts' "light slots ($($v.Tag))" 'slot renames + early reuses' $null 'present' 'VOID(no sequence)'; continue }
         $bad = $seq.lightSlots.renames + $seq.lightSlots.earlyReuse
         $f = @($seq.frames); $ref0 = ($f[10..19] | Measure-Object -Average).Average
         $static = ($f[10..19] | ForEach-Object { [math]::Abs($_ / $ref0 - 1) } | Measure-Object -Maximum).Maximum
@@ -684,13 +701,14 @@ if ($Suites -contains 'links') {
     $again = @(Select-String -Path "$Out\links_glow.log" -Pattern "GeometryCook: 'ball.obj'").Count
     Add-Row 'links' 'pending reimport stays pending' 'reimported' $again '1' (Status-For $c ($again -eq 1))
 
-    $ms = @{}
+    $ms = @{}; $ct = 0
     foreach ($on in 'true', 'false') {
         $c = Shot-Link 'glow' @('--frames', '120', '--shot', "$Out\links_t.png", '--timing', "$Out\links_$on.json", '--set', "emissiveLights.enabled=$on")
+        $ct = [math]::Max($ct, $c)
         $ms[$on] = (Read-Json "$Out\links_$on.json").frames.renderStageMs.mean
     }
     $d = $ms['true'] - $ms['false']
-    Add-Row 'links' '180k static emissive triangles' "render stage ms over off ($Config)" ([math]::Round($d, 2)) '<=2.0' (Status-For $c ($d -le 2.0)) ("on {0:N2}, off {1:N2}" -f $ms['true'], $ms['false'])
+    Add-Row 'links' '180k static emissive triangles' "render stage ms over off ($Config)" ([math]::Round($d, 2)) '<=2.0' (Status-For $ct ($d -le 2.0)) ("on {0:N2}, off {1:N2}" -f $ms['true'], $ms['false'])
     foreach ($s in 'dead_material', 'dead_model', 'dead_texture', 'broken_material') {
         if ($s -eq 'broken_material') { & python $mk --broken $lp }
         $c = Shot-Link $s @('--frames', '8', '--shot', "$Out\links_$s.png")
@@ -917,9 +935,10 @@ if ($Suites -contains 'glass') {
     # Coloured shadow transmittance (make_glass_fixtures.py): floor under the glass over the open floor beside it, per
     # channel, against the closed form; raster (sun mask) and path tracer (NEE, one bounce, unclamped).
     $gfx = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_glass_rois.json') -Raw | ConvertFrom-Json
+    # Expected values as double: the JSON reader yields decimals, and a lost run's NaN does not convert to one.
     function Glass-Ratio([string] $pfm, $roi, [string] $key) {
-        $j = (& python $hdrStats $pfm (($roi.$key) -join ',') (($roi.open) -join ',')) | ConvertFrom-Json
-        return @(0, 1, 2 | ForEach-Object { $j.rois[0].meanRgb[$_] / [math]::Max($j.rois[1].meanRgb[$_], 1e-12) })
+        $l = Roi-Lum $pfm @((($roi.$key) -join ','), (($roi.open) -join ','))
+        return @(0, 1, 2 | ForEach-Object { $l[0].meanRgb[$_] / [math]::Max($l[1].meanRgb[$_], 1e-12) })
     }
     $raster = @('--width', '320', '--height', '240', '--set', 'renderMode=0', '--set', 'harness.sky=0',
                 '--set', 'restirGi.enabled=0', '--set', 'reflections.enabled=0', '--set', 'postProcess.taaEnabled=0',
@@ -927,7 +946,7 @@ if ($Suites -contains 'glass') {
     $pt = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=1',
             '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '64')
     foreach ($name in 'qa_glass_slab', 'qa_glass_slab_oblique', 'qa_glass_slab_tint', 'qa_glass_pane', 'qa_glass_pane_oblique', 'qa_glass_pane_closed') {
-        $exp = $gfx.expected.$name; $roi = $gfx.rois.$name
+        $exp = [double[]]$gfx.expected.$name; $roi = $gfx.rois.$name
         foreach ($mode in 'raster', 'pt') {
             if ($mode -eq 'pt' -and $name -eq 'qa_glass_pane_closed') { continue }
             $f = "$Out\$name.$mode.pfm"
@@ -958,7 +977,7 @@ if ($Suites -contains 'glass') {
             $note = "near {0:N3} {1:N3} {2:N3} far {3:N3} {4:N3} {5:N3}" -f $tn[0], $tn[1], $tn[2], $tf[0], $tf[1], $tf[2]
             Add-Row 'glass' "qa_glass_cube.$band.$mode" 'far / near, worst channel' ([math]::Round($drift, 4)) '<=0.02' (Status-For $c ($drift -le 0.02)) $note
             foreach ($h in @(@('near', $tn), @('far', $tf))) {
-                $exp = $gfx.expected."qa_glass_cube_${band}_$($h[0])"; $r = $h[1]
+                $exp = [double[]]$gfx.expected."qa_glass_cube_${band}_$($h[0])"; $r = $h[1]
                 $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
                 # Raster sits ~3% off the model at both heights alike (its shadow, not the chord); the drift row gates.
                 $tol = if ($mode -eq 'pt') { 0.02 } else { 0.04 }
@@ -976,30 +995,31 @@ if ($Suites -contains 'glass') {
                 '--set', 'scene:environment.fog.falloff=0', '--set', 'scene:environment.fog.baseHeight=-50')
     foreach ($name in 'qa_glass_view_pane', 'qa_glass_view_block', 'qa_glass_view_block_tint', 'qa_glass_view_block_fog') {
         $fogged = $name -like '*_fog'; $tol = if ($fogged) { 0.04 } else { 0.02 }
-        $exp = $gfx.expected.$name; $roi = $gfx.rois.$name
+        $exp = [double[]]$gfx.expected.$name; $roi = $gfx.rois.$name; $cv = 0
         foreach ($mode in 'raster', 'pt') {
             $f = "$Out\$name.$mode.pfm"
             $args_ = if ($mode -eq 'raster') { $raster } else { $vpt }
             if ($fogged) { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[0,0,0]') }
             $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($name -replace '_fog$', '').luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
+            $cv = [math]::Max($cv, $c)
             $r = Glass-Ratio $f $roi 'under'
             $worst = [math]::Max([math]::Max([math]::Abs($r[0] / $exp[0] - 1), [math]::Abs($r[1] / $exp[1] - 1)), [math]::Abs($r[2] / $exp[2] - 1))
             $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
             if ($fogged -and $mode -eq 'raster') {
                 # The backdrop was fogged before the glass was drawn, the block's own length included: about 8% low here.
-                Add-Row 'glass' "$name.$mode" 'worst channel error (record)' ([math]::Round($worst, 4)) 'record' 'PASS' $note
+                Add-Row 'glass' "$name.$mode" 'worst channel error (record)' ([math]::Round($worst, 4)) 'record' (Status-For $c $true) $note
             } else {
                 Add-Row 'glass' "$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) "<=$tol" (Status-For $c ($worst -le $tol)) $note
             }
             if ($roi.tir) {
                 # Total reflection inside the block: black = the path ends at the wall.
-                $expT = $gfx.expected."${name}_tir"; $r = Glass-Ratio $f $roi 'tir'; $tolT = [math]::Max($tol, 0.03)
+                $expT = [double[]]$gfx.expected."${name}_tir"; $r = Glass-Ratio $f $roi 'tir'; $tolT = [math]::Max($tol, 0.03)
                 $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $expT[$_] - 1) } | Measure-Object -Maximum).Maximum
                 Add-Row 'glass' "$name.tir.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) "<=$tolT" (Status-For $c ($worst -le $tolT)) ("rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $expT[0], $expT[1], $expT[2])
             }
         }
-        $j = (& python $hdrStats '--compare' "$Out\$name.raster.pfm" "$Out\$name.pt.pfm") | ConvertFrom-Json
-        Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' 'PASS' ("lumRatio {0:N4}" -f $j.lumRatio)
+        $j = Hdr-Compare "$Out\$name.raster.pfm" "$Out\$name.pt.pfm"
+        Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' (Status-For $cv $true) ("lumRatio {0:N4}" -f $j.lumRatio)
     }
 
     # Independent estimator: a large emissive panel over a slab and a pane, black sky. Next-event estimation (the
@@ -1012,8 +1032,8 @@ if ($Suites -contains 'glass') {
     $c2 = Invoke-Shot ($panel + @('--set', 'pathTrace.nee=0', '--hdr', $pb)) "$Out\qa_glass_panel.bsdf.log"
     $proi = $gfx.rois.qa_glass_panel
     foreach ($k in 'slab', 'pane', 'open') {
-        $a = ((& python $hdrStats $pn (($proi.$k) -join ',')) | ConvertFrom-Json).rois[0].meanRgb
-        $b = ((& python $hdrStats $pb (($proi.$k) -join ',')) | ConvertFrom-Json).rois[0].meanRgb
+        $a = (Roi-Lum $pn @(($proi.$k) -join ','))[0].meanRgb
+        $b = (Roi-Lum $pb @(($proi.$k) -join ','))[0].meanRgb
         $worst = [math]::Max([math]::Max([math]::Abs($a[0] / $b[0] - 1), [math]::Abs($a[1] / $b[1] - 1)), [math]::Abs($a[2] / $b[2] - 1))
         Add-Row 'glass' "qa_glass_panel.$k" 'NEE / BSDF-only, worst channel' ([math]::Round($worst, 4)) '<=0.02' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.02))
     }
@@ -1149,7 +1169,6 @@ if ($Suites -contains 'fog') {
         else     { $argv += @('--set', 'renderMode=0', '--frames', '64') }
         return Invoke-Shot $argv "$fDir\$tag.log"
     }
-    function Fog-Compare([string] $test, [string] $ref) { return (& python $hdrStats --compare $test $ref) | ConvertFrom-Json }
 
     # 1. Closed form: an absorbing medium in front of an emissive wall (L = exp(-tau)), then sun-only single scatter.
     foreach ($c in @(@{ N = 'qa_fog_absorb'; X = @() }, @{ N = 'qa_fog_absorb_exp'; X = @() },
@@ -1157,14 +1176,14 @@ if ($Suites -contains 'fog') {
         foreach ($mode in 'raster', 'pt') {
             $extra = $c.X; if ($mode -eq 'pt') { $extra += @('--set', 'pathTrace.maxBounces=1') }
             $code = Fog-Shot $c.N "$($c.N).$mode" $extra ($mode -eq 'pt')
-            $m = Fog-Compare "$fDir\$($c.N).$mode.pfm" "$fDir\$($c.N).pfm"
+            $m = Hdr-Compare "$fDir\$($c.N).$mode.pfm" "$fDir\$($c.N).pfm"
             $tol = if ($mode -eq 'pt') { 0.02 } else { 0.05 }
             Add-Row 'fog' "$($c.N).$mode" 'vs closed form, lumRatio' ([math]::Round($m.lumRatio, 4)) "1+/-$tol" (Status-For $code ([math]::Abs($m.lumRatio - 1) -le $tol)) ("relMSE {0:E1}" -f $m.relMSE)
         }
     }
     # Control: the opposite phase sign must miss the forward-scattering closed form by far more than the tolerance.
     $code = Fog-Shot 'qa_fog_sun' 'qa_fog_sun.negg' @('--set', 'harness.sky=0', '--set', 'scene:environment.fog.anisotropy=-0.6') $false
-    $m = Fog-Compare "$fDir\qa_fog_sun.negg.pfm" "$fDir\qa_fog_sun.pfm"
+    $m = Hdr-Compare "$fDir\qa_fog_sun.negg.pfm" "$fDir\qa_fog_sun.pfm"
     Add-Row 'fog' 'qa_fog_sun: control, phase sign flipped' 'vs closed form, lumRatio' ([math]::Round($m.lumRatio, 4)) 'off by >20% (fails)' (Status-For $code ([math]::Abs($m.lumRatio - 1) -gt 0.2))
 
     # 2. Furnace: albedo 1 in a uniform sky reads 1. The raster's open slab is exact by construction of its sky term;
@@ -1177,11 +1196,12 @@ if ($Suites -contains 'fog') {
     Add-Row 'fog' 'furnace.pt (multiple scattering)' 'meanRelErr vs 1.0' ([math]::Round($a.meanRelErr, 4)) '+/-0.02' (Status-For $code ($a -and [math]::Abs($a.meanRelErr) -le 0.02))
 
     # 3. Cutout shafts against the single-scatter path tracer; the solid roof is the control (shafts must vanish).
-    $lit = @{}
+    $lit = @{}; $cs = 0
     foreach ($v in 'qa_fog_shaft', 'qa_fog_shaft_solid') {
         $c1 = Fog-Shot $v "$v.pt" @('--set', 'pathTrace.maxBounces=1') $true
         $c2 = Fog-Shot $v "$v.raster" @() $false
-        $m = Fog-Compare "$fDir\$v.raster.pfm" "$fDir\$v.pt.pfm"
+        $cs = [math]::Max($cs, $c2)
+        $m = Hdr-Compare "$fDir\$v.raster.pfm" "$fDir\$v.pt.pfm"
         $r = Roi-Lum "$fDir\$v.raster.pfm" @(($fogRois.shaft.lit -join ','), ($fogRois.shaft.dark -join ','))
         $p = Roi-Lum "$fDir\$v.pt.pfm" @(($fogRois.shaft.lit -join ','), ($fogRois.shaft.dark -join ','))
         $lit[$v] = $r[0].meanLum
@@ -1195,7 +1215,7 @@ if ($Suites -contains 'fog') {
         }
     }
     $ctl = if ($lit['qa_fog_shaft'] -gt 0) { $lit['qa_fog_shaft_solid'] / $lit['qa_fog_shaft'] } else { $null }
-    Add-Row 'fog' 'shafts: control, solid roof' 'shaft ROI / cutout shaft ROI' ([math]::Round($ctl, 4)) '<=0.10' (Status-For 0 ($ctl -ne $null -and $ctl -le 0.10))
+    Add-Row 'fog' 'shafts: control, solid roof' 'shaft ROI / cutout shaft ROI' ([math]::Round($ctl, 4)) '<=0.10' (Status-For $cs ($ctl -ne $null -and $ctl -le 0.10))
 
     # 4. A sealed room stays black: its fog (fog on minus off) against the same room without a roof.
     $fogOnly = @{}
@@ -1228,10 +1248,9 @@ $rasterOnly  = @('--set', 'renderMode=0')
 if ($Suites -contains 'geometry') {
     $gDir = Join-Path $Out 'geometry'
     New-Item -ItemType Directory -Force $gDir | Out-Null
-    $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
     $idsCompare = Join-Path $PSScriptRoot 'ids_compare.py'
-    # A gate whose run wrote nothing must show up as a failure, never as a missing row.
-    function Missing-Row([string] $case) { Add-Row 'geometry' $case 'result' 'missing' 'present' 'FAIL' 'run produced no result file' }
+    # A gate whose run wrote nothing must show up as a lost measurement, never as a missing row.
+    function Missing-Row([string] $case) { Add-Row 'geometry' $case 'result' 'missing' 'present' 'VOID(no result)' 'run produced no result file' }
     # Short --bench-stats run: what the cull kept (items, main draws, main triangles) for one configuration.
     function Bench-Geo([string] $scene, [string[]] $sets, [string] $tag, [string] $camera = '') {
         $j = "$gDir\stats.$tag.json"
@@ -1257,8 +1276,7 @@ if ($Suites -contains 'geometry') {
         $f = "$gDir\lodsphere.$($v.Tag).pfm"
         $c = Invoke-Shot (@($Project, '--scene', $lodScene, '--width', '320', '--height', '240', '--frames', '24',
                             '--hdr', $f) + $sets) "$gDir\lodsphere.$($v.Tag).log"
-        $j = (& python $hdrStats $f '0.5,0.5,0.40') | ConvertFrom-Json
-        $lum[$v.Tag] = @{ code = $c; lum = $j.rois[0].meanLum }
+        $lum[$v.Tag] = @{ code = $c; lum = (Roi-Lum $f @('0.5,0.5,0.40'))[0].meanLum }
     }
     $r1 = $lum['coarse'].lum / $lum['lod0'].lum; $r2 = $lum['coarse-tlas-lod0'].lum / $lum['lod0'].lum
     Add-Row 'geometry' 'raster==RT: coarsest LOD sphere, TLAS follows raster' 'lit lum / LOD 0' ([math]::Round($r1, 4)) '1+/-0.10' (Status-For ([math]::Max($lum['coarse'].code, $lum['lod0'].code)) ([math]::Abs($r1 - 1) -le 0.10))
@@ -1314,12 +1332,15 @@ if ($Suites -contains 'geometry') {
             if (-not $on -or -not $bias -or -not $leg -or $on.frames -lt $frames - 1) { Missing-Row "culling: $name"; continue }
             $c = [math]::Max($codes['frustum'], $codes['occlusion'])
             # Culling keeps or drops a whole draw item and the EntityID is per item, so a pixel whose frustum-run
-            # instance is absent from the occlusion frame is a false occlusion: exactly zero. A pixel traded between
-            # two instances both still drawn is an exact-depth seam tie (the two-pass split reorders the prepass);
-            # those must stay single pixels on a shared edge and rare.
+            # instance is absent from the occlusion frame is a false occlusion: exactly zero. Exact-depth ties (the
+            # two-pass split reorders the prepass) are no missing geometry: a pixel traded between two instances both
+            # still drawn, or an instance a pixel or so large that lost its every pixel at unchanged depth. Trades must
+            # stay single pixels on a shared edge, and ties of both kinds rare: the cap also bounds what a coincident
+            # duplicate, the one thing depth cannot see going missing, could hide.
             Add-Row 'geometry' "culling: $name occlusion vs frustum-only" 'false-occlusion px (instance dropped)' $on.droppedPixels '0' (Status-For $c ($on.droppedPixels -eq 0)) ("{0} frames, {1} px" -f $on.frames, $on.pixels)
             $tradeMax = [math]::Floor($on.pixels * 1e-6)
-            Add-Row 'geometry' "culling: $name seam trades vs frustum-only" 'px traded between drawn instances' $on.tradedPixels "<=$tradeMax, all within 1 px" (Status-For $c ($on.tradedPixels -le $tradeMax -and $on.tradedFar -eq 0)) ("{0} beyond 1 px" -f $on.tradedFar)
+            $ties = $on.tradedPixels + $on.tiedPixels
+            Add-Row 'geometry' "culling: $name depth ties vs frustum-only" 'px that changed owner at a tie' $ties "<=$tradeMax, trades within 1 px" (Status-For $c ($ties -le $tradeMax -and $on.tradedFar -eq 0)) ("{0} traded ({1} beyond 1 px), {2} lost by instances gone from the frame" -f $on.tradedPixels, $on.tradedFar, $on.tiedPixels)
             Add-Row 'geometry' "culling: $name negative control (HZB biased 25 % nearer)" 'false-occlusion px (instance dropped)' $bias.droppedPixels '>0 (caught)' (Status-For $codes['bias'] ($bias.droppedPixels -gt 0)) ("worst frame {0}" -f $bias.worstFramePixels)
             # The GPU path against the per-object path (different code: frustum test, compaction, bucket draws), so a
             # bug both culled runs share cannot cancel. Bucket order can flip exact-depth ties, a few pixels at most;
@@ -1384,7 +1405,7 @@ if ($Suites -contains 'geometry') {
                                      '--hdr', "$gDir\parity.$($s.Name).new.hdr", '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).new.json") + $common) "$gDir\parity.$($s.Name).new.log"
                 $c4 = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--frames', '32', '--set', 'geometry.forceLod=2',
                                      '--hdr', "$gDir\parity.$($s.Name).lod2.hdr", '--compare', $ref32, '--metrics', "$gDir\parity.$($s.Name).lod2.json") + $common) "$gDir\parity.$($s.Name).lod2.log"
-                $fl = if ((Test-Path $ref32) -and (Test-Path $ref33)) { (& python $hdrStats --compare $ref33 $ref32) | ConvertFrom-Json } else { $null }
+                $fl = if ((Test-Path $ref32) -and (Test-Path $ref33)) { Hdr-Compare $ref33 $ref32 } else { $null }
                 $nw = Read-Json "$gDir\parity.$($s.Name).new.json"; $l2 = Read-Json "$gDir\parity.$($s.Name).lod2.json"
                 if (-not ($fl -and $nw -and $l2)) { Missing-Row "parity: $($s.Name)"; continue }
                 $code = [math]::Max([math]::Max($p1.ExitCode, $p2.ExitCode), $c3)
@@ -1415,7 +1436,6 @@ if ($Suites -contains 'cache') {
     # Mirror floor in the lit a = 0.5 box: the floor shows the room only through reflection hits, which read the cache;
     # without the cache the image must fall outside the gate (control). Leak hall: a hall 5 cm above sunlit ground,
     # open behind the camera; far down it a cache voxel spans both floors, so its far end (ROI) is where a leak shows.
-    $hdrStats = Join-Path $PSScriptRoot 'hdr_stats.py'
     $cases = @(
         @{ Name = 'qa_box_a50_mirror'; Gate = 0.10; Roi = $null },
         @{ Name = 'qa_leak_hall';      Gate = 0.25; Roi = '0.5,0.55,0.06' }
@@ -1436,9 +1456,8 @@ if ($Suites -contains 'cache') {
             $ratio = if ($m) { $m.meanLumRatio } else { $null }
             $metric = 'raster/PT mean lum'
             if ($c.Roi) {
-                $rt = (& python $hdrStats "$Out\$tag.pfm" $c.Roi | ConvertFrom-Json).rois
-                $rp = (& python $hdrStats $refF $c.Roi | ConvertFrom-Json).rois
-                $ratio = if ($rt -and $rp -and $rp[0].meanLum -gt 0) { $rt[0].meanLum / $rp[0].meanLum } else { $null }
+                $rt = Roi-Lum "$Out\$tag.pfm" @($c.Roi); $rp = Roi-Lum $refF @($c.Roi)
+                $ratio = if ($rp[0].meanLum -gt 0) { $rt[0].meanLum / $rp[0].meanLum } else { $null }
                 $metric = "raster/PT far-end ROI lum"
             }
             $within = ($ratio -ne $null) -and [math]::Abs($ratio - 1) -le $c.Gate
@@ -1533,6 +1552,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
             Add-Row 'scene' "$($s.Name) ($($s.Kind))" 'raster/PT mean lum' ([math]::Round($m.meanLumRatio, 4)) '1+/-0.10' (Status-For $code ([math]::Abs($m.meanLumRatio - 1) -le 0.10))
             Add-Row 'scene' "$($s.Name) ($($s.Kind))" 'relMSE' ([math]::Round($m.relMSE, 4)) '<=0.05' (Status-For $code ($m.relMSE -le 0.05))
         }
+        else { Add-Row 'scene' "$($s.Name) ($($s.Kind))" 'raster/PT mean lum, relMSE' $null 'present' 'VOID(no metrics)' }
         if ($t) {
             Add-Row 'scene' "$($s.Name) ($($s.Kind))" 'GPU span ms (Debug)' ([math]::Round($t.frames.gpuSpanMs.mean, 2)) 'record' (Status-For $code $true) ("CPU wall {0:N1} ms" -f $t.frames.wallMs.mean)
         }
@@ -1563,6 +1583,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
         elseif ($m) {
             Add-Row 'isolation' $tag 'raster/PT mean lum' ([math]::Round($m.meanLumRatio, 4)) '1+/-0.10' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($m.meanLumRatio - 1) -le 0.10)) ("PT mean {0:N4}" -f $m.refMeanLum)
         }
+        else { Add-Row 'isolation' $tag 'raster/PT mean lum' $null '1+/-0.10' 'VOID(no metrics)' }
     }
 }
 

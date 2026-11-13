@@ -3,7 +3,8 @@
   python hdr_stats.py <file.hdr> <roi> [<roi> ...]      roi = cx,cy,r (uv centre, radius in image heights,
                                                         the same convention as LuthShot --roi)
   python hdr_stats.py --compare <test> <ref>           relMSE / max rel err / mean-lum ratio, same
-                                                        definitions as LuthShot's ImageMetrics (k_RelEps)
+                                                        definitions as LuthShot's ImageMetrics (k_RelEps),
+                                                        and diffPct, the share of pixels not bit-equal
   python hdr_stats.py --peak <file> <limit>            brightest channel value, and pixels above the limit (or
                                                         not finite)
 
@@ -84,7 +85,8 @@ def compare(test, ref, eps):
     w = np.array([0.2126, 0.7152, 0.0722])
     lt, lr = test @ w, ref @ w
     return {"relMSE": rel_mse, "maxRelErr": float(np.max(np.abs(lt - lr) / (lr + eps))),
-            "lumRatio": float(lt.mean() / max(lr.mean(), 1e-30)), "refMeanLum": float(lr.mean())}
+            "lumRatio": float(lt.mean() / max(lr.mean(), 1e-30)), "refMeanLum": float(lr.mean()),
+            "diffPct": float(100.0 * np.mean((test != ref).any(axis=2)))}
 
 
 if __name__ == '__main__':
