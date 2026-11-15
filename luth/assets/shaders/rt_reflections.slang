@@ -15,7 +15,7 @@ import sky;                 // full-resolution environment (Set 0 b7)
 import visibility;          // TLAS (Set 0 b6)
 import radiance_cache;
 
-// Set 0 b2: prefiltered env, the transmitted tap behind glass a reflection ray hits.
+// Set 0 b2: prefiltered env, the sky seen through glass a reflection ray hits.
 [[vk::binding(2, 0)]] SamplerCube u_PrefilteredEnv;
 // Set 1 b0: LightSSBO (byte-loaded). Set 2: refl output (rgb=radiance,a=hitDist) + depth/normal/roughness.
 [[vk::binding(0, 1)]] ByteAddressBuffer g_Lights;
@@ -109,47 +109,58 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Trace to the nearest hit; origin offset grows as R grazes (slim normal != geometric -> self-hit guard).
     float  tMin = ubo.rtShadowParams.y;
     float3 ro   = worldPos + N * (ubo.rtShadowParams.z * (2.0 - dot(N, R))) + R * tMin;
-    RayDesc ray; ray.Origin = ro; ray.TMin = tMin; ray.Direction = R; ray.TMax = pc.maxRayDistance;
-    RayQuery<RAY_FLAG_NONE> rq;
-    // A cache-shaded ray passes glass and blends like the cache's own rays (the cache holds no glass).
-    rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, fromCache ? GT_VIS_SOLID : GT_VIS_ALL, ray);
-    RtConfirmAlphaCandidates(rq, pc.geomTable);
+    RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
 
-    float3 Li;
-    float  hitDist;
-    if (rq.CommittedStatus() == COMMITTED_NOTHING)
+    // Leg 0 is the reflection ray; leg 1 the straight view through glass it hit, cache-shaded. One loop keeps the cache
+    // shading a single call site: a second inlined copy costs every pixel.
+    float3 Li = float3(0.0), T = float3(1.0);
+    float  hitDist   = 0.0;
+    float  glassLod  = 0.0;
+    bool   cacheRay  = fromCache;
+    bool   closed    = false;
+    [loop] for (uint leg = 0u; leg < 2u; ++leg)
     {
-        // Miss -> SHARP environment along R (LOD 0; the VNDF already spread R), x iblIntensity.
-        Li      = SkyRadiance(R);
-        hitDist = pc.maxRayDistance;
-    }
-    else if (fromCache)
-    {
-        hitDist = rq.CommittedRayT();
-        Li = RadianceFromCacheRay(g_Lights, pc.geomTable, rq, ro, R, seed);
-        if (ubo.restirParams.z <= 0.0 && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))   // no DI specular to own it
-            Li += FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
-                                  rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R,
-                                  ro + R * hitDist).emission;
-    }
-    else
-    {
-        float  tHit = rq.CommittedRayT();
-        float3 xs   = ro + R * tHit;
-        HitSurface hs = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
-                                        rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R, xs);
-        Li = ShadeHit(hs.pos, -R, hs, seed);
-        // Glass seen in a reflection: its shading (the Fresnel reflection included) + a single straight-through env tap
-        // (no bend, no geometry behind glass) -- a bounded stand-in; the PathTrace reference is the oracle.
-        if (hs.transmission > 0.0)
+        RayDesc ray; ray.Origin = ro; ray.TMin = tMin; ray.Direction = R; ray.TMax = pc.maxRayDistance;
+        RayQuery<RAY_FLAG_NONE> rq;
+        // A cache-shaded ray passes glass and blends like the cache's own rays (the cache holds no glass).
+        rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, cacheRay ? GT_VIS_SOLID : GT_VIS_ALL, ray);
+        RtConfirmAlphaCandidates(rq, pc.geomTable);
+        const bool  miss = rq.CommittedStatus() == COMMITTED_NOTHING;
+        const float t    = miss ? pc.maxRayDistance : rq.CommittedRayT();
+        if (leg == 0u) hitDist = t;
+        // The far face of a closed body. Further glass behind a thin pane is left out: a query on every window.
+        if (closed) T *= GlassTransmittance(alpha, ro, R, t);
+        if (miss)
         {
-            float  tw  = hs.transmission * (1.0 - hs.metalness);
-            SurfaceBRDF gs = HitSurfaceBRDF(hs, -R);
-            float3 Tg  = gs.thinSheet ? gs.sheetT : saturate(hs.baseColor) * (1.0 - gs.glassR);
-            float3 thr = (pc.envReady != 0u) ? u_PrefilteredEnv.SampleLevel(SkyDir(R), hs.roughness * 4.0).rgb * ubo.iblIntensity : float3(0.0);
-            Li += tw * gs.baseScale * Tg * thr;
+            // Miss -> SHARP environment along R (LOD 0; the VNDF already spread R), x iblIntensity; behind rough glass
+            // the prefiltered one.
+            if (leg == 0u)                Li  = SkyRadiance(R);
+            else if (pc.envReady != 0u)   Li += T * u_PrefilteredEnv.SampleLevel(SkyDir(R), glassLod).rgb * ubo.iblIntensity;
+            break;
         }
-        hitDist = tHit;
+        if (cacheRay)
+        {
+            Li += T * RadianceFromCacheRay(g_Lights, pc.geomTable, rq, ro, R, seed);
+            // An emitter's own light: behind glass no light sample reaches it for this path; on leg 0 DI specular owns it.
+            if ((leg != 0u || ubo.restirParams.z <= 0.0) && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
+                Li += T * FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
+                                          rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R,
+                                          ro + R * t).emission;
+            break;
+        }
+        HitSurface hs = FetchHitSurface(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
+                                        rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), R, ro + R * t);
+        Li = ShadeHit(hs.pos, -R, hs, seed);
+        if (hs.transmission <= 0.0) break;
+        // Glass seen in a reflection: its own shading (the Fresnel reflection included) plus the view through it.
+        SurfaceBRDF gs = HitSurfaceBRDF(hs, -R);
+        T = (gs.thinSheet ? gs.sheetT : GlassInterfaceTint(hs.baseColor) * (1.0 - gs.glassR))
+          * (hs.transmission * (1.0 - hs.metalness) * gs.baseScale);
+        ro       = HitRayOrigin(hs.pos, -hs.ng);   // ng faces the ray, so the far side is -ng
+        tMin     = 0.0;
+        glassLod = hs.roughness * 4.0;
+        cacheRay = true;
+        closed   = !gs.thinSheet;
     }
 
     // The path's one firefly control: the 1-spp radiance before the temporal denoiser.

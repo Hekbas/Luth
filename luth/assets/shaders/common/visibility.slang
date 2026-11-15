@@ -168,7 +168,7 @@ public bool GlassFaceLeaves(GtGeomEntry* geomTable, uint customIndex, uint primI
 // pairing of one medium's faces); a ray that ends inside glass (light in a bulb) closes the open span at tMax, one
 // that starts inside needs no correction. The refraction length ratio is the mean over the crossed faces: exact for
 // a slab and a sphere (equal angles), bounded by the ratio spread times the chord otherwise.
-float3 GlassTransmittance<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
+public float3 GlassTransmittance<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, float tMax)
 {
     RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir; ray.TMax = max(tMax, 0.0);
     RayQuery<RAY_FLAG_NONE> q;
