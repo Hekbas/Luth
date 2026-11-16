@@ -124,6 +124,7 @@ namespace Luth
                 } else {
                     const auto& ldr = m_Targets.GetLDROutput();
                     m_Viewport->DrawSceneTexture(ldr ? ldr : m_Targets.GetSceneColor());
+                    m_Viewport->DrawTierBadge(m_Targets);
                 }
             } else {
                 const ImVec2 avail = ImGui::GetContentRegionAvail();

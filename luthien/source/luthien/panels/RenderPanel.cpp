@@ -565,7 +565,7 @@ namespace Luth
                     UI::Property("Reactive Mask", up.reactiveMask);
                     Tip("Moving glass and other transparents keep less history.");
                     UI::Property("TAA", pp.taaEnabled);
-                    Tip("Karis14 temporal AA (YCoCg-clip + closest-depth velocity dilation + luma feedback).\nReads slim-G-buffer motion. Disables jitter when off.");
+                    Tip("Karis14 temporal AA (YCoCg-clip + closest-depth velocity dilation + luma feedback).\nReads slim-G-buffer motion. Disables jitter when off.\nOff below Native, the image is only enlarged with a bilinear filter.");
                     UI::Property("Temporal Blend (alpha)", pp.taaTemporalAlpha, 0.005f, 0.05f, 0.3f);
                     Tip("Current-frame feedback weight (Karis default 0.1 = 90% history).\nLower = smoother + more ghosting; higher = sharper + more flicker.");
                     UI::EndProperties();

@@ -1,7 +1,9 @@
 #include "lepch.h"
 #include "luthien/viewport/ViewportRenderer.h"
 
+#include "luthien/widgets/Badge.h"
 #include "luthien/widgets/ImGuiUtils.h"
+#include "luth/renderer/FrameTargets.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
@@ -64,6 +66,14 @@ namespace Luth
         ImVec2 cursorScreenPos = ImGui::GetCursorScreenPos();
         m_Bounds[0] = cursorScreenPos;
         m_Bounds[1] = { cursorScreenPos.x + m_Size.x, cursorScreenPos.y + m_Size.y };
+    }
+
+    void ViewportRenderer::DrawTierBadge(const FrameTargets& targets) const
+    {
+        if (targets.GetTier() == ViewTier::Full) return;
+        UI::CornerBadge("Reduced", "Global illumination, ReSTIR lighting and reflections are off in this view.\n"
+                        "One view at a time gets them: the Game view while playing or with the Scene panel hidden, "
+                        "the Scene view otherwise.", m_Bounds);
     }
 
     void ViewportRenderer::DrawSceneTexture(RenderingSystem* renderingSystem)

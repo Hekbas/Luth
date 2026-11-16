@@ -436,8 +436,10 @@ namespace Luth
 
             if (fdOverlay.view != VK_NULL_HANDLE)
                 m_Viewport->DrawSceneTextureRaw(fdOverlay.view, fdOverlay.sampler);
-            else
+            else {
                 m_Viewport->DrawSceneTexture(m_RenderingSystem);
+                m_Viewport->DrawTierBadge(m_RenderingSystem->GetSceneTargets());
+            }
 
             // Handle gizmos
             m_Gizmo->DrawManipulator(
