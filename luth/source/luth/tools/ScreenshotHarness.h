@@ -68,7 +68,7 @@ namespace Luth
         // path tracer's storage accumulator -- and the layout is handed back untouched, because the
         // render graph's barrier solver knows nothing about this copy and a leak desyncs later frames.
         static bool Readback(const std::shared_ptr<Texture>& tex, u32 bytesPerPixel, VkImageLayout srcLayout,
-                      std::vector<u8>& out, u32& outW, u32& outH);
+                      std::vector<u8>& out, u32& outW, u32& outH, bool depth = false);
 
         // Linear RGBA32F of the last HDR readback, kept so scoring does not re-read the GPU or round-trip
         // through the lossy RGBE file it just wrote.

@@ -312,7 +312,7 @@ namespace Luth
     }
 
     bool ScreenshotHarness::Readback(const std::shared_ptr<Texture>& tex, u32 bytesPerPixel,
-                                     VkImageLayout srcLayout, std::vector<u8>& out, u32& outW, u32& outH)
+                                     VkImageLayout srcLayout, std::vector<u8>& out, u32& outW, u32& outH, bool depth)
     {
         LH_PROFILE_FUNCTION();
         if (!tex) return false;
@@ -356,7 +356,14 @@ namespace Luth
             barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.image = vkTex->GetImage();
-            barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            const VkImageAspectFlags aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+            barrier.subresourceRange = { aspect, 0, 1, 0, 1 };
+            if (depth)
+            {
+                // Its last user is an attachment write, a sampled read or a compute read, depending on the passes enabled.
+                barrier.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+            }
 
             VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
             dep.imageMemoryBarrierCount = 1;
@@ -365,7 +372,7 @@ namespace Luth
 
             VkBufferImageCopy region{};
             region.bufferOffset = 0;
-            region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            region.imageSubresource = { aspect, 0, 0, 1 };
             region.imageExtent = { w, h, 1 };
             vkCmdCopyImageToBuffer(cmd, vkTex->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    stagingBuf, 1, &region);
@@ -379,6 +386,11 @@ namespace Luth
                                             : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             barrier.dstAccessMask = storage ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
                                             : VK_ACCESS_2_SHADER_READ_BIT;
+            if (depth)
+            {
+                barrier.dstStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            }
             vkCmdPipelineBarrier2(cmd, &dep);
         });
 
@@ -692,16 +704,26 @@ namespace Luth
             // EntityID ends the frame in COLOR_ATTACHMENT_OPTIMAL (its last writer is a colour attachment).
             auto* rsI = SystemRegistry::GetSystem<RenderingSystem>();
             std::vector<u8> raw; u32 iw = 0, ih = 0;
-            if (rsI && Readback(rsI->GetSceneTargets().GetEntityIDBuffer(), 4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, raw, iw, ih))
+            auto write = [&](const char* stem)
             {
                 std::error_code ec; std::filesystem::create_directories(m_Spec.seqDumpIdsDir, ec);
-                char name[32]; std::snprintf(name, sizeof(name), "ids_%03u.bin", m_SeqFrame);
+                char name[32]; std::snprintf(name, sizeof(name), "%s_%03u.bin", stem, m_SeqFrame);
                 std::ofstream f(m_Spec.seqDumpIdsDir / name, std::ios::binary);
                 f.write(reinterpret_cast<const char*>(&iw), 4);
                 f.write(reinterpret_cast<const char*>(&ih), 4);
                 f.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
-            }
+            };
+            if (rsI && Readback(rsI->GetSceneTargets().GetEntityIDBuffer(), 4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, raw, iw, ih))
+                write("ids");
             else LH_CORE_ERROR("ScreenshotHarness: EntityID readback failed at sequence frame {}", m_SeqFrame);
+
+            // Depth tells an exact-depth tie (same depth, other owner) from missing geometry. The path tracer has none.
+            const VkImageLayout depthLayout = rsI ? rsI->GetPipeline().GetSceneDepthLayout() : VK_IMAGE_LAYOUT_UNDEFINED;
+            if (depthLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                if (Readback(rsI->GetSceneTargets().GetSceneDepth(), 4, depthLayout, raw, iw, ih, true)) write("depth");
+                else LH_CORE_ERROR("ScreenshotHarness: depth readback failed at sequence frame {}", m_SeqFrame);
+            }
         }
         {
             auto* rsH = SystemRegistry::GetSystem<RenderingSystem>();

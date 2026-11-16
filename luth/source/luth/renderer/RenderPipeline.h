@@ -499,6 +499,8 @@ namespace Luth
 
         // Editor + frame-debugger lookups (RenderingSystem forwards to these).
         std::shared_ptr<Texture> GetNamedTexture(const std::string& name) const;
+        // Layout SceneDepth ended the last recorded view in (UNDEFINED when nothing drew it): its last reader varies.
+        VkImageLayout GetSceneDepthLayout() const { return m_SceneDepthLayout; }
         void ReplayPassUpToDraw(u32 passIdx, u32 localDrawIdx);
         void BlitArchivedDepthToPreview(u32 archiveIdx, int layer, float nearZ, float farZ);
         void BlitArchivedSlimToPreview(u32 archiveIdx, u32 mode, float scale);
@@ -662,6 +664,7 @@ namespace Luth
         GPUTimerPool            m_GPUTimers;   // fallback when no view resources are bound
         GPUTimerPool& ViewTimers();
         std::unordered_map<std::string, std::shared_ptr<Texture>> m_NamedTextures;
+        VkImageLayout m_SceneDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
         // ---- Shader hot-reload (engine + project dirs) ----
         ShaderWatcher m_ShaderWatcher;

@@ -13,6 +13,8 @@ last frame's set from a different place), 960x540, the EntityID buffer of every 
 Culling keeps or drops a whole draw item and the EntityID is per item, so a pixel whose frustum-run instance is absent
 from the occlusion frame is a false occlusion (gate: 0). A pixel traded between two instances that are both still drawn
 is an exact-depth seam tie; those are counted apart (gate: at most 1e-6 of pixels, all within one pixel of the owner).
+An instance a pixel or so large can lose its every pixel to such a tie; it counts as one, under the same cap, when the
+depth there is bit-identical in both runs.
 
 | Scene | False occlusion (seam trades) | Control: HZB biased 25 % nearer | GPU path (frustum) vs per-object path | Main-list draws, occlusion / frustum / items |
 |---|---|---|---|---|

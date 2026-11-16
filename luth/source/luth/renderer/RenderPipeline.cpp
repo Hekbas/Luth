@@ -655,6 +655,8 @@ namespace Luth
             AddImGuiPass(rg, finalOutput);
 
         rg.Compile();
+        m_SceneDepthLayout = prepassDepth.IsValid()
+            ? RG::RenderGraph::GetLayout(rg.GetResources()[prepassDepth.index - 1].currentState) : VK_IMAGE_LAYOUT_UNDEFINED;
 
         // Capture render graph snapshot for Frame Debugger panel
         m_GraphSnapshot = CaptureSnapshot(rg);

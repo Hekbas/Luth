@@ -203,6 +203,14 @@ namespace Luth
             });
         }
 
+        if (const char* error = m_Harness.RequestError())
+        {
+            LH_CORE_ERROR("Harness request refused: {}", error);
+            std::fprintf(stderr, "Luth: %s\n", error);
+            if (m_JsonLog) m_JsonLog->Flush(m_Harness.logPath);
+            std::exit(1);
+        }
+
         // Engine root before any subsystem starts: without engine assets nothing can boot, so fail with exit 1 (the
         // harness's failed-run code) while there is still nothing to tear down.
         const fs::path engineRoot = DiscoverEngineRoot();
