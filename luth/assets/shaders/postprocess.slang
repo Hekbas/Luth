@@ -57,9 +57,12 @@ float4 main(FIn i) : SV_Target
     }
     else
     {
-        // A texel load, scrubbed: with TAA off this reads the raw scene colour.
+        // A texel load, scrubbed: with TAA off this reads the raw scene colour, filtered when that is smaller.
         uint w, h; u_SceneColor.GetDimensions(w, h);
-        color = u_SceneColor.Load(int3(min(int2(uv * float2(w, h)), int2(w, h) - 1), 0)).rgb;
+        if (all(uint2(w, h) == pp.viewportSize))
+            color = u_SceneColor.Load(int3(min(int2(uv * float2(w, h)), int2(w, h) - 1), 0)).rgb;
+        else
+            color = u_SceneColor.SampleLevel(uv, 0.0).rgb;
         if (pp.noScrub == 0u) color = Finite(color);
     }
 
