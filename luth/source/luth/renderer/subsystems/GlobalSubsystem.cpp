@@ -216,6 +216,7 @@ namespace Luth
             vr->prevCameraPos        = camera.position;
             vr->currentJitter        = thisFrameJitter;
         }
+        m_CachedDepthAB = projNoJitter[3][3] == 1.0f ? Vec2(0.0f) : Vec2(-projNoJitter[2][2], projNoJitter[3][2]);
         if (vr) {
             ubo.prevViewProjection = vr->prevViewProj;
             vr->prevViewProj       = ubo.viewProjection;

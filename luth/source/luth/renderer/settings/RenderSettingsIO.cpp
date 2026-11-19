@@ -154,7 +154,7 @@ namespace Luth
         template<typename J> void Visit(J& j, HarnessRenderSettings& s)
         {
             F(sun); F(local); F(emissive); F(sky); F(scale); F(evOffset); F(inject); F(denseLightSlots); F(slotQuarantine);
-            F(historyReset); F(historyIgnore); F(sceneProbe); F(seedSalt); F(jitter); F(jitterPhases); F(jitterMvControl); F(taaNoClip); F(taaNoHold);
+            F(historyReset); F(historyIgnore); F(sceneProbe); F(seedSalt); F(jitter); F(jitterPhases); F(jitterMvControl); F(taaNoClip); F(taaNoHold); F(taaHoldTrail);
             F(injectNonFinite); F(noScrub);
         }
 

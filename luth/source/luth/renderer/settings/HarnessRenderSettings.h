@@ -56,6 +56,7 @@ namespace Luth
         u32  jitterPhases    = 0;
         bool jitterMvControl = false;
         bool taaNoClip       = false;   // TAA blends history unclamped: the ghost metric's negative control
+        bool taaHoldTrail    = false;   // TAAU keeps held highlights under parallax: the camera-trail gate's negative control
         bool taaNoHold       = false;   // TAAU holds no highlights: the upscaler energy gate's negative control
 
         // Finite-scrub gate. injectNonFinite writes a 4x4 block at the view centre into scene colour (the path

@@ -55,6 +55,7 @@ namespace Luth
         VkDescriptorSetLayout                  GetSetLayout()       const { return m_GlobalSetLayout; }
         const Mat4&                            GetCachedViewProj()  const { return m_CachedViewProj; }
         const Mat4&                            GetCachedSkyReproj() const { return m_CachedSkyReproj; }
+        Vec2                                   GetCachedDepthAB()   const { return m_CachedDepthAB; }
         const DirectionalLightShadowParams&    GetShadowParams()    const { return m_FrameShadowParams; }
 
         // Copies the most-recent UpdateUBO call's GPU-true GlobalUniforms bytes into `out`. Used by the frame
@@ -71,6 +72,7 @@ namespace Luth
         // Un-jittered prevVP * inv(currVP) for the TAA resolve's sky (depth==1) reprojection; same
         // per-view write/read-alternation guarantee as m_CachedViewProj.
         Mat4                               m_CachedSkyReproj{ 1.0f };
+        Vec2                               m_CachedDepthAB{ 0.0f };   // depth = x + y / view depth; y 0 = orthographic
         std::vector<u8>                    m_LastUboBytes;   // serialized GlobalUniforms, last UpdateUBO
     };
 }

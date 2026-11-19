@@ -275,8 +275,8 @@ namespace Luth
         Vec2 prevJitter{ 0.0f, 0.0f };
         std::shared_ptr<Texture> taaHistoryA;
         std::shared_ptr<Texture> taaHistoryB;
-        // RG16F, output extent, written and read with the history above (same parity): the luma of a highlight too thin
-        // for every frame to sample, and packed counters: frames since one did, longest recent gap. see taa_resolve.slang
+        // RGBA16F, output extent, written and read with the history above (same parity): the luma of a highlight too thin
+        // for every frame to sample, its view depth, longest recent gap, frames since one did. see taa_resolve.slang
         std::shared_ptr<Texture> taaHighlight[2];
         // R8, internal extent: transparent coverage of the pixel. Written by the transparent tier when it draws.
         std::shared_ptr<Texture> reactiveMask;

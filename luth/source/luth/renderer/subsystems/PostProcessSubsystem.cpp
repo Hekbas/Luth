@@ -37,8 +37,9 @@ namespace Luth
         f32  jitterX, jitterY;   // current jitter, internal px
         u32  reactiveValid;  // transparents wrote the mask this frame
         u32  jitterCycle;    // phases in the jitter sequence: how long a highlight is held; 0 = never
+        f32  depthA, depthB; // depth = A + B / view depth; B 0 = held highlights skip their parallax test
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 104,
+    static_assert(sizeof(TaaResolvePushConstants) == 112,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -279,7 +280,7 @@ namespace Luth
             std::vector<VkDescriptorSetLayout> taaLayouts = { m_TaaResolveDescSetLayout };
             VkPushConstantRange taaPC{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TaaResolvePushConstants) };
             PipelineConfig cfg;
-            cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16_SFLOAT };   // history, held highlight
+            cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT };   // history, held highlight
             cfg.depthFormat  = VK_FORMAT_UNDEFINED;
             cfg.depthTest    = false; cfg.depthWrite = false;
             cfg.blendEnabled = false;
@@ -1045,7 +1046,7 @@ namespace Luth
                 // Nothing later in the frame reads it, so its own barrier leaves it ready for the next render.
                 RG::TextureDesc heldDesc = desc;
                 heldDesc.name   = "TaaHighlight";
-                heldDesc.format = RG::TextureFormat::RG16_Float;
+                heldDesc.format = RG::TextureFormat::RGBA16_Float;
                 data.highlight = builder.Write(rg.ImportResource(heldDesc, (void*)highlightVk->GetImage(), (void*)highlightVk->GetImageView(),
                                                                  RG::ResourceState::Undefined, RG::ResourceState::ShaderResource),
                                                VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE);
@@ -1096,6 +1097,9 @@ namespace Luth
                 pc.jitterY       = vr->currentJitter.y;
                 pc.reactiveValid = reactiveValid ? 1u : 0u;
                 pc.jitterCycle   = HarnessRenderSettings::Get().taaNoHold ? 0u : TAA::PhaseCount(vr->width, vr->outputWidth);
+                const Vec2 depthAB = m_Pipeline->GetGlobal().GetCachedDepthAB();
+                pc.depthA        = depthAB.x;
+                pc.depthB        = HarnessRenderSettings::Get().taaHoldTrail ? 0.0f : depthAB.y;
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

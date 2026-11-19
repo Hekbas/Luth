@@ -364,7 +364,7 @@ namespace Luth
         // the resolve shader (motion vectors land outside [0,1] when prevViewProj is identity).
         vr.taaHistoryA = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
         vr.taaHistoryB = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
-        for (auto& h : vr.taaHighlight) h = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RG16F);
+        for (auto& h : vr.taaHighlight) h = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
         vr.reactiveMask = Texture::Create(fullW, fullH, TextureFormat::R8);
 
         // Screen-space refraction backdrop: pre-transparent scene-color copy target. Same RGBA16F color
