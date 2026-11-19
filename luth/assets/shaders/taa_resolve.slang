@@ -10,7 +10,7 @@ import finite;
 [[vk::binding(1, 0)]] Sampler2D motionVectors;
 [[vk::binding(2, 0)]] Sampler2D historyPrev;
 [[vk::binding(3, 0)]] Sampler2D sceneDepth;
-[[vk::binding(4, 0)]] Sampler2D reactiveMask;   // transparent coverage
+[[vk::binding(4, 0)]] Sampler2D reactiveMask;   // transparent share the motion vectors miss
 [[vk::binding(5, 0)]] Sampler2D highlightPrev;  // held highlight: luma, its surface's view depth, longest gap, age (< 0: an object moves here)
 
 struct PC

@@ -131,8 +131,8 @@ namespace Luth
         const VkPushConstantRange pcRange{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TransparentPC) };
 
         // Sorted variants mirror GeometrySubsystem's Transparent/Fade arm: GeometryPass attachments plus the
-        // reactive mask (sceneColor + entityID + R8 coverage + depth), depth-test-no-write LESS_OR_EQUAL, standard alpha blend.
-        // OIT store variants drop ALL color attachments (PPLL writes via Set 6 storage) and blending.
+        // reactive mask (sceneColor + entityID + R8 mask + depth), depth-test-no-write LESS_OR_EQUAL, standard alpha blend.
+        // OIT store variants keep only the reactive mask (PPLL writes via Set 6 storage).
         // emptyInput: the skinned variants fetch the deformed buffer by gl_VertexIndex (no bound VB).
         auto makeFactory = [pcRange](BufferLayout layout, bool oitStore, bool emptyInput = false) {
             auto bindingDescs = emptyInput ? std::vector<VkVertexInputBindingDescription>{}
@@ -142,8 +142,9 @@ namespace Luth
             return [bindingDescs, attribDescs, pcRange, oitStore](Material::RenderMode, VkPolygonMode polygonMode) -> PipelineConfig
             {
                 PipelineConfig config;
-                if (!oitStore)
-                    config.colorFormats      = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R8_UNORM };
+                config.colorFormats          = oitStore
+                    ? std::vector<VkFormat>{ VK_FORMAT_R8_UNORM }
+                    : std::vector<VkFormat>{ VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R8_UNORM };
                 config.depthFormat           = VK_FORMAT_D32_SFLOAT;
                 config.dynamicFacing         = true;
                 config.bindingDescriptions   = bindingDescs;
@@ -152,7 +153,7 @@ namespace Luth
                 config.depthCompareOp        = VK_COMPARE_OP_LESS_OR_EQUAL;
                 config.depthTest             = true;
                 config.depthWrite            = false;
-                config.blendEnabled          = !oitStore;
+                config.blendEnabled          = true;
                 config.pushConstantRanges    = { pcRange };
                 return config;
             };
@@ -171,7 +172,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         // Under-composite blend: shader outputs (C, T); final = C + background * T.
         PipelineConfig cfg{};
-        cfg.colorFormats        = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R8_UNORM };
+        cfg.colorFormats        = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT };
         cfg.depthFormat         = VK_FORMAT_UNDEFINED;
         cfg.depthTest           = false;
         cfg.depthWrite          = false;
@@ -457,8 +458,7 @@ namespace Luth
             });
 
         // OITStore: depth-tested transparent draws shade once and push onto the per-pixel list.
-        // Zero color attachments (depth-only BeginRendering, the ShadowPass shape); bucket order
-        // is irrelevant, the resolve sorts per pixel.
+        // The reactive mask is the one attachment; bucket order is irrelevant, the resolve sorts per pixel.
         struct StoreData
         {
             RG::ResourceHandle depth, fog, heads;
@@ -474,6 +474,7 @@ namespace Luth
                 if (m_Pipeline->GetRt().GetTlasToken().IsValid())   // sun + local shadow rays read the TLAS
                     builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 data.depth    = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
+                reactive      = builder.Write(ImportReactiveMask(rg), VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
                 data.heads    = builder.WriteStorageImageFragment(headsCleared);
                 data.nodes    = builder.WriteBufferFragment(nodesCleared);
                 if (fogResolved.IsValid())
@@ -495,7 +496,7 @@ namespace Luth
                 VkPolygonMode polyMode = (sys.GetShadeMode() == ShadeMode::Wireframe)
                                        ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
                 sys.GetFrameDebugger().BeginCapturePass(ctx.passIndex, "OITStore", "SceneColor", false,
-                    { "pbr_oit_store", 0, VK_CULL_MODE_BACK_BIT, polyMode, false, true, false, true });
+                    { "pbr_oit_store", 0, VK_CULL_MODE_BACK_BIT, polyMode, false, true, true, true });
 
                 auto shader = ShaderLibrary::Get("pbr_oit_store.slang");
                 if (!shader || draws.empty()) { sys.GetFrameDebugger().EndCapturePass(); return; }
@@ -590,7 +591,7 @@ namespace Luth
                             entName, dc.entityIndex, ib->GetCount(),
                             dc.gpuObjectIndex, indirectOffset,
                             { "pbr_oit_store", static_cast<u32>(Material::RenderMode::Transparent),
-                              vkCull, polyMode, currentSkinned, true, false, true });
+                              vkCull, polyMode, currentSkinned, true, true, true });
                     }
                 }
 
@@ -611,7 +612,6 @@ namespace Luth
             {
                 data.color = builder.Write(sceneColor, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
                 data.id    = builder.Write(entityID,   VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
-                reactive   = builder.Write(ImportReactiveMask(rg), VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
                 data.heads = builder.ReadStorageImageFragment(storeHeads);
                 data.nodes = builder.ReadBufferFragment(storeNodes);
                 data.maxK  = std::min(sys.GetTransparencySettings().maxResolveK, 16u);
