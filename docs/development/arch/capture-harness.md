@@ -30,7 +30,8 @@ iteration against a warm editor.
   ```
 
 - `HarnessSpec::IsActive()` = a scene plus a capture or a benchmark request. Only then does App load the scene,
-  size an offscreen window and create the harness objects.
+  size an offscreen window and create the harness objects. A request that could never become active (`--timing` without a
+  capture output, or any output without `--scene`) is refused with exit 1: it would start the normal app, which never ends.
 - The window is hidden and sized to `--width` x `--height` (default 1280 x 720). `--present` picks the present mode;
   a benchmark defaults to Immediate. `--present-sync` presents in the submitting frame instead of one frame late
   (an A/B control, see frame-pipeline.md "Present").
@@ -42,7 +43,7 @@ iteration against a warm editor.
 | Code | Meaning |
 |---|---|
 | 0 | Clean run |
-| 1 | Capture, benchmark write or scene load failed, or a bad `--set` key |
+| 1 | Capture, benchmark write or scene load failed, a bad `--set` key, or a request refused at startup |
 | 2 | Errors were logged (needs `--log`) |
 | 3 | Vulkan validation errors (`VulkanContext::ValidationErrorCount`): the run's numbers are void |
 | 4 | Crash: assert, abort or unhandled exception (`CrashHandler::FatalExitCode`) |
@@ -161,7 +162,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
   `harness.sceneProbe`), path-tracer sample counts, and a light-slot audit (renames and early reuse inside the
   quarantine, which break the identity ReSTIR history keys on).
 - `--seq-dump <dir>` writes each frame as `frame_NNN.pfm` (from `--seq-dump-from`); `--seq-dump-ids <dir>` writes
-  each frame's EntityID buffer (`ids_NNN.bin`) for the culling gate.
+  each frame's EntityID and depth buffers (`ids_NNN.bin`, `depth_NNN.bin`) for the culling gate.
 
 ---
 
@@ -175,7 +176,9 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
 | `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog, glass and blend fixtures and their closed-form expectations |
 | `seq_compare.py` | Per-frame relMSE between two `--seq-dump` runs (history-reset gates) |
-| `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate) |
+| `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate); depth tells a lost tie from missing geometry |
+| `parity_ab.ps1` | Raster image parity of two builds on float captures, against the base build's own run-to-run floor |
+| `test_gates.py` | Tests the gate scripts without a GPU: depth ties, and every suite on a LuthShot that dies each run |
 | `mirror_board.py` | Reflects a scene in x and scores the render against the reflected original (winding gate) |
 | `hdr_stats.py` | ROI statistics, peak value or a comparison of `--hdr` captures |
 | `fit_ltc.py` | Fits the LTC table area lights use to the engine's GGX lobe |
@@ -188,6 +191,29 @@ exceeds 1e7 nits: an exploding reservoir weight puts 99.99% into the clamp, a he
 60%. Repeats matter: the half-resolution texel fault hit about two runs in three, was never seen in the first run of a new
 build, and passed every single-capture gate. Not in the default suite list: a Debug build is CPU-bound and
 would pass without testing anything, so any other config reports VOID.
+
+### Lost runs
+
+A run that dies (device loss, crash) writes no image and no metrics. Its rows must read VOID: image statistics come back
+as NaN, which passes no gate, and the exit code voids the row. A suite must neither stop at a lost run nor leave its rows
+out. `test_gates.py` runs every suite against a stub that always dies; run it after editing `reference.ps1`.
+
+### Repeatability
+
+Warm-up start resets the seeds and every view history, so two runs of one build normally agree to a few pixels. What is
+left, measured on Bistro at 1280x720 (RTX 3080, driver 621.24):
+
+- **Depth ties.** One to three pixels change owner between runs. The depth buffer is bit-identical.
+- **Rounding.** After 120 frames 1 to 5% of the pixels differ by about one half-float step (relMSE up to 4e-7).
+- **Ray results.** About 1 run in 20 starts from another state: scattered indirect samples differ in the first frame
+  (2k to 79k pixels after the denoiser) and the image keeps that difference. The mean moves by 3e-6, but relMSE against a
+  normal run reaches 0.025 through a few bright pixels. Over 98 runs the instances, materials, LODs, lights, alias table,
+  seeds and TLAS contents were identical in normal and deviating runs, and the rate is the same with the radiance cache
+  off, so the difference arises on the GPU. The exact cause is not known. Compare means over runs, or use
+  `parity_ab.ps1`, before blaming a change.
+
+The sealed-room fog row once flickered between 7e-5 and 1e-3. That was history from the load frames, traced before the
+scene's acceleration structures existed; the warm-up reset removed it, and `harness.historyReset=0` brings it back.
 
 ### Measurement discipline
 

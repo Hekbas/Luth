@@ -135,6 +135,12 @@ public bool CandidateIsBlended(GtGeomEntry* geomTable, uint customIndex)
     return (gMaterials[geomTable[customIndex].materialSlot].flags & FLAG_ALPHA_BLEND) != 0u;
 }
 
+// Whether a non-shadowing instance is an unblended thin sheet: a ray crosses it without bending.
+public bool IsStraightSheet(GtGeomEntry* geomTable, uint customIndex)
+{
+    return (gMaterials[geomTable[customIndex].materialSlot].flags & (FLAG_THIN_WALLED | FLAG_ALPHA_BLEND)) == FLAG_THIN_WALLED;
+}
+
 // Run a ray query to completion, confirming passing candidates (opaque instances never surface).
 public void RtConfirmAlphaCandidates(inout RayQuery<RAY_FLAG_NONE> q, GtGeomEntry* geomTable)
 {

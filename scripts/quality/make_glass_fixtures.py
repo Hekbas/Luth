@@ -14,6 +14,9 @@ is scored as floor luminance under the glass divided by the open floor (ROIs in 
                             estimation (the shadow-ray transmittance) against BSDF sampling alone (real refraction and
                             Fresnel), the estimator the transmittance model shares nothing with.
 
+  qa_glass_mirror           a flat metal mirror shows a pane and a closed slab, both turned 35 degrees, in front of a
+                            1-nit backdrop: the reflection must hold the backdrop through them (same closed forms).
+
 Seen through glass (the camera looks at a 1-nit emissive backdrop, black sky; ROI behind the glass over the backdrop
 beside it, per channel):
 
@@ -84,7 +87,7 @@ def project(p, aspect=4.0 / 3.0):
     return [round(0.5 + x / (2.0 * t * aspect), 4), round(0.5 - y / (2.0 * t), 4)]
 
 
-def material(name, n, color, emissive=0.0, glass=None):
+def material(name, n, color, emissive=0.0, glass=None, metal=False):
     mat = {"alpha_cutoff": 0.5, "alpha_from_diffuse": 0, "blend_dst": 3, "blend_src": 2,
            "color": color + [1.0], "cull_mode": 0, "emissive": [1.0, 1.0, 1.0, emissive],
            "metalness": 0.0, "render_mode": 0, "roughness": 1.0, "specular": 0.0,
@@ -94,6 +97,8 @@ def material(name, n, color, emissive=0.0, glass=None):
                     "thickness": glass['thickness'], "attenuation": glass['attenuation'],
                     "thinWalled": glass['thin']})
         mat.update({k: glass[k] for k in ('ior', 'roughness') if k in glass})
+    if metal:
+        mat.update({"metalness": 1.0, "roughness": 0.04})
     write(os.path.join(ASSETS, 'materials', name + '.mat'), mat)
     write(os.path.join(ASSETS, 'materials', name + '.mat.meta'), {
         "dependencies": [], "type_settings": {"blend_mode": "Opaque", "shader": "Lit"}, "uuid": uid(8, n),
@@ -406,6 +411,28 @@ for tir, p in (('', [-0.75, 1.0, 0.0]), ('_tir', edge)):
     ci = view_cos(p)
     d = air(ci) - 0.6 / ci - air(view_cos(beside))
     expect['qa_glass_view_block_fog' + tir] = [t * math.exp(-FOG_SIGMA * d) for t in expect['qa_glass_view_block' + tir]]
+
+# Glass in a mirror: camera at z = 0 facing the mirror at z = -2, glass at z = 2, backdrop at z = 4. The glass is turned
+# so its own reflection misses the small mirror; mirrored points sit at -4 - z.
+YAW_M, GLASS_M = 35.0, {'pane': -1.2, 'slab': 1.2}
+CAM_V = [0.0, 1.0, 0.0]
+mirror = material('qa_glass_mirror', n_mat, [1.0, 1.0, 1.0], metal=True); n_mat += 1
+scene('qa_glass_mirror', n_scene,
+      [entity(n_ent, 'Camera', CAM_V, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+              {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+               "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V}),
+       mesh(n_ent + 1, 'Mirror', PLANE, mirror, [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [0.9, 0.7, 1.0]),
+       mesh(n_ent + 2, 'Pane', PLANE, mats['pane'], [GLASS_M['pane'], 1.0, 2.0], [0.0, YAW_M, 0.0], [0.9, 0.9, 1.0]),
+       mesh(n_ent + 3, 'Slab', CUBE, mats['slab'], [GLASS_M['slab'], 1.0, 2.0], [0.0, YAW_M, 0.0],
+            [0.9, 0.9, D_SLAB * 0.5]),
+       mesh(n_ent + 4, 'Backdrop', PLANE, backdrop, [0.0, 1.0, 4.0], [0.0, 180.0, 0.0], [5.0, 4.0, 1.0])])
+n_ent += 5; n_scene += 1
+rois['qa_glass_mirror'] = {"open": view_project([0.0, 1.0, -6.0]) + [R]}
+for tag, x in GLASS_M.items():
+    rois['qa_glass_mirror'][tag] = view_project([x, 1.0, -6.0]) + [R]
+    y = math.radians(YAW_M)
+    ci = abs(x * math.sin(y) + 6.0 * math.cos(y)) / math.hypot(x, 6.0)
+    expect['qa_glass_mirror_' + tag] = pane_T(ci) if tag == 'pane' else slab_T(ci)
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')

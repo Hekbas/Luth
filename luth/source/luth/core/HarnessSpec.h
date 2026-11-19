@@ -67,7 +67,7 @@ namespace Luth
         std::filesystem::path seqDumpDir;
         u32 seqDumpFrom = 0;
         // --seq-dump-ids <dir>: every sequence frame's EntityID buffer as <dir>/ids_NNN.bin (u32 w, u32 h, w*h u32), the
-        // exact per-pixel visibility the culling gate compares between runs.
+        // exact per-pixel visibility the culling gate compares between runs, and its depth as <dir>/depth_NNN.bin (f32).
         std::filesystem::path seqDumpIdsDir;
 
         // --camera ex,ey,ez,tx,ty,tz,fovDeg: an explicit eye/target/vertical-FOV that wins over the scene's
@@ -156,6 +156,17 @@ namespace Luth
         bool WantsMetrics()   const { return !comparePath.empty() || expectLum > 0.0f; }
         bool WantsBenchmark() const { return !benchPath.empty(); }
         bool WantsTiming()    const { return !timingPath.empty() && benchPath.empty(); }
+
+        // Why this request cannot run, or null. A harness flag whose partner is missing would otherwise leave IsActive
+        // false and start the normal app, which never exits: an unattended caller hangs.
+        const char* RequestError() const
+        {
+            const bool output = WantsCapture() || WantsBenchmark();
+            if (!output && WantsTiming())
+                return "--timing needs a capture output (--shot, --hdr, --ldr-metrics, --sequence, --compare or --expect)";
+            if (output && scenePath.empty()) return "a capture or benchmark needs --scene";
+            return nullptr;
+        }
 
         // Gates scene load, offscreen window sizing and the harness objects; both jobs need all three.
         bool IsActive() const { return !scenePath.empty() && (WantsCapture() || WantsBenchmark()); }

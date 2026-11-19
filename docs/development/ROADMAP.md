@@ -178,6 +178,7 @@
 | v3.30.7 | `restir-di-bounds` | ReSTIR DI cannot amplify a surface mismatch any more: temporal and spatial merges recompute the canonical target, finite and underflow guards shared with GI, stored irradiance capped at the half-float range, closed-form gate for a shallow light on a glossy floor | 2026-12-12 |
 | v3.30.8 | `khronos-glass` | Glass conserves energy: thin sheets as one lossless reflect/transmit pair, rough closed glass with an energy table, IOR 1 invisible, base colour tints closed glass, raster follows total reflection, fog counted once, seven Khronos boards and white-furnace, tint and Cycles gates | 2026-12-12 |
 | v3.30.9 | `khronos-sidedness` | Cull mode and winding are set per draw: double-sided surfaces draw their back faces and mirrored objects are no longer inside out in every raster pass, bitangent flips with a mirrored instance in raster and rays, mirrored-board gates | 2026-12-12 |
+| v3.30.10 | `glass-reflections` | Reflections trace on behind glass instead of adding open sky, path tracer shares light and BSDF sampling across thin sheets, mirror gate for pane and slab, Bistro re-measured on the repaired project (image error after TAA 0.198 to 0.081) | 2026-12-12 |
 
 ---
 

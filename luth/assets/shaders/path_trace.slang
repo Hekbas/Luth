@@ -56,15 +56,18 @@ float EmitterNeePdfSolid(float3 Le, float dist, float cosLight)
     return pdfArea * (dist * dist) / cosLight;
 }
 
-// invariant: shadow rays ignore non-shadowing surfaces, so an emitter behind one is NEE's alone (weight 1) and
-// the BSDF side gives it 0 (SamplePath). see arch/rendering-pipeline.md
+// invariant: an emitter behind a blended surface or closed glass is NEE's alone (weight 1) and the BSDF side gives it
+// 0 (SamplePath). A straight sheet keeps the direction, so both strategies reach through it and share MIS weights.
+// see arch/rendering-pipeline.md
 bool CrossesNonShadowingFrom(float3 origin, float3 dir, float tMax)
 {
     RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_NONSHADOWING, ray);
-    while (q.Proceed()) q.CommitNonOpaqueTriangleHit();
+    // Non-opaque, or an opaque-mode pane would commit itself before its sheet test.
+    q.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_NONSHADOWING, ray);
+    while (q.Proceed())
+        if (!IsStraightSheet(pc.geomTable, q.CandidateInstanceID())) q.CommitNonOpaqueTriangleHit();
     return q.CommittedStatus() != COMMITTED_NOTHING;
 }
 bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
@@ -191,6 +194,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
     // sampling at the emitter this ray may hit. The camera ray is not a BSDF sample and no light
     // strategy competes for it, so bounce 0 keeps full weight (flagged by the < 0 sentinel).
     float  pdfBsdfPrev = -1.0;
+    float  tStraight   = 0.0;    // distance from that sample's vertex to the ray origin, across straight sheets
     // The current ray crossed a non-shadowing surface (refraction or skipped blend) after leaving a vertex whose NEE
     // covered its direction (a reflection sample): an emitter it reaches is NEE's alone (see CrossesNonShadowing).
     bool   crossedNonShadowing = false;
@@ -236,6 +240,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
                 const float3 newDir = SamplePhaseHG(rd, med.g, up);
                 pdfBsdfPrev  = PhaseHG(dot(newDir, rd), med.g);   // MIS partner of light sampling at a hit emitter
                 specularPath = false;
+                tStraight    = 0.0;
                 crossedNonShadowing = false;
                 neeCovers    = true;                              // medium NEE covers the whole sphere
                 if (bounce >= pc.rrStartDepth)
@@ -307,7 +312,7 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         if (pc.nee != 0u && bounce > 0u && any(s.emission > 0.0) && GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
         {
             float cosL     = abs(dot(s.ng, -rd));
-            float pdfLight = EmitterNeePdfSolid(s.emission, t, cosL);
+            float pdfLight = EmitterNeePdfSolid(s.emission, tStraight + t, cosL);
             if (crossedNonShadowing && pdfLight > 0.0) emitted = float3(0.0);
             else if (pdfBsdfPrev > 0.0)                 emitted *= MisPowerWeight(pdfBsdfPrev, pdfLight);
         }
@@ -329,11 +334,18 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
         if (!SampleBSDF(V, s, surf, lp, seed, newDir, throughput, transmitted, pdfThis)) break;
         // A transmitted/SSS direction leaves the reflection hemisphere BsdfPdfReflect prices, and inside glass no
         // emitter was light-sampled: neither can be MIS-paired, so the next hit takes full weight.
-        pdfBsdfPrev = (transmitted || insideGlass) ? -1.0 : pdfThis;
+        // A straight sheet is transparent to the pairing: the sample's pdf and vertex stay those before it.
         // NEE runs over the upper hemisphere only: a reflection sample starts a covered chain, a refraction extends
         // the current one; a subsurface walk or an internal reflection in glass ends it.
-        crossedNonShadowing = transmitted && !lp.sssActive && neeCovers;
-        neeCovers = transmitted ? (neeCovers && !lp.sssActive) : !insideGlass;
+        if (transmitted && surf.thinSheet && !lp.sssActive && IsStraightSheet(pc.geomTable, rq.CommittedInstanceID()))
+            tStraight += t;
+        else
+        {
+            tStraight   = 0.0;
+            pdfBsdfPrev = (transmitted || insideGlass) ? -1.0 : pdfThis;
+            crossedNonShadowing = transmitted && !lp.sssActive && neeCovers;
+            neeCovers = transmitted ? (neeCovers && !lp.sssActive) : !insideGlass;
+        }
 
         // Medium transition: refracting through the outward (front) side enters the medium, through the back
         // exits to air. Assignment (not toggle) self-heals open-mesh leaks; TIR keeps transmitted=false so the

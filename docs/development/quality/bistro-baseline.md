@@ -1,0 +1,45 @@
+# Bistro baseline
+
+Measured 2026-12-12 against v3.30.9, RTX 3080, Release, default camera, the project's saved settings (half-resolution DI
+and GI). Every earlier Bistro number is void: most of its materials were missing. "Fixed" is this change: glass in
+reflections and emitters through thin glass in the path tracer. The reference is the fixed path tracer, 512 samples or more.
+
+## Image, raster / path tracer
+
+| | v3.30.9 | Fixed |
+|---|---|---|
+| Mean luminance, 960x540 | 1.022 | 0.992 |
+| relMSE, 960x540, before TAA | 0.392 | 0.227 |
+| relMSE, 960x540, after TAA | 0.198 | 0.081 |
+| Window bars at the right, luminance, 1920x1080 | 1.60 | 0.93 |
+| Window bars, relMSE | 2.01 | 0.34 |
+| Room behind that window, luminance | 1.21 | 1.11 |
+| Windows across the street: left, cafe, far | 1.11, 1.18, 0.99 | 1.10, 1.18, 0.94 |
+
+Repeated raster runs are bit-identical. Two path-traced runs with different seeds and sample counts differ by relMSE 0.004.
+The scene gate (relMSE 0.05) compares the image before TAA: 73% of what is left sits in 1% of the pixels, aliased edges
+and one-ray glass. Sponza does not change (relMSE 0.006), Dimitrescu by less than 1%.
+
+## Causes
+
+- **Bright bars: light.** At grazing angles the bars reflect the window. The reflection pass added an unoccluded sky
+  sample behind any glass it hit, so a dark room reflected as bright sky.
+- **Grain on the bars: denoiser.** One reflection ray per pixel through SVGF. Without the filter that side of the image averages 1.03
+  of the reference; its firefly clamp takes 11%.
+- **Speckles on the dark panes: one ray per pixel.** These panes transmit 66 to 80%; the rest is diffuse and lit by one
+  cosine ray that only TAA filters. Without that ray the speckles are gone.
+- **Path tracer.** An emitter behind glass was left to light sampling alone, which almost never hits a smooth lobe: a
+  mirrored pane read 0.018 instead of 0.72, and one pixel at 1920x1080 raised the image mean by 42%. The means at the
+  two resolutions now agree within 0.1%. Closed glass keeps the old rule, because it bends the path.
+
+## GPU cost, ms (4 alternating pairs, spread under 0.7)
+
+| | v3.30.9 | Fixed |
+|---|---|---|
+| 1920x1080 frame | 41.4 | 44.9 |
+| of which RtReflections | 21.1 | 24.3 |
+| 2560x1440 frame | 73.1 | 78.3 |
+| of which RtReflections | 38.0 | 43.6 |
+
+The second ray at glass hits is the extra cost. The radiance cache takes 0.73 ms (update 0.62, resolve 0.11). A Debug run
+shows 2.4 to 2.6 ms because the CPU needs 1.3 s per frame there and the idle GPU clocks down: read that row in Release.

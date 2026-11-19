@@ -205,7 +205,7 @@
 > the realtime transparent pass samples a per-view pre-transparent scene snapshot (`RefractionBackdrop`, an RG
 > copy after the fog composite, Set 6 b3) along the refracted view ray, roughness-blurred (Vogel disk) +
 > Beer-Lambert tinted -- single-layer, parallax-approximate, no internal scatter, so PT is the oracle for
-> heavily-frosted glass; rt-reflections gets a bounded Fresnel + env glass tap (no sub-ray). **Deferred:**
+> heavily-frosted glass; rt-reflections gets a bounded Fresnel + env glass tap (no sub-ray; *superseded by "Glass in a reflection"*). **Deferred:**
 > refracted NEE, anisotropic glass lobe, nested media. (Coloured shadows and the multiple-scattering energy shipped
 > since: see "Single-path contracts".)
 
@@ -455,6 +455,9 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   before it is an open quad) makes a transmissive surface a two-sided sheet of `thickness`: shadow rays, the path
   tracer (straight crossing, never enters a medium) and the transparent pass (straight-through backdrop) share
   `ThinSlab`. Closed-volume glass opts out and refracts.
+  A straight sheet that is not blended keeps a path's direction, so the path tracer pairs light and BSDF sampling
+  across it (same pdf, distance from the vertex before the sheet). An emitter behind closed glass or a blended surface
+  stays light sampling's alone; seen in a near-mirror that converges very slowly, use `pathTrace.nee=0` there.
 - **Glass energy.** `SetGlass` (brdf.slang) fills the glass terms after `MakeSurfaceBRDF`; `HitSurfaceBRDF` is the one
   ray-side builder. A thin sheet reflects the slab's R (constant over the lobe, x 1 / E of the GGX table) and passes
   its T, both at the entering interface from either side, so clear glass returns R + T = 1. A closed interface scales
@@ -878,6 +881,10 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   emitter's glossy image counted once), and the composite replaces IBL specular at weight 1. Coat and sheen env lobes
   keep IBL, occluded by traced radiance over the prefiltered sky along R. Transparents take diffuse ambient from one
   cosine ray and specular from one ray along R, both read from the cache. Fog is not a consumer yet.
+- **Glass in a reflection** (`rt_reflections.slang`, second leg of the trace loop): the hit's own shading plus a
+  straight ray behind the glass, cache-shaded with the emission of what it hits; the sky only where that ray escapes.
+  An unoccluded sky tap there lit window recesses by the whole sky. Gate: `qa_glass_mirror`. Closed glass is filtered
+  by its far face too. Left out: further panes behind a thin one, absorption to an object inside closed glass.
 - **Environment importance sampling** (`common/env_sampling.slang`): a Walker alias table over a <= 256 x 128
   equirect downsample of the baked sun-extracted sky (`IBLPrecompute` BuildEnvTable), weight = luminance x solid
   angle, uniform in (phi, sin latitude) inside a texel so `EnvPdf` is exact. Used with power-heuristic MIS at ray hits
