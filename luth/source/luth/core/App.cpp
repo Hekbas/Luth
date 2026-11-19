@@ -864,7 +864,7 @@ namespace Luth
         // Every route into a project (CLI, launcher, File > Open Project, switch) loads its render settings
         // here, before anything can save them; otherwise the first save writes defaults or the previous
         // project's values over this project's file.
-        if (auto rs = SystemRegistry::GetSystem<RenderingSystem>())
+        if (auto rs = SystemRegistry::GetSystem<RenderingSystem>(); rs && !m_Harness.defaultSettings)
             RenderSettingsIO::Load(*rs, RenderSettingsIO::DefaultPath(FileSystem::ProjectPath()));
 
         PipelineCache::LoadFromProject();
@@ -981,6 +981,7 @@ namespace Luth
             else if (wantsValue(i, "--present")) m_Harness.presentMode = toPresent(argv[++i], m_Harness.presentMode);
             else if (std::strcmp(argv[i], "--present-sync") == 0) m_Harness.presentSync = true;
             else if (std::strcmp(argv[i], "--import") == 0) m_Harness.importAssets = true;
+            else if (std::strcmp(argv[i], "--default-settings") == 0) m_Harness.defaultSettings = true;
             else if (wantsValue(i, "--wind"))   m_Harness.wind = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--fog"))    m_Harness.fog  = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--time-step")) m_Harness.timeStep = toF32(argv[++i], m_Harness.timeStep);
