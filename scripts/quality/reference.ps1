@@ -1725,6 +1725,47 @@ if ($Suites -contains 'reconstruct') {
         Add-Row 'reconstruct' "moving light, $($v.N)" 'energy left behind, worst frame' $(if ($j) { [math]::Round($j.worst, 4) }) $(if ($v.Ctl) { '>=0.2' } else { "<=$max" }) (Status-For $c $ok) $(if ($j) { 'energy moving / at rest {0:N2}' -f $j.moving })
     }
 
+    # The camera travels sideways past bright, thin things (candles, a string-light bulb), one step a frame. The frame that
+    # shows step 30 is scored against a 64-phase accumulation at that pose. The control keeps a held highlight where the
+    # background moved out from behind it: the candles then smear over the panel behind them.
+    if (Test-Path $TestProject) {
+        $roiPy = Join-Path $PSScriptRoot 'roi_relmse.py'
+        $inv = [cultureinfo]::InvariantCulture
+        foreach ($s in @(@{ N = 'Dimitrescu candles'; Scene = 'Dimitrescu_MainHall.luth'; Eye = @(-69.826752, -6.193526, -28.981255); Yaw = -85.310646; Pitch = 0.0; Fov = 45.0; Step = 0.02; Turn = 0.0; Roi = '0.2292,0.4111,0.0741'; Control = 10 },
+                         @{ N = 'Bistro bulb'; Scene = 'Bistro.luth'; Eye = @(-26.430773, 3.156161, 11.170342); Yaw = -106.616141; Pitch = -1.830322; Fov = 88.507156; Step = 0.01; Turn = 0.2; Roi = '0.5750,0.3444,0.0444' })) {
+            function Pan-Camera([int] $i) {
+                $y = ($s.Yaw + $s.Turn * $i) * [math]::PI / 180; $p = $s.Pitch * [math]::PI / 180
+                $f = @((-[math]::Sin($y) * [math]::Cos($p)), [math]::Sin($p), (-[math]::Cos($y) * [math]::Cos($p)))
+                $e = @(($s.Eye[0] + [math]::Cos($y) * $s.Step * $i), $s.Eye[1], ($s.Eye[2] - [math]::Sin($y) * $s.Step * $i))
+                return (@($e[0], $e[1], $e[2], ($e[0] + $f[0]), ($e[1] + $f[1]), ($e[2] + $f[2]), $s.Fov) | ForEach-Object { $_.ToString('0.######', $inv) }) -join ','
+            }
+            $tag  = "$rDir\pan.$($s.N.Split(' ')[0])"
+            $base = @($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--width', "$SceneWidth", '--height', "$SceneHeight") + $sceneCommon + $rasterOnly
+            $cr = Invoke-Shot ($base + @('--camera', (Pan-Camera 30), '--frames', '48', '--accumulate', '64', '--hdr', "$tag.ref.pfm")) "$tag.ref.log"
+            $walk = @(); for ($i = 1; $i -le 31; $i++) { $walk += @('--seq-event', "$($i + 3):move:$(Pan-Camera $i)") }
+            $e = @{}
+            foreach ($v in @(@{ N = 'Legacy'; A = @('--set', 'upscaler.kernel=0') }, @{ N = 'Native'; A = @() }, @{ N = 'Quality'; A = @('--set', 'upscaler.preset=1') },
+                             @{ N = 'control'; A = @('--set', 'harness.taaHoldTrail=1') })) {
+                $dir = "$tag.$($v.N)"
+                if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+                New-Item -ItemType Directory -Force $dir | Out-Null
+                $c = Invoke-Shot ($base + @('--camera', (Pan-Camera 0), '--frames', '40', '--seq-frames', '35', '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '34',
+                                            '--sequence', "$dir\seq.json") + $walk + $v.A) "$dir\run.log"
+                $j = if (Test-Path "$dir\frame_034.pfm") { (& python $roiPy "$dir\frame_034.pfm" "$tag.ref.pfm" $s.Roi '0.5,0.5,2') | ConvertFrom-Json }
+                $e[$v.N] = @{ code = [math]::Max($c, $cr); roi = $(if ($j) { $j[0] }); all = $(if ($j) { $j[1] }) }
+            }
+            foreach ($n in 'Native', 'Quality') {
+                $lim = [math]::Round($e.Legacy.roi, 4)
+                Add-Row 'reconstruct' "$($s.N), camera moving, $n" 'relMSE' $(if ($e[$n].roi) { [math]::Round($e[$n].roi, 4) }) "<=$lim" `
+                    (Status-For $e[$n].code ($null -ne $e[$n].roi -and $e[$n].roi -le $lim)) ("whole image {0:N4}, Legacy {1:N4}" -f $e[$n].all, $e.Legacy.all)
+            }
+            if ($s.Control) {
+                Add-Row 'reconstruct' "$($s.N), control: hold ignores parallax" 'relMSE / Native' $(if ($e.Native.roi) { [math]::Round($e.control.roi / $e.Native.roi, 2) }) ">=$($s.Control)" `
+                    (Status-For $e.control.code ($e.control.roi -ge $s.Control * $e.Native.roi))
+            }
+        }
+    }
+
     # The kernel and the upscale against a frozen 64-phase accumulation at the output extent (same scene, TAA off).
     $views = @(@{ Name = 'smoke_helmet'; Proj = $Project; Path = $helmet })
     if (Test-Path $TestProject) { foreach ($s in $scenes) { $views += @{ Name = $s.Name; Proj = $TestProject; Path = (Join-Path $testScenes $s.Scene) } } }
