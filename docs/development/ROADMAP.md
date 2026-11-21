@@ -179,6 +179,7 @@
 | v3.30.8 | `khronos-glass` | Glass conserves energy: thin sheets as one lossless reflect/transmit pair, rough closed glass with an energy table, IOR 1 invisible, base colour tints closed glass, raster follows total reflection, fog counted once, seven Khronos boards and white-furnace, tint and Cycles gates | 2026-12-12 |
 | v3.30.9 | `khronos-sidedness` | Cull mode and winding are set per draw: double-sided surfaces draw their back faces and mirrored objects are no longer inside out in every raster pass, bitangent flips with a mirrored instance in raster and rays, mirrored-board gates | 2026-12-12 |
 | v3.30.10 | `glass-reflections` | Reflections trace on behind glass instead of adding open sky, path tracer shares light and BSDF sampling across thin sheets, mirror gate for pane and slab, Bistro re-measured on the repaired project (image error after TAA 0.198 to 0.081) | 2026-12-12 |
+| v3.30.11 | `harness-hygiene` | Quality gates void a lost run instead of passing or dying, a harness request without an output is refused, the culling gate tells a depth tie from missing geometry, fixtures ignore the project's saved render settings (`--default-settings`), gate self-tests without a GPU | 2026-12-13 |
 
 ---
 

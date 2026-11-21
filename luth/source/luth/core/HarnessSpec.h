@@ -112,6 +112,10 @@ namespace Luth
         // default: a capture measures a project and must leave its files as it found them.
         bool importAssets = false;
 
+        // --default-settings: skip the project's saved render settings (git-ignored editor state), so a closed-form
+        // fixture reads the same in every checkout. --set still applies on top.
+        bool defaultSettings = false;
+
         // Half-resolution overrides for the RT channels (--half). -1 leaves the built-in default alone;
         // 0/1 force it. Exists so an A/B runs against one binary under one set of machine conditions,
         // which is the only way to compare when something else on the box is also using the GPU.

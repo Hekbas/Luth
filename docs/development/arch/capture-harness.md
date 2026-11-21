@@ -61,6 +61,10 @@ logs a warning and drops the model's saved artifact key, so every later load imp
 may write has. A file without a sidecar gets an id derived from its path, the same on every run. `--import` lifts the restriction,
 for a project whose models were never imported.
 
+`--default-settings` skips `<project>/.luth/render.json`, the editor's saved and git-ignored render settings; `--set` still applies.
+`reference.ps1` passes it for every fixture of its samples project, so a saved fog or denoiser setting cannot move a closed form. The
+test project keeps its own settings: they are part of its baselines.
+
 ### Settings order
 
 Least to most explicit, so the most specific thing the caller typed wins:

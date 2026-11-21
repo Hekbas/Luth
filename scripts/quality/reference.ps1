@@ -56,7 +56,10 @@ $rows = New-Object System.Collections.ArrayList
 
 # LuthShot finds the engine root (and so the shaders it compiles) from its working directory: pin it to this
 # checkout, or a capture from another worktree's shell silently measures that worktree's shaders.
+# The fixture project's saved render settings are local editor state (git-ignored): the closed forms assume the defaults.
+# The test project keeps its own, they are part of what its baselines measure.
 function Invoke-Shot([string[]] $argv, [string] $log) {
+    if ($argv[0] -eq $Project) { $argv += '--default-settings' }
     $p = Start-Process $exe -ArgumentList $argv -WorkingDirectory $repo -Wait -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     return $p.ExitCode
@@ -1121,7 +1124,7 @@ if ($Suites -contains 'glass') {
         $mode = $v.Mode; $f = "$Out\qa_glass_mirror.$mode.pfm"
         $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_glass_mirror.luth')) + $v.Set + @('--hdr', $f)) "$Out\qa_glass_mirror.$mode.log"
         foreach ($g in $v.Glass) {
-            $exp = $gfx.expected."qa_glass_mirror_$g"; $r = Glass-Ratio $f $mroi $g
+            $exp = [double[]]$gfx.expected."qa_glass_mirror_$g"; $r = Glass-Ratio $f $mroi $g
             $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $exp[$_] - 1) } | Measure-Object -Maximum).Maximum
             Add-Row 'glass' "qa_glass_mirror.$g.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.03' (Status-For $c ($worst -le 0.03)) ("rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2])
         }
