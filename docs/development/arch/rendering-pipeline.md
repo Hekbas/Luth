@@ -572,7 +572,7 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   one jitter cycle. Moving objects (motion the camera pair does not explain) and moving refractions never hold one.
 - **Camera motion ends the holds.** A moving pixel meets new sub-pixel positions without help, while a held light spreads
   over what it uncovers. The hold fades out between 0 and 0.25 output pixels of motion a frame. The blend then also takes
-  the `1 / (1 + luma)` weight, fully from one pixel a frame on: at rest it would darken every light edge, in motion it keeps
+  70 % of the `1 / (1 + luma)` weight, from one pixel a frame on: at rest it would darken every light edge, in motion it keeps
   the edge of a light from growing by a texel. The price is brightness: thin glints are dimmer while the camera moves.
   `harness.taaNoHold` (no holds) and `harness.taaHoldTrail` (motion changes nothing) are the negative controls.
 - **Reactive mask.** The transparent tier accumulates `1 - prod(1 - r)` in an R8 target (third attachment of the sorted

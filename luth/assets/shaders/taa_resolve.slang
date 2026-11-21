@@ -54,6 +54,7 @@ static const float HIGHLIGHT_REFRESH  = 0.5;   // share of the held luma that re
 static const float HIGHLIGHT_PACK     = 40.0;  // counters = gap * 40 + age, exact in fp16 up to a 50-phase cycle
 static const float OBJECT_MOVES       = 0.25;  // output pixels a frame
 static const float STILL_MOTION       = 0.25;  // output pixels a frame at which the holds have faded out
+static const float MOTION_TONE        = 0.7;   // share of the tonemap weight in motion: all of it dims a moving light by 40 %
 
 // Screen motion of texel t beyond what the camera explains, in output pixels.
 float ObjectMotion(int2 t, float2 inSize, float2 outSize)
@@ -167,7 +168,7 @@ FOut ResolveJittered(float2 uv)
     //    surround. In motion that mix is a halo one texel wide, so bright samples weigh less there.
     const float  wPrior = max(TAAU_FILL_MIN - n - wOut, 0.0);
     const float3 cur    = wOut > 1e-5 ? sumOut / wOut : fill;
-    const float  tone   = taa.holdMoving != 0u ? 0.0 : moved;
+    const float  tone   = taa.holdMoving != 0u ? 0.0 : MOTION_TONE * moved;
     const float  wHist  = n    * lerp(1.0, 1.0 / (1.0 + max(hist.x, 0.0)), tone);
     const float  wCur   = wOut * lerp(1.0, 1.0 / (1.0 + max(cur.x, 0.0)), tone);
     const float3 result = (hist * wHist + cur * wCur + fill * wPrior) / max(wHist + wCur + wPrior, 1e-6);
