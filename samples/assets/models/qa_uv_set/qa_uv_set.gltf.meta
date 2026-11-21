@@ -1,0 +1,9 @@
+{
+ "dependencies": [],
+ "type_settings": {
+  "refresh_materials_on_reimport": true,
+  "optimize_mesh": false
+ },
+ "uuid": "fb000000-0000-4000-a000-00000005e700",
+ "version": 1
+}

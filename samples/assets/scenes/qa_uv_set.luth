@@ -1,0 +1,106 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 1.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": 14.0
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "fb000000-0000-4000-a000-00000005e763",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     3.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 100.0,
+    "nearClip": 0.01,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 40.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Control",
+   "uuid": "fb000000-0000-4000-a000-00000005e764",
+   "transform": {
+    "position": [
+     -0.6,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "adf9ec76-320c-51fb-5d12-521bba1fa7ab",
+    "meshIndex": 0,
+    "modelUUID": "fb000000-0000-4000-a000-00000005e700"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Probe",
+   "uuid": "fb000000-0000-4000-a000-00000005e765",
+   "transform": {
+    "position": [
+     0.6,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "63f98fdc-9b3a-fd05-d31f-65ee3b9d905d",
+    "meshIndex": 1,
+    "modelUUID": "fb000000-0000-4000-a000-00000005e700"
+   }
+  }
+ ]
+}

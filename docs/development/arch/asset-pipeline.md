@@ -193,8 +193,9 @@ ready.
 
 Importers declare a `Version()` (part of the artifact key when above 1, so a bump re-cooks everything it made) and
 whether they `WritesSourceAssets()` (ModelImporter only: extracted materials, textures and clips, role stamps in other
-textures' metas). `ShaderImporter` folds the Slang release into its version, so a compiler upgrade re-cooks; the
-others are at version 1. Artifact-format changes are handled by the serializer's version check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
+textures' metas). `ShaderImporter` folds the Slang release into its version, so a compiler upgrade re-cooks;
+`ModelImporter` is at version 2 (small-scale node transforms, winding of mirrored baked meshes); the others are at
+version 1. Artifact-format changes are handled by the serializer's version check instead (see Binary Artifact Format). `EnsureImported` is the one gate every import path goes through:
 
 - **Per-UUID token.** `TryBeginImport` / `WaitWhileImporting`: one writer per artifact; a waiter blocks on that asset
   only (workers yield, the main thread spins). Holding the token means the import is running, never merely queued.
@@ -288,11 +289,23 @@ creation is main thread only.
   name-bound map was unknown to the source, so both get factor 1. An OBJ `Kd` is kept unless it is black.
 - **glTF material keys.** Factors (multiplied with their maps in the decode), `KHR_materials_ior` -> `ior`,
   `_transmission` + `_volume` -> `transmission`, `thickness`, `thinWalled` (no volume = thin), `attenuation`,
-  `_clearcoat` -> `clearcoat`, `clearcoat_roughness`, `_specular` -> `specular` (factor x colour luminance),
-  `_emissive_strength`, `normalTexture.scale` -> `normal_scale`, `occlusionTexture.strength` -> `occlusion_strength`.
+  `_clearcoat` -> `clearcoat`, `clearcoat_roughness`, `_specular` -> `specular` (factor x colour luminance, above 1 when
+  the colour lifts F0; the shader caps F0 at 1), `_emissive_strength`, `normalTexture.scale` -> `normal_scale`, `occlusionTexture.strength` -> `occlusion_strength`.
   Extension textures and `KHR_texture_transform` are not supported and land in the report as degraded. Spec-gloss is
   converted only for `KHR_materials_pbrSpecularGlossiness` (factor-only materials by the same solve on constants) or a
   specular map named as gloss; any other specular map is reported, never folded into the base colour.
+- **glTF JSON.** `GltfSource` reads the file's JSON beside Assimp, which drops `_specular` when its factor is 0, reads a
+  bare `_emissive_strength` as 0 and skips extensions it does not know. Assimp numbers materials by first use, not by
+  their place in the file: `GltfSource` repeats that walk, checks it against the names, and falls back to unique names.
+  Every other extension, on a material or declared by the file (anisotropy, unlit, variants), is reported as degraded.
+  A file whose JSON does not parse as UTF-8 imports on Assimp's values, with a warning.
+- **Emission.** glTF multiplies map and factor, and the factor defaults to 0, so a map alone emits nothing. In other
+  formats the map stands in the colour's place and emits at full. The emissive map follows its UV set (0 or 1).
+- **Transforms.** `DecomposeTransform` (the inverse of `ComposeTransform`) also takes scales glm calls singular (under
+  0.0049 uniform) and zero-scaled axes. A transform baked into vertices (skinned models) that mirrors also swaps the
+  winding and the tangent sign; unbaked meshes leave that to the instance's determinant at draw time. A clip shows
+  joint x offset x vertex, where the mesh node cancels out: when only one of node and skeleton mirrors, the mesh is
+  baked into the skeleton's rest pose instead of the node's space (`SkinnedMeshSpace`).
 - **Samplers.** A glTF sampler is stamped into the texture's `.meta` (per-axis wrap, nearest/linear filters) once
   (`sampler_imported`; a later inspector edit survives reimport). Samplers are per image, so an image the source samples
   two ways gets a copy per extra sampler (`<stem>_s<key>` in `<model>_Textures/`).
