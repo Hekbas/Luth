@@ -54,7 +54,9 @@ namespace Luth
     //   bits 16-23 : UV index per map (2 bits each: DIFFUSE@16, NORMAL@18,
     //                METALROUGH@20, OCCLUSION@22)
     //   bit  24    : ALPHA_BLEND (Transparent/Fade: stochastic ray coverage)
-    //   bits 25-31 : reserved
+    //   bit  25    : THIN_WALLED transmission
+    //   bits 26-27 : UV index of EMISSIVE
+    //   bits 28-31 : reserved
     struct GPUMaterialData
     {
         Vec4 color = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -106,7 +108,7 @@ namespace Luth
         // SSS -> BRDF fast path), a = subsurfaceRadius (mean-free-path, world units).
         Vec4 subsurface = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-        // Extended surface scalars. surfaceExt@160 vec4: x = specular (dielectric F0 weight [0,1], default 1
+        // Extended surface scalars. surfaceExt@160 vec4: x = specular (dielectric F0 weight >= 0, F0 capped at 1, default 1
         // = identity; scales the IOR-derived base reflectance), y = subsurfaceThickness (SSS thin-shell depth
         // [0,1], split off the glass thickness above), z = normalScale (glTF normalTexture.scale, 1 = as authored),
         // w = occlusionStrength (glTF occlusionTexture.strength). Struct rounds to 176.
@@ -329,7 +331,7 @@ namespace Luth
         f32  GetSubsurfaceThickness() const { return m_GPUData.surfaceExt.y; }
         void SetSubsurfaceThickness(f32 t) { m_GPUData.surfaceExt.y = t; }
 
-        // Dielectric specular F0 weight [0,1] (direct GPUData field; surfaceExt.x). Scales the IOR-derived base
+        // Dielectric specular F0 weight, >= 0 (direct GPUData field; surfaceExt.x; the shader caps F0 at 1). Scales the IOR-derived base
         // reflectance; 1 = physical default (no attenuation), metals unaffected (the F0 lerp targets albedo).
         f32  GetSpecular() const { return m_GPUData.surfaceExt.x; }
         void SetSpecular(f32 s) { m_GPUData.surfaceExt.x = s; }

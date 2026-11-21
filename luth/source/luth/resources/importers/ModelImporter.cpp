@@ -13,6 +13,7 @@
 #include "luth/resources/importers/TextureBaker.h"
 #include "luth/resources/importers/ImportReport.h"
 #include "luth/resources/importers/GeometryCook.h"
+#include "luth/resources/importers/GltfSource.h"
 #include "luth/resources/importers/AnimationClipImporter.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Skeleton.h"
@@ -140,6 +141,25 @@ namespace Luth
         return diff <= tolerance;
     }
 
+    static f32 Handedness(const Mat4& m) { return Math::Determinant(Mat3(m)) < 0.0f ? -1.0f : 1.0f; }
+
+    // The space a skinned mesh is baked into: its node's world transform `nodeWorld`, unless only one of the node and
+    // the skeleton mirrors. invariant: a clip shows joint x offset x vertex, where the node cancels out, so baking a
+    // mirror the skeleton does not carry (or missing one it does) turns the animated mesh inside out. The skeleton's
+    // rest pose then is the space.
+    static Mat4 SkinnedMeshSpace(const aiScene* scene, const aiMesh* mesh, const Mat4& nodeWorld)
+    {
+        for (unsigned int b = 0; b < mesh->mNumBones; ++b)
+        {
+            const aiNode* joint = scene->mRootNode->FindNode(mesh->mBones[b]->mName);
+            if (!joint) continue;
+            Mat4 rest = AiMat4ToGLM(mesh->mBones[b]->mOffsetMatrix);
+            for (; joint; joint = joint->mParent) rest = AiMat4ToGLM(joint->mTransformation) * rest;
+            return Handedness(rest) == Handedness(nodeWorld) ? nodeWorld : rest;
+        }
+        return nodeWorld;
+    }
+
     // Walk the scene graph from root to the first skinned mesh node, accumulating aiNode::mTransformation.
     // Captures DCC-baked rotations on mesh nodes that mOffsetMatrix (mesh-local space) doesn't account for.
     static Mat4 ComputeMeshSpaceCorrection(const aiScene* scene)
@@ -176,7 +196,7 @@ namespace Luth
             for (int i = static_cast<int>(chain.size()) - 1; i >= 0; --i) {
                 accumulated = accumulated * AiMat4ToGLM(chain[i]->mTransformation);
             }
-            return accumulated;
+            return SkinnedMeshSpace(scene, scene->mMeshes[mi], accumulated);
         }
         return Mat4(1.0f);
     }
@@ -490,12 +510,28 @@ namespace Luth
 
     // ---- Mesh Processing ----
 
+    // A baked transform that mirrors (negative determinant) turns the triangles inside out and swaps the bitangent's
+    // side. Unbaked meshes keep the source order: there the instance's own determinant flips the winding at draw time.
+    static bool IsMirrored(const Mat4& transform) { return Handedness(transform) < 0.0f; }
+
+    static void AppendIndices(const aiMesh* mesh, bool mirrored, MeshData& data)
+    {
+        for (unsigned int i = 0; i < mesh->mNumFaces; i++) {
+            const aiFace& face = mesh->mFaces[i];
+            const size_t first = data.Indices.size();
+            for (unsigned int j = 0; j < face.mNumIndices; j++)
+                data.Indices.push_back(face.mIndices[j]);
+            if (mirrored && face.mNumIndices == 3) std::swap(data.Indices[first + 1], data.Indices[first + 2]);
+        }
+    }
+
     static MeshData ProcessStaticMesh(aiMesh* mesh, const aiScene* scene, const Mat4& transform)
     {
         MeshData data;
         data.Name = mesh->mName.C_Str();
         data.MaterialIndex = mesh->mMaterialIndex;
         data.IsSkinned = false;
+        const bool mirrored = IsMirrored(transform);
 
         data.Vertices.reserve(mesh->mNumVertices);
         for (unsigned int i = 0; i < mesh->mNumVertices; i++) {
@@ -527,6 +563,7 @@ namespace Luth
                 // glTF-convention handedness: the shader rebuilds bitangent = cross(N, T) * w. Compute w from
                 // the raw mesh basis so mirrored-UV islands (cross gives the wrong side) shade correctly.
                 float sign = (Math::Dot(Math::Cross(Nn, T), B) < 0.0f) ? -1.0f : 1.0f;
+                if (mirrored) sign = -sign;
                 vertex.Tangent = Vec4(Math::Normalize(normalMatrix * T), sign);
             } else {
                 vertex.Tangent = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -545,11 +582,7 @@ namespace Luth
         for (const auto& v : data.Vertices)
             data.BindPoseAABB.Expand(v.Position);
 
-        for (unsigned int i = 0; i < mesh->mNumFaces; i++) {
-            aiFace face = mesh->mFaces[i];
-            for (unsigned int j = 0; j < face.mNumIndices; j++)
-                data.Indices.push_back(face.mIndices[j]);
-        }
+        AppendIndices(mesh, mirrored, data);
 
         return data;
     }
@@ -565,6 +598,7 @@ namespace Luth
         data.IsSkinned = true;
 
         Mat3 normalMatrix = ConvertToNormalMatrix(meshTransform);
+        const bool mirrored = IsMirrored(meshTransform);
 
         data.SkinnedVertices.reserve(mesh->mNumVertices);
         for (unsigned int i = 0; i < mesh->mNumVertices; i++) {
@@ -595,6 +629,7 @@ namespace Luth
                 // glTF-convention handedness: the shader rebuilds bitangent = cross(N, T) * w. Compute w from
                 // the raw mesh basis so mirrored-UV islands (cross gives the wrong side) shade correctly.
                 float sign = (Math::Dot(Math::Cross(Nn, T), B) < 0.0f) ? -1.0f : 1.0f;
+                if (mirrored) sign = -sign;
                 vertex.Tangent = Vec4(Math::Normalize(normalMatrix * T), sign);
             } else {
                 vertex.Tangent = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -614,11 +649,7 @@ namespace Luth
         for (const auto& v : data.SkinnedVertices)
             data.BindPoseAABB.Expand(v.Position);
 
-        for (unsigned int i = 0; i < mesh->mNumFaces; i++) {
-            aiFace face = mesh->mFaces[i];
-            for (unsigned int j = 0; j < face.mNumIndices; j++)
-                data.Indices.push_back(face.mIndices[j]);
-        }
+        AppendIndices(mesh, mirrored, data);
 
         if (mesh->HasBones()) {
             ExtractBoneWeights(mesh, data, skeleton);
@@ -627,37 +658,24 @@ namespace Luth
         return data;
     }
 
-    static void ProcessNode(aiNode* node, const aiScene* scene, const Mat4& parentTransform,
+    static void ProcessNode(aiNode* node, const aiScene* scene, const Mat4& axisCorrection, const Mat4& parentWorld,
         std::vector<MeshData>& outMeshes, bool isSkinned, const Skeleton& skeleton)
     {
-        Mat4 transform = parentTransform * AiMat4ToGLM(node->mTransformation);
+        const Mat4 world = parentWorld * AiMat4ToGLM(node->mTransformation);
 
         for (unsigned int i = 0; i < node->mNumMeshes; i++) {
             aiMesh* mesh = scene->mMeshes[node->mMeshes[i]];
 
             if (isSkinned && mesh->HasBones()) {
-                outMeshes.push_back(ProcessSkinnedMesh(mesh, scene, skeleton, transform));
+                outMeshes.push_back(ProcessSkinnedMesh(mesh, scene, skeleton, axisCorrection * SkinnedMeshSpace(scene, mesh, world)));
             } else {
-                outMeshes.push_back(ProcessStaticMesh(mesh, scene, transform));
+                outMeshes.push_back(ProcessStaticMesh(mesh, scene, axisCorrection * world));
             }
         }
 
         for (unsigned int i = 0; i < node->mNumChildren; i++) {
-            ProcessNode(node->mChildren[i], scene, transform, outMeshes, isSkinned, skeleton);
+            ProcessNode(node->mChildren[i], scene, axisCorrection, world, outMeshes, isSkinned, skeleton);
         }
-    }
-
-    // Decompose a node's local matrix to TRS for its entity Transform. Deliberately uses
-    // Math::Decompose (raw glm::decompose) and NOT Luth::DecomposeTransform: the latter's trailing
-    // glm::conjugate inverts the rotation in this glm version, which renders imported nodes facing the
-    // wrong way (the error scales with rotation angle; only axis-aligned nodes look right). The conjugate
-    // is latent/masked elsewhere; animation drives skinning from the bone-matrix buffer and physics
-    // reads quaternions directly, so neither round-trips a rotation through the entity Transform the way
-    // node import does. Verified with a decompose->euler->reconstruct round-trip (see commit history).
-    static void DecomposeNodeLocal(const Mat4& m, Vec3& t, Quat& r, Vec3& s)
-    {
-        Vec3 skew; Vec4 persp;
-        Math::Decompose(m, s, r, t, skew, persp);
     }
 
     // Static-model path: preserve the DCC node hierarchy as a topological node list, store meshes
@@ -727,7 +745,7 @@ namespace Luth
 
             Mat4 local = AiMat4ToGLM(node->mTransformation);
             if (parentIndex < 0) local = rootCorrection * local;
-            DecomposeNodeLocal(local, mn.Translation, mn.Rotation, mn.Scale);
+            DecomposeTransform(local, mn.Translation, mn.Rotation, mn.Scale);
 
             for (unsigned int i = 0; i < node->mNumMeshes; ++i)
                 mn.MeshIndices.push_back(node->mMeshes[i]);
@@ -801,6 +819,7 @@ namespace Luth
         fs::path TextureDir;
         fs::path MaterialDir;
         const aiScene* Scene;
+        GltfSource Gltf;                 // empty unless the source is glTF
         std::unordered_map<std::string, UUID> TexturePathToUUID;
         std::vector<UUID> MaterialUUIDs;
         bool AutoDetectRoles = true;
@@ -895,6 +914,28 @@ namespace Luth
         }
     }
 
+    // A number of a glTF JSON object, or `fallback` when the object, the key or the type is not there.
+    static f32 JsonFloat(const nlohmann::json* obj, const char* key, f32 fallback)
+    {
+        if (!obj || !obj->is_object()) return fallback;
+        const auto it = obj->find(key);
+        return (it != obj->end() && it->is_number()) ? it->get<f32>() : fallback;
+    }
+
+    static Vec3 JsonVec3(const nlohmann::json* obj, const char* key, const Vec3& fallback)
+    {
+        if (!obj || !obj->is_object()) return fallback;
+        const auto it = obj->find(key);
+        if (it == obj->end() || !it->is_array() || it->size() != 3) return fallback;
+        Vec3 v;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (!(*it)[i].is_number()) return fallback;
+            v[i] = (*it)[i].get<f32>();
+        }
+        return v;
+    }
+
     static UUID ProcessMaterial(ImportContext& ctx, aiMaterial* aiMat, int index)
     {
         aiString name;
@@ -919,6 +960,17 @@ namespace Luth
         }
 
         fs::path matPath = ctx.MaterialDir / (matName + ".mat");
+
+        // Non-fatal fidelity losses, one line each per material (two Assimp slots can name the same texture).
+        std::unordered_set<std::string> degradedSeen;
+        auto Degrade = [&](const std::string& reason) {
+            if (!degradedSeen.insert(reason).second) return;
+            LH_LOG(Assets, warn, "ModelImporter: '{0}' {1}", matName, reason);
+            ctx.Report.Degraded.push_back({ matName, matPath, reason });
+        };
+        // Ahead of the early returns: a kept .mat lacks these as much as a new one.
+        for (const std::string& ext : ctx.Gltf.UnsupportedMaterialExtensions(index))
+            Degrade("uses " + ext + ", which is not imported");
 
         // Create-once by default: an existing .mat is reused verbatim so Material Editor edits survive a
         // reimport. Opt-in RefreshMaterials regenerates it from source (same UUID/meta kept; content rewritten).
@@ -987,14 +1039,6 @@ namespace Luth
         if (aiMat->Get(AI_MATKEY_METALLIC_FACTOR, floatVal) == AI_SUCCESS)  matJson["metalness"] = floatVal;
         if (aiMat->Get(AI_MATKEY_ROUGHNESS_FACTOR, floatVal) == AI_SUCCESS) matJson["roughness"] = floatVal;
 
-        // Non-fatal fidelity losses, one line each per material (two Assimp slots can name the same texture).
-        std::unordered_set<std::string> degradedSeen;
-        auto Degrade = [&](const std::string& reason) {
-            if (!degradedSeen.insert(reason).second) return;
-            LH_LOG(Assets, warn, "ModelImporter: '{0}' {1}", matName, reason);
-            ctx.Report.Degraded.push_back({ matName, matPath, reason });
-        };
-
         // glTF extensions with a .mat key. Gated to glTF: Assimp fills the same keys from other formats with
         // conventions that differ (an OBJ Ni of 1 would read as IOR 1, no specular at all).
         if (gltf)
@@ -1030,14 +1074,25 @@ namespace Luth
                     Degrade("clearcoat textures ignored: factors only");
             }
 
-            // KHR_materials_specular: F0 = F0(ior) x colour x factor; the engine's scalar weight takes factor x
-            // colour luminance (no specular colour or map slots).
-            if (aiMat->Get(AI_MATKEY_SPECULAR_FACTOR, floatVal) == AI_SUCCESS)
+            // KHR_materials_specular: F0 = min(F0(ior) x colour, 1) x factor; the engine's scalar weight takes factor x
+            // colour luminance (no specular colour or map slots), above 1 for a colour that lifts F0. The source wins:
+            // Assimp drops the extension when the factor is 0.
+            Vec3 sc(1.0f);
+            f32 specFactor = 1.0f;
+            aiColor3D aiSpec(1.0f, 1.0f, 1.0f);
+            bool hasSpecular = aiMat->Get(AI_MATKEY_SPECULAR_FACTOR, specFactor) == AI_SUCCESS;
+            if (hasSpecular && aiMat->Get(AI_MATKEY_COLOR_SPECULAR, aiSpec) == AI_SUCCESS) sc = Vec3(aiSpec.r, aiSpec.g, aiSpec.b);
+            if (const nlohmann::json* ext = ctx.Gltf.Extension(index, "KHR_materials_specular"))
             {
-                aiColor3D sc(1.0f, 1.0f, 1.0f);
-                aiMat->Get(AI_MATKEY_COLOR_SPECULAR, sc);
-                const float lum = 0.2126f * sc.r + 0.7152f * sc.g + 0.0722f * sc.b;
-                matJson["specular"] = std::clamp(floatVal * lum, 0.0f, 1.0f);
+                hasSpecular = true;
+                specFactor = JsonFloat(ext, "specularFactor", 1.0f);
+                sc = JsonVec3(ext, "specularColorFactor", Vec3(1.0f));
+            }
+            if (hasSpecular)
+            {
+                const f32 ior = matJson.value("ior", 1.5f), root = (ior - 1.0f) / (ior + 1.0f);
+                const f32 lum = 0.2126f * sc.r + 0.7152f * sc.g + 0.0722f * sc.b;
+                matJson["specular"] = std::max(specFactor * std::min(lum, 1.0f / std::max(root * root, 1e-4f)), 0.0f);
                 if (sc.r != sc.g || sc.g != sc.b)
                     Degrade("specular colour reduced to its luminance");
             }
@@ -1183,6 +1238,7 @@ namespace Luth
             int uvChannel = 0;
             aiMat->Get(AI_MATKEY_UVWSRC(aiType, 0), uvChannel);
             t.uv = (uvChannel <= 0) ? 0 : 1;
+            if (uvChannel > 1) Degrade("UV set " + std::to_string(uvChannel) + " read as set 1 (two sets supported)");
 
             aiUVTransform xf;
             if (aiMat->Get(AI_MATKEY_UVTRANSFORM(aiType, 0), xf) == AI_SUCCESS
@@ -1466,8 +1522,8 @@ namespace Luth
                 if (t["type"].get<int>() == (int)MapType::Metalness) { MapCarriesValue(); break; }
 
         // Emissive factor -> the direct "emissive" key (rgb factor, a strength), NOT the dead u_*
-        // uniform channel. Default to white when only a resolved emissive texture is present, so glTF
-        // assets that leave the factor at default but ship a texture still emit.
+        // uniform channel. glTF multiplies: a texture without a factor (default 0) emits nothing. Other formats
+        // connect the map in the colour's place, so a resolved emissive texture alone emits at full.
         {
             aiColor3D emissive(0.0f, 0.0f, 0.0f);
             bool srcFactor = aiMat->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS
@@ -1479,8 +1535,10 @@ namespace Luth
             // reference exposure, the same convention the v1 -> v2 conversion uses. see PhotometricUnits.h
             float strength = 1.0f;
             aiMat->Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
+            if (const nlohmann::json* ext = ctx.Gltf.Extension(index, "KHR_materials_emissive_strength"))
+                strength = JsonFloat(ext, "emissiveStrength", 1.0f);   // Assimp reads a missing one as 0
             strength *= Units::kLegacyUnitScale;
-            if (srcFactor && !IsGltfSource(ctx.SourcePath)) {   // display-referred like the diffuse colour above
+            if (srcFactor && !gltf) {   // display-referred like the diffuse colour above
                 emissive.r = Image::SrgbToLinear(emissive.r);
                 emissive.g = Image::SrgbToLinear(emissive.g);
                 emissive.b = Image::SrgbToLinear(emissive.b);
@@ -1488,7 +1546,10 @@ namespace Luth
             if (srcFactor)
                 matJson["emissive"] = { emissive.r, emissive.g, emissive.b, strength };
             else if (hasEmissiveNode)
-                matJson["emissive"] = { 1.0f, 1.0f, 1.0f, strength };
+            {
+                const f32 factor = gltf ? 0.0f : 1.0f;   // written out: the loader lights a textured .mat without the key
+                matJson["emissive"] = { factor, factor, factor, strength };
+            }
         }
 
         if (!fs::exists(ctx.MaterialDir)) fs::create_directories(ctx.MaterialDir);
@@ -1565,6 +1626,16 @@ namespace Luth
         }
 
         ctx.Scene = scene;
+        if (IsGltfSource(source))
+        {
+            ctx.Gltf = GltfSource::Load(source, scene);
+            for (const std::string& ext : ctx.Gltf.UnsupportedFileExtensions())
+            {
+                const std::string reason = "uses " + ext + ", which is not imported";
+                LH_LOG(Assets, warn, "ModelImporter: '{0}' {1}", source.filename().string(), reason);
+                ctx.Report.Degraded.push_back({ source.stem().string(), source, reason });
+            }
+        }
 
         ProcessTextures(ctx);
 
@@ -1729,7 +1800,7 @@ namespace Luth
         {
             LH_PROFILE_SCOPE("ProcessGeometry");
             if (isSkinned)
-                ProcessNode(scene->mRootNode, scene, axisCorrection, modelData.Meshes, isSkinned, modelData.SkeletonData);
+                ProcessNode(scene->mRootNode, scene, axisCorrection, Mat4(1.0f), modelData.Meshes, isSkinned, modelData.SkeletonData);
             else
                 BuildStaticSceneGraph(scene, axisCorrection, settings.ImportCameras, settings.ImportLights,
                                       IsGltfSource(source), modelData);
