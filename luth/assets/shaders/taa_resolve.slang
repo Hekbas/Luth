@@ -11,7 +11,7 @@ import finite;
 [[vk::binding(2, 0)]] Sampler2D historyPrev;
 [[vk::binding(3, 0)]] Sampler2D sceneDepth;
 [[vk::binding(4, 0)]] Sampler2D reactiveMask;   // transparent share the motion vectors miss
-[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // held highlight: luma, its surface's view depth, longest gap, age (< 0: an object moves here)
+[[vk::binding(5, 0)]] Sampler2D highlightPrev;  // RG16F: held highlight luma, packed counters (< 0: an object moves here)
 
 struct PC
 {
@@ -25,7 +25,7 @@ struct PC
     float    jitterX, jitterY;   // current jitter (px): texel t holds the scene at t + 0.5 + jitter
     uint     reactiveValid;
     uint     jitterCycle;        // phases in the jitter sequence
-    float    depthA, depthB;     // depth = A + B / view depth; B == 0: no parallax test (orthographic, harness control)
+    uint     holdMoving;         // harness negative control: motion ends neither the hold nor the linear blend
 };
 [[vk::push_constant]] PC taa;
 
@@ -33,7 +33,7 @@ struct FIn { [[vk::location(0)]] float2 uv; };
 struct FOut
 {
     [[vk::location(0)]] float4 color     : SV_Target0;
-    [[vk::location(1)]] float4 highlight : SV_Target1;
+    [[vk::location(1)]] float2 highlight : SV_Target1;
 };
 
 // Kernel widths as exp(-k d^2). Output: d in output pixels, narrow enough to resolve detail the internal grid
@@ -51,8 +51,9 @@ static const float REACTIVE_MAX = 0.9;
 static const float HIGHLIGHT_ISOLATED = 2.0;   // times the mean of the other 8 samples to count as one
 static const float HIGHLIGHT_STRONG   = 4.0;   // above this the pixel also averages over twice the samples
 static const float HIGHLIGHT_REFRESH  = 0.5;   // share of the held luma that renews it
-static const float HIGHLIGHT_DRIFT    = 0.5;   // output pixels its surface may part from this pixel since it was last hit
+static const float HIGHLIGHT_PACK     = 40.0;  // counters = gap * 40 + age, exact in fp16 up to a 50-phase cycle
 static const float OBJECT_MOVES       = 0.25;  // output pixels a frame
+static const float STILL_MOTION       = 0.25;  // output pixels a frame at which the holds have faded out
 
 // Screen motion of texel t beyond what the camera explains, in output pixels.
 float ObjectMotion(int2 t, float2 inSize, float2 outSize)
@@ -64,18 +65,6 @@ float ObjectMotion(int2 t, float2 inSize, float2 outSize)
     if (q.w <= 0.0) return 1e3;
     const float2 cameraMotion = uv - ((q.xy / q.w) * 0.5 + 0.5);
     return length((motionVectors.Load(int3(t, 0)).rg * 0.5 - cameraMotion) * outSize);
-}
-
-// Where a surface seen through uv now was a render ago, given its view depth then; z becomes its depth now (0: behind
-// the camera). Along the ray clip = w (ndc, A, 1) + (0, 0, B, 0), so the old depth fixes w.
-float2 PreviousUv(float2 uv, inout float z)
-{
-    const float4 a = mul(taa.skyReproj, float4(uv * 2.0 - 1.0, taa.depthA, 1.0));
-    const float4 b = mul(taa.skyReproj, float4(0.0, 0.0, taa.depthB, 0.0));
-    const float  w = a.w > 1e-6 ? (z - b.w) / a.w : 0.0;
-    const float2 prev = (w * a.xy + b.xy) / max(z, 1e-6) * 0.5 + 0.5;
-    z = max(w, 0.0);
-    return prev;
 }
 
 FOut ResolveJittered(float2 uv)
@@ -124,6 +113,7 @@ FOut ResolveJittered(float2 uv)
     }
 
     const float moved  = saturate(length((uv - prevUv) * outSize));
+    const float travel = taa.holdMoving != 0u ? 0.0 : saturate(moved / STILL_MOTION);
     const bool  onScreen = taa.historyValid != 0u && all(prevUv >= float2(0.0)) && all(prevUv <= float2(1.0));
 
     // 3. The held highlight. Moving objects and moving refractions never hold one: it would trail behind them.
@@ -131,30 +121,22 @@ FOut ResolveJittered(float2 uv)
     float       seen   = hi.x > HIGHLIGHT_ISOLATED * others ? hi.x : 0.0;
     if (seen > 0.0 && (reactive * moved > 0.1 || ObjectMotion(brightest, inSize, outSize) > OBJECT_MOVES)) seen = 0.0;
     const float cycle = float(taa.jitterCycle);
-    const float seenZ = taa.depthB / min(sceneDepth.Load(int3(brightest, 0)).r - taa.depthA, -1e-9);
-    float4 held = float4(seen, min(seenZ, 6e4), cycle, 0.0);   // a new one gets the benefit of the doubt: a whole cycle
-    bool   vacated = false;   // another surface was here a render ago: whatever it left in the history goes at once
+    float2 held = float2(seen, cycle * HIGHLIGHT_PACK);   // a new one gets the benefit of the doubt: a whole cycle
+    bool   vacated = false;   // a moving object was here a render ago: whatever it left in the history goes at once
     if (onScreen)
     {
         const int2 hp   = clamp(int2(prevUv * outSize), int2(0), int2(ow, oh) - 1);   // never filtered: y is packed
-        float4     prev = highlightPrev.Load(int3(hp, 0));
-        prev.x *= taa.historyScale * (1.0 - reactive * moved);
-        vacated = prev.w < 0.0;
-        if (vacated) prev.w = -prev.w - 1.0;
-        const float gap = prev.z;         // longest recent run of frames that missed it
-        const float age = prev.w + 1.0;   // frames since one hit it, this one included
-        // Parallax: a pixel the light just uncovered reprojects to where the light was. Its surface lands elsewhere now.
-        if (prev.x > 0.0 && taa.depthB != 0.0)
-        {
-            const float2 from = PreviousUv(uv, prev.y);
-            if (prev.y <= 0.0 || length((from - prevUv) * outSize) * age > HIGHLIGHT_DRIFT) { prev.x = 0.0; vacated = true; }
-        }
+        float2     prev = highlightPrev.Load(int3(hp, 0)).rg * float2(taa.historyScale * (1.0 - reactive * moved), 1.0);
+        vacated = prev.y < 0.0;
+        if (vacated) prev.y = -prev.y - 1.0;
+        const float  gap  = floor(prev.y / HIGHLIGHT_PACK);          // longest recent run of frames that missed it
+        const float  age  = prev.y - gap * HIGHLIGHT_PACK + 1.0;     // frames since one hit it, this one included
         if (prev.x > 0.0 && seen >= HIGHLIGHT_REFRESH * prev.x)
-            held = float4(max(seen, prev.x), held.y, max(age, gap - 1.0), 0.0);
+            held = float2(max(seen, prev.x), max(age, gap - 1.0) * HIGHLIGHT_PACK);
         else if (prev.x > 0.0 && age <= min(gap + 1.0, cycle))
-            held = float4(prev.x, prev.y, gap, age);
+            held = float2(prev.x, gap * HIGHLIGHT_PACK + age);
     }
-    if (ObjectMotion(closest, inSize, outSize) > OBJECT_MOVES) held.w = -held.w - 1.0;
+    if (ObjectMotion(closest, inSize, outSize) > OBJECT_MOVES) held.y = -held.y - 1.0;
 
     // 4. History, clamped to the neighbourhood's colour bounds; n = samples it holds.
     const float nMax = TAAU_FRAME_WEIGHT * ratio.x / max(taa.temporalAlpha, 1e-3)
@@ -170,7 +152,8 @@ FOut ResolveJittered(float2 uv)
         {
             // Per channel, not towards the box centre: with one bright sample in the box that centre is itself bright.
             float3 clipped = clamp(hist, lo, hi);
-            if (hist.x > hi.x && held.x > hi.x) clipped = hist * min(held.x / hist.x, 1.0);
+            // A moving pixel meets new sub-pixel positions anyway, and a hold would spread the light over its neighbours.
+            if (hist.x > hi.x && held.x > hi.x) clipped = lerp(hist * min(held.x / hist.x, 1.0), clipped, travel);
             // What the clip removed is evidence the history is stale: drop that share of its samples.
             const float stale = saturate(abs(hist.x - clipped.x) / max(max(abs(hist.x), abs(clipped.x)), 1e-3));
             n   *= (1.0 - stale * stale) * (1.0 - min(reactive, REACTIVE_MAX) * max(stale, moved));
@@ -180,10 +163,14 @@ FOut ResolveJittered(float2 uv)
         }
     }
 
-    // 5. Sample-count blend, linear: a tonemap weight would darken every pixel that mixes a light with its surround.
+    // 5. Sample-count blend. Linear at rest: a tonemap weight would darken every pixel that mixes a light with its
+    //    surround. In motion that mix is a halo one texel wide, so bright samples weigh less there.
     const float  wPrior = max(TAAU_FILL_MIN - n - wOut, 0.0);
     const float3 cur    = wOut > 1e-5 ? sumOut / wOut : fill;
-    const float3 result = (hist * n + cur * wOut + fill * wPrior) / max(n + wOut + wPrior, 1e-6);
+    const float  tone   = taa.holdMoving != 0u ? 0.0 : moved;
+    const float  wHist  = n    * lerp(1.0, 1.0 / (1.0 + max(hist.x, 0.0)), tone);
+    const float  wCur   = wOut * lerp(1.0, 1.0 / (1.0 + max(cur.x, 0.0)), tone);
+    const float3 result = (hist * wHist + cur * wCur + fill * wPrior) / max(wHist + wCur + wPrior, 1e-6);
 
     FOut o;
     o.color     = float4(max(YCoCg_RGB(result), float3(0.0)), min(n + wOut, nMax));
@@ -197,7 +184,7 @@ FOut main(FIn i)
     if (taa.jittered != 0u) return ResolveJittered(i.uv);
 
     FOut o;
-    o.highlight = float4(0.0);
+    o.highlight = float2(0.0);
 
     uint w, h; currentColor.GetDimensions(w, h);
     float2 invSize = 1.0 / float2(w, h);

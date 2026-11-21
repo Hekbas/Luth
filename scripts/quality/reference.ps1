@@ -1764,13 +1764,14 @@ if ($Suites -contains 'reconstruct') {
     }
 
     # The camera travels sideways past bright, thin things (candles, a string-light bulb), one step a frame. The frame that
-    # shows step 30 is scored against a 64-phase accumulation at that pose. The control keeps a held highlight where the
-    # background moved out from behind it: the candles then smear over the panel behind them.
+    # shows step 30 is scored against a 64-phase accumulation at that pose, three seeds averaged: one seed is +/- 50 %. The
+    # control lets motion change nothing (holds and linear blend stay): the candles then smear over the panel behind them.
+    # The window is the noise of flat glass: the reactive mask must not throw away the samples of what shows through it.
     if (Test-Path $TestProject) {
         $roiPy = Join-Path $PSScriptRoot 'roi_relmse.py'
         $inv = [cultureinfo]::InvariantCulture
         foreach ($s in @(@{ N = 'Dimitrescu candles'; Scene = 'Dimitrescu_MainHall.luth'; Eye = @(-69.826752, -6.193526, -28.981255); Yaw = -85.310646; Pitch = 0.0; Fov = 45.0; Step = 0.02; Turn = 0.0; Roi = '0.2292,0.4111,0.0741'; Control = 10 },
-                         @{ N = 'Bistro bulb'; Scene = 'Bistro.luth'; Eye = @(-26.430773, 3.156161, 11.170342); Yaw = -106.616141; Pitch = -1.830322; Fov = 88.507156; Step = 0.01; Turn = 0.2; Roi = '0.5750,0.3444,0.0444' })) {
+                         @{ N = 'Bistro bulb'; Scene = 'Bistro.luth'; Eye = @(-26.430773, 3.156161, 11.170342); Yaw = -106.616141; Pitch = -1.830322; Fov = 88.507156; Step = 0.01; Turn = 0.2; Roi = '0.5750,0.3444,0.0444'; Window = '0.2083,0.5037,0.0296' })) {
             function Pan-Camera([int] $i) {
                 $y = ($s.Yaw + $s.Turn * $i) * [math]::PI / 180; $p = $s.Pitch * [math]::PI / 180
                 $f = @((-[math]::Sin($y) * [math]::Cos($p)), [math]::Sin($p), (-[math]::Cos($y) * [math]::Cos($p)))
@@ -1782,23 +1783,38 @@ if ($Suites -contains 'reconstruct') {
             $cr = Invoke-Shot ($base + @('--camera', (Pan-Camera 30), '--frames', '48', '--accumulate', '64', '--hdr', "$tag.ref.pfm")) "$tag.ref.log"
             $walk = @(); for ($i = 1; $i -le 31; $i++) { $walk += @('--seq-event', "$($i + 3):move:$(Pan-Camera $i)") }
             $e = @{}
-            foreach ($v in @(@{ N = 'Legacy'; A = @('--set', 'upscaler.kernel=0') }, @{ N = 'Native'; A = @() }, @{ N = 'Quality'; A = @('--set', 'upscaler.preset=1') },
-                             @{ N = 'control'; A = @('--set', 'harness.taaHoldTrail=1') })) {
-                $dir = "$tag.$($v.N)"
-                if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-                New-Item -ItemType Directory -Force $dir | Out-Null
-                $c = Invoke-Shot ($base + @('--camera', (Pan-Camera 0), '--frames', '40', '--seq-frames', '35', '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '34',
-                                            '--sequence', "$dir\seq.json") + $walk + $v.A) "$dir\run.log"
-                $j = if (Test-Path "$dir\frame_034.pfm") { (& python $roiPy "$dir\frame_034.pfm" "$tag.ref.pfm" $s.Roi '0.5,0.5,2') | ConvertFrom-Json }
-                $e[$v.N] = @{ code = [math]::Max($c, $cr); roi = $(if ($j) { $j[0] }); all = $(if ($j) { $j[1] }) }
+            foreach ($v in @(@{ N = 'Legacy'; A = @('--set', 'upscaler.kernel=0'); Seeds = 3 }, @{ N = 'Native'; A = @(); Seeds = 3 },
+                             @{ N = 'Quality'; A = @('--set', 'upscaler.preset=1'); Seeds = 3 }, @{ N = 'control'; A = @('--set', 'harness.taaHoldTrail=1'); Seeds = 1 })) {
+                if ($v.N -eq 'control' -and -not $s.Control) { continue }
+                $code = $cr; $roi = @(); $all = @(); $win = @()
+                for ($salt = 0; $salt -lt $v.Seeds; $salt++) {
+                    $dir = "$tag.$($v.N).$salt"
+                    if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+                    New-Item -ItemType Directory -Force $dir | Out-Null
+                    $c = Invoke-Shot ($base + @('--camera', (Pan-Camera 0), '--frames', '40', '--seq-frames', '35', '--seq-post-taa', '--seq-dump', $dir, '--seq-dump-from', '34',
+                                                '--set', "harness.seedSalt=$salt", '--sequence', "$dir\seq.json") + $walk + $v.A) "$dir\run.log"
+                    $code = [math]::Max($code, $c)
+                    $f = "$dir\frame_034.pfm"
+                    $j = if (Test-Path $f) { (& python $roiPy $f "$tag.ref.pfm" $s.Roi '0.5,0.5,2') | ConvertFrom-Json }
+                    if (-not $j -or $null -eq $j[0] -or $null -eq $j[1]) { $code = [math]::Max($code, 1); continue }
+                    $roi += $j[0]; $all += $j[1]
+                    if ($s.Window) { $win += @((& python $roiPy '--median' $f "$tag.ref.pfm" $s.Window) | ConvertFrom-Json)[0] }
+                }
+                $mean = { param($l) if ($l.Count) { ($l | Measure-Object -Average).Average } }
+                $e[$v.N] = @{ code = $code; roi = (& $mean $roi); all = (& $mean $all); win = (& $mean $win) }
             }
             foreach ($n in 'Native', 'Quality') {
-                $lim = [math]::Round($e.Legacy.roi, 4)
+                $code = [math]::Max($e[$n].code, $e.Legacy.code)
+                $lim = [math]::Round([double]$e.Legacy.roi, 4)
                 Add-Row 'reconstruct' "$($s.N), camera moving, $n" 'relMSE' $(if ($e[$n].roi) { [math]::Round($e[$n].roi, 4) }) "<=$lim" `
-                    (Status-For $e[$n].code ($null -ne $e[$n].roi -and $e[$n].roi -le $lim)) ("whole image {0:N4}, Legacy {1:N4}" -f $e[$n].all, $e.Legacy.all)
+                    (Status-For $code ($null -ne $e[$n].roi -and $e[$n].roi -le $e.Legacy.roi)) ("whole image {0:N4}, Legacy {1:N4}" -f $e[$n].all, $e.Legacy.all)
+                if ($s.Window) {
+                    Add-Row 'reconstruct' "Bistro window, camera moving, $n" 'median rel err^2' $(if ($e[$n].win) { [math]::Round($e[$n].win, 5) }) `
+                        ("<={0:N5}" -f [double]$e.Legacy.win) (Status-For $code ($null -ne $e[$n].win -and $e[$n].win -le $e.Legacy.win))
+                }
             }
             if ($s.Control) {
-                Add-Row 'reconstruct' "$($s.N), control: hold ignores parallax" 'relMSE / Native' $(if ($e.Native.roi) { [math]::Round($e.control.roi / $e.Native.roi, 2) }) ">=$($s.Control)" `
+                Add-Row 'reconstruct' "$($s.N), control: hold ignores motion" 'relMSE / Native' $(if ($e.Native.roi) { [math]::Round($e.control.roi / $e.Native.roi, 2) }) ">=$($s.Control)" `
                     (Status-For $e.control.code ($e.control.roi -ge $s.Control * $e.Native.roi))
             }
         }
