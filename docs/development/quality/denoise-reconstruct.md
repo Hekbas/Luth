@@ -51,7 +51,7 @@ reconstruct rows are unchanged from the baselines above.
 
 ## Upscaler (`-Suites reconstruct`)
 
-Measured 2026-12-12, RTX 3080, 960x540 output, against `--accumulate 64` at the output extent (same scene, TAA off).
+Measured 2026-12-13, RTX 3080, 960x540 output, against `--accumulate 64` at the output extent (same scene, TAA off).
 Energy is the mean of what the resolve puts out over the mean of what it was given, 48 frames.
 
 | Scene | Native relMSE (Legacy) | Quality relMSE | Native CoV (Legacy) | Quality CoV / Native | Energy, Native | Energy, Quality |
@@ -78,12 +78,36 @@ share of its energy at rest:
 
 | Preset | Left behind | Target |
 |---|---|---|
-| Native / Quality | 0.012 / 0.016 | <= 0.02 |
-| Performance, from 20 frames after the start | 0.036 | <= 0.05 |
-| Control: history unclamped | 2.2 | >= 0.2 |
+| Native / Quality | 0.012 / 0.017 | <= 0.02 |
+| Performance, from 20 frames after the start | 0.035 | <= 0.05 |
+| Control: history unclamped | 2.0 | >= 0.2 |
+
+The light keeps 0.76 (Native) and 0.91 (Quality) of its rest energy while it moves, Legacy 0.89.
 
 At Performance that light is thinner than a texel: many frames miss it, so it blinks while it moves and keeps 4 % of its
 energy. Where it rested it stays lit for as long as it used to go unsampled (about 10 frames).
+
+### Moving camera
+
+The camera travels sideways for 30 frames past bright, thin things: Dimitrescu at 2 cm a frame, Bistro at 1 cm and 0.2
+degrees. relMSE inside the region against a 64-phase accumulation at the last pose, mean of three seeds (Release).
+
+| Region | Legacy | Native | Quality | Limit, Native / Quality |
+|---|---|---|---|---|
+| Dimitrescu candles | 0.054 | 0.041 | 0.080 | Legacy / 2.25 x Legacy |
+| Bistro bulb | 7.06 | 6.66 | 15.5 | Legacy / recorded |
+| Bistro shop window, median pixel | 0.0079 | 0.0063 | 0.0089 | Legacy / 2.25 x Legacy |
+| Dimitrescu, whole image | 0.0143 | 0.0076 | 0.0113 | recorded |
+| Bistro, whole image | 0.285 | 0.404 | 0.422 | recorded |
+| Control: motion ends no hold, candles | | 100 x Native | | >= 10 x Native |
+
+- 2.25 is the pixel ratio at Quality: that many fewer samples per pixel and larger texels. Legacy runs at Native only.
+- Bistro's whole image is worse than Legacy's because of a halo one texel wide around a few lamps: 400 pixels carry 97 % of it.
+- **Thin glints dim while the camera moves.** Dimitrescu keeps 0.84 of the reference energy at Native and 0.67 at Quality
+  (Legacy 0.94 in motion; at rest 0.99 and 0.90). Most of it is the chandelier, which is saturated on screen either way.
+- At a tenth of the speed the candles read 0.036 (Legacy 0.047), three seeds each, one seed scattering by a factor of two.
+- Against the path tracer at rest, Dimitrescu's raster mean is 0.918 of it with Native and 0.873 with Legacy (three seeds);
+  relMSE is 0.27 against 0.22, carried by the glints Legacy loses.
 
 ## Cost and extents
 
