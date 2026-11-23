@@ -12,6 +12,7 @@ namespace Luth
 {
     class RenderingSystem;
     class Texture;
+    class FrameTargets;
 
     // ImGui::Image wrapper for displaying RenderingSystem's scene color target inside an editor panel.
     // Owns the ImGui descriptor set used for the bind, detects panel resize (which drives
@@ -41,6 +42,9 @@ namespace Luth
         // (VkImageView owned by FrameDebugger, not a Texture wrapper) directly into ImGui. Caches the
         // descriptor by view-pointer identity; recapture invalidates because new views replace old ones.
         void DrawSceneTextureRaw(VkImageView view, VkSampler sampler);
+
+        // "Reduced" badge over the image when the view renders without ReSTIR, reflections and denoisers (ViewTier).
+        void DrawTierBadge(const FrameTargets& targets) const;
 
         // Applied from the panel's resize callback so viewport state stays in sync with the
         // authoritative size used by RenderingSystem + EditorCamera.

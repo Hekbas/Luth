@@ -4,6 +4,7 @@
 // Later mip[i] -> mip[i+1] steps run the plain 13-tap. see arch/rendering-pipeline.md (PostProcess).
 
 import harness_inject;
+import finite;
 
 [[vk::binding(0, 0)]] Sampler2D u_Src;
 [[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> u_Dst;
@@ -16,16 +17,35 @@ struct PC
     float  knee;       // soft-knee half-width (prefilter only)
     uint   prefilter;  // 1 -> apply threshold + Karis on the scene -> mip0 step
     int    inject;     // harness synthetic input on the prefilter step (see common/harness_inject)
+    uint   noScrub;    // harness negative control: the prefilter keeps NaN/Inf
 };
 [[vk::push_constant]] PC pc;
 
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
+// Bilinear over four texel loads, each scrubbed finite: the hardware filter would blend a NaN into its neighbours
+// before any scrub could run. Clamp-to-edge, matching the bloom sampler.
+float3 FiniteBilinear(float2 uv)
+{
+    uint w, h; u_Src.GetDimensions(w, h);
+    const int2   hi = int2(w, h) - 1;
+    const float2 p  = uv * float2(w, h) - 0.5;
+    const int2   i0 = int2(floor(p));
+    const float2 f  = p - floor(p);
+    const float3 a = Finite(u_Src.Load(int3(clamp(i0,              int2(0), hi), 0)).rgb);
+    const float3 b = Finite(u_Src.Load(int3(clamp(i0 + int2(1, 0), int2(0), hi), 0)).rgb);
+    const float3 c = Finite(u_Src.Load(int3(clamp(i0 + int2(0, 1), int2(0), hi), 0)).rgb);
+    const float3 d = Finite(u_Src.Load(int3(clamp(i0 + int2(1, 1), int2(0), hi), 0)).rgb);
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
 // The prefilter tap reads the harness pattern instead of scene colour when injecting, so the box/Karis
-// math runs on a known input exactly as it would on a frame.
+// math runs on a known input exactly as it would on a frame. It reads scene colour scrubbed (TAA off feeds it
+// the raw image); later mips read the finite mip chain.
 float3 Tap(float2 uv)
 {
     if (pc.prefilter != 0u && pc.inject != 0) return HarnessInjectPattern(pc.inject, uv);
+    if (pc.prefilter != 0u && pc.noScrub == 0u) return FiniteBilinear(uv);
     return u_Src.SampleLevel(uv, 0).rgb;
 }
 

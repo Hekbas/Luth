@@ -14,3 +14,18 @@ public float3 HarnessInjectPattern(int mode, float2 uv)
     const float3 h = hues[clamp(int(uv.y * 6.0), 0, 5)];
     return h * (L / dot(h, float3(0.2126, 0.7152, 0.0722)));
 }
+
+// Finite-scrub gate input (HarnessRenderSettings::injectNonFinite): 1 NaN, 2 +Inf, 3 finite zeros (the control).
+public float3 HarnessNonFinite(int mode)
+{
+    if (mode == 1) return float3(asfloat(0x7FC00000u));
+    if (mode == 2) return float3(asfloat(0x7F800000u));
+    return float3(0.0);
+}
+
+// The injected block: 4x4 texels at the view centre.
+public bool HarnessNonFiniteBlock(int2 pixel, int2 size)
+{
+    const int2 o = pixel - (size / 2 - 2);
+    return all(o >= 0) && all(o < 4);
+}

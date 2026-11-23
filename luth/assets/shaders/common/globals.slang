@@ -45,6 +45,9 @@ public struct GlobalUniforms
     public uint4    cacheParams;               // x = capacity (0 = off), y = CACHE_* flags, z = level bias (int), w = min samples
     public float4   cacheAnchor;               // xyz = anchor camera of the frame's update, w = scene scale (voxels per metre)
     public uint4    envTable;                  // xy = environment importance table address, zw = its equirect size
+    public float4   internalSize;              // xy = render extent (= viewportSize), zw = 1 / xy
+    public float4   outputSize;                // xy = display extent (post chain, overlays), zw = 1 / xy
+    public float4   upscaleParams;             // x = raster texture mip bias (RasterFetch.Sample)
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;

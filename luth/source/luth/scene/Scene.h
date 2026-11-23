@@ -66,6 +66,14 @@ namespace Luth
         u64  GetContentEpoch() const { return m_ContentEpoch; }
         u64  GetHistoryResetEpoch() const { return m_HistoryResetEpoch; }
         void RequestHistoryReset() { ++m_HistoryResetEpoch; }
+
+        // Teleport: a transform change that is not motion (respawn, checkpoint warp). The frame that shows the new
+        // pose gives the entity and its descendants zero motion instead of a smear from the old pose. Gizmo drags and
+        // animation are motion, not teleports.
+        void MarkTeleported(entt::entity e) { m_TeleportEpochs[e] = ++m_TeleportCounter; }
+        // Sum of the teleport epochs of e and its ancestors: changes on the frame any of them teleports.
+        u64  GetTeleportEpoch(entt::entity e) const;
+        bool HasTeleports() const { return !m_TeleportEpochs.empty(); }
         void IncrementHierarchyVersion() { m_HierarchyVersion++; }
 
         // Asset lifetime: keeps shared_ptrs alive so Trim() won't evict in-use assets
@@ -89,6 +97,8 @@ namespace Luth
         u32 m_HierarchyVersion = 0;
         u64 m_ContentEpoch = 0;
         u64 m_HistoryResetEpoch = 0;
+        std::unordered_map<entt::entity, u64> m_TeleportEpochs;
+        u64 m_TeleportCounter = 0;
         SceneEnvironment m_Environment;
         std::unordered_map<UUID, std::shared_ptr<Asset>, UUIDHash> m_HeldAssets;
         

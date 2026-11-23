@@ -38,7 +38,7 @@
 
 > **Emissive area lights.** *BSDF, light-record and MIS details below are superseded by "Single-path contracts".* Emissive-material triangles become sampled area lights. A render-side CPU `EmissiveLightGatherer` (snapshot walk + `AssetManager` resolve, instance-set-hash cached) transforms each emissive instance's triangles to world space (`TriangleLightData` = v0/area/e1/e2/avgLe, two-sided power `Φ = 2π·A·Lum(avgLe)`) and builds a **flat power-weighted alias table** over the unified `[locals | triangles]` light list. Triangles live in a region shared by every view, addressed from the per-view light buffer's header (next to `localCount`, `triCount`, `totalPower`, `aliasCount`): **no new descriptor binding, no PC field**. `lights.slang` `ReSampleLight(lightIndex, uvPacked, receiver)` re-instantiates a local OR triangle sample: the reservoir stores `lightIndex` (**bit 31 = type**) + the triangle's barycentric `uv` (unorm16×2, quantized ONCE at draw) and re-instantiates it to the **same world point** at every reuse/shade site → **identity-shift reuse, no Jacobian** (triangle samples are born in *area* measure — `Li = avgLe·|cosθ_L|/d²`, area-measure `invSourcePdf = area/pmf` — so the shift is unit, unlike C.3's solid-angle path sample which needs the reconnection Jacobian). This amends C.1's "no Jacobian since punctual" and repacks the DI reservoir's 3 `_pad` floats to `{histDepth f32, histOctN uint, uvPacked uint}` (the oct normal packs to one `uint` per the C.3 denormal hazard). **MIS-free ownership partition** (preserves the disjoint-pathways philosophy the C.5 note states): ReSTIR **DI** owns emitter→primary (triangles enter its RIS candidate stream); ReSTIR **GI** drops its on-hit `Lo = emission` seed for a hit whose geometry-table **emitter bit** (`vertexStride` bit 31, set by `TlasBuilder` when the feature + DI are on, folded into the instance hash so an emissive edit re-masks) is set — DI already owns that transport — and instead adds emitters to its secondary-hit NEE (the 2nd-bounce emissive term; 1-bounce GI has no competing BSDF continuation at x_s, so no MIS). RT **reflections** keep on-hit emission (the delta/mirror case) and draw emitters into their NEE; because emissive triangles ARE geometry, `restir_shade` routes a triangle winner's specular **complementarily** to the reflection composite (`× smoothstep(reflParams.y, reflParams.z, rough)`, the complement of `reflWeight`) so DI-spec and reflections never double-count the emitter's glossy image on a low-roughness surface. `path_trace.slang` is unchanged (emissive-on-hit + lobe MIS) — the ground truth for the DI×GI toggle-matrix A/B. Gating is per-instance + data-driven: feature/DI off → no emitter bits, no triangles → legacy behavior exactly. Documented v1 scope-outs: skinned/deformable emitters (CPU bind-pose triangles would misplace light — a GPU deformed-buffer enumeration is the follow-up) and emissive-textured emitters (factor-only radiance, no per-triangle texel average yet) keep self-glow only.
 
-> **TAA resolve hardening.** The Karis14 YCoCg-clip resolve (`taa_resolve.slang`) gains: NaN/inf history sanitize before the clip (an inf history goes to NaN through `clip_aabb`, a NaN skips the `>1` test; either sticks in the EMA and spreads via the neighbourhood taps); a Karis `1/(1+luma)` tonemap-weighted blend of current vs clipped history (an unweighted linear EMA lets one bright HDR spike pulse and sit above the mean, reads as TAA over-brightening and bloom amplifies it); an optimized 5-tap Catmull-Rom history resample (Jimenez 2016; bilinear-only resampling low-passes the accumulated detail every frame) with the Blackman-Harris weights renormalized to sum 1 (the raw slide sums 0.9956, a 0.4% steady-state darkening); and a sky-reprojection push constant `skyReproj = un-jittered prevVP * inv(currVP)` for depth == 1 pixels, which rasterize no motion vector so a rotating camera otherwise smears the skybox (per-view `prevViewProjNoJitter` on `ViewResources`, cached on `GlobalSubsystem` with the same per-view write/read-alternation guarantee as `m_CachedViewProj`). Output is clamped `max(rgb, 0)` (chroma-narrow + Catmull-Rom undershoot go slightly negative, and the image feeds bloom's Karis average + next frame's history). The push constant is 76 B.
+> **TAA resolve hardening.** The Karis14 YCoCg-clip resolve (`taa_resolve.slang`) gains: NaN/inf history sanitize before the clip (an inf history goes to NaN through `clip_aabb`, a NaN skips the `>1` test; either sticks in the EMA and spreads via the neighbourhood taps); a Karis `1/(1+luma)` tonemap-weighted blend of current vs clipped history (an unweighted linear EMA lets one bright HDR spike pulse and sit above the mean, reads as TAA over-brightening and bloom amplifies it); an optimized 5-tap Catmull-Rom history resample (Jimenez 2016; bilinear-only resampling low-passes the accumulated detail every frame) with the Blackman-Harris weights renormalized to sum 1 (the raw slide sums 0.9956, a 0.4% steady-state darkening); and a sky-reprojection push constant `skyReproj = un-jittered prevVP * inv(currVP)` for depth == 1 pixels, which rasterize no motion vector so a rotating camera otherwise smears the skybox (per-view `prevViewProjNoJitter` on `ViewResources`, cached on `GlobalSubsystem` with the same per-view write/read-alternation guarantee as `m_CachedViewProj`). Output is clamped `max(rgb, 0)` (chroma-narrow + Catmull-Rom undershoot go slightly negative, and the image feeds bloom's Karis average + next frame's history). The push constant is 108 B (with the jitter and the harness controls).
 
 > **Display chain + bloom energy.** The prefilter is a true Karis weighted MEAN (per-box weight from the box's own
 > mean, divided by the weight sum) so a uniform field passes unchanged; the bright-pass threshold is off by default
@@ -325,7 +325,9 @@ ReSTIR DI: RestirInitial -> RestirTemporal -> RestirSpatial -> RestirShade -> SV
   (RestirSettings::specular) -> DiUpscale / DiSpecUpscale (halfResolution)
 ReSTIR GI: GiInitial -> GiTemporal -> GiSpatial -> GiShade -> SVGF GI -> GiUpscale (halfResolution)
 RT reflections: RtReflections -> SVGF reflections -> ReflUpscale (halfResolution)
-GTAO: GTAODepthPrefilter -> GTAOMain -> GTAODenoise (AsyncCompute; gtao.enabled)
+GTAO: GTAODepthPrefilter -> GTAOMain -> GTAODenoise -> GTAOTemporal (AsyncCompute; gtao.enabled). The temporal pass
+  reprojects a per-view (ao, view depth, n) history by surface motion, drops taps of another depth, and blends by
+  sample count (1/n, floor 1/16); gtao.temporal off passes the spatial AO through. History channel Gtao.
 GeometryPass (forward+ opaque and cutout: GTAO, the sun mask and denoised DI / GI / reflections / DI specular at
   Set 3 b4-b8; with DI off, the shadowed cluster loop; rect and disk lights by LTC)
 SelectionMaskPass (view.drawSelectionOutline)
@@ -333,7 +335,8 @@ SkyboxPass (depth = 1 trick; sky through SkyDir plus the analytic SunDisk)
 VolumetricComposite (fog over sceneColor, when the fog chain ran)
 RefractionBackdropCopy (transparent bucket non-empty)
 Transparent tier: Sorted TransparentPass | OIT: OITClear -> OITStore -> OITResolve
-TaaResolve (taaEnabled)
+HarnessNonFiniteInject (harness.injectNonFinite only)
+TaaResolve (taaEnabled; internal in, output out; scrubs NaN/Inf per current tap, as do the bloom prefilter and the composite)
 BloomPrefilter -> BloomDown x5 -> BloomUp x5 (bloomIntensity > 0 and ShadeMode Lit)
 PostProcess (chromatic aberration, bloom lerp, exposure compensation, vignette, DisplayTransform, grain, dither)
 GridPass (view.drawGrid; over the LDR output, never into the TAA history)
@@ -564,6 +567,48 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
 - **Gates** (`reference.ps1 -Suites signal`): grey-patch decode, scale invariance (x128 / x100 / x1/100 with
   the matching EV shift, relMSE <= 1e-4), an EV step that must not transient, and the sun counted once
   against a closed form (with a PT negative control that counts it twice).
+
+### Extents, upscaling and view tiers
+
+- **Two extents per view.** Output is the panel or capture size: LDR, selection targets, bloom, composite, overlays, the
+  upscaler history, the path tracer. Internal is output x `UpscalerSettings::Scale()` (Native 1, Quality 2/3, Balanced
+  0.58, Performance 0.5): SceneColor, depth, EntityID, the slim G-buffer, all ray tracing, GTAO, OIT, the refraction
+  backdrop, the reactive mask. `ViewResources::width/height` and `ubo.viewportSize` are internal;
+  `outputWidth/outputHeight` and `ubo.outputSize` are output. A pass over LDR that reads an internal image samples by UV.
+- **Changes go through one door.** `RenderPipeline::PrepareExtents` runs per view at the top of `RenderingSystem::Update`,
+  before anything records. A new tier or scale waits for the submitted frames, releases the view's resources and
+  recreates the internal images, so every history starts over. The LDR image (what ImGui samples) survives. Path tracing
+  and `--accumulate` force Native.
+- **Output-domain CPU readers.** LOD pixels-per-radian (upscaling must not coarsen meshes), the composite viewport, the
+  frame debugger's captured size, and `PickingSystem`, which maps output pixels to the internal EntityID.
+- **TAAU** (`taa_resolve.slang`, `UpscalerKernel::Jittered`). Texel t holds the scene at `t + 0.5 + jitter`, so each of the
+  3x3 internal samples is weighted by its distance to the output pixel. The weight sum is the frame's confidence: the
+  history alpha accumulates it and the blend is per sample, capped at `0.785 / taaTemporalAlpha`. Pixels with little
+  history are filled by a wider spatial kernel. The jitter cycle is `ceil(8 (out / in)^2)`, so an output pixel sees 8
+  samples per cycle at every preset. The history is clamped to the 3x3 bounds per channel (a ray towards the box centre
+  brightens a saturated highlight) and the blend is linear, so the resolve keeps the mean of its input. `Legacy` is the constant-alpha Blackman-Harris resolve; it exists for regression and
+  only at Native.
+- **Held highlights.** A light thinner than an internal texel is missing from most frames, and clamping to those frames
+  erases it. `taaHighlight` (RG16F, output extent, ping-pong with the history) keeps the luma of an isolated bright sample
+  and the longest recent run of frames that missed it; the clamp lets history up to that luma through for as long, at most
+  one jitter cycle. Moving objects (motion the camera pair does not explain) and moving refractions never hold one.
+- **Camera motion ends the holds.** A moving pixel meets new sub-pixel positions without help, while a held light spreads
+  over what it uncovers. The hold fades out between 0 and 0.25 output pixels of motion a frame. The blend then also takes
+  70 % of the `1 / (1 + luma)` weight, from one pixel a frame on: at rest it would darken every light edge, in motion it keeps
+  the edge of a light from growing by a texel. The price is brightness: thin glints are dimmer while the camera moves.
+  `harness.taaNoHold` (no holds) and `harness.taaHoldTrail` (motion changes nothing) are the negative controls.
+- **Reactive mask.** The transparent tier accumulates `1 - prod(1 - r)` in an R8 target (third attachment of the sorted
+  pass, the only one of the OIT store: the product does not depend on order). `r` is the share of the pixel that the
+  motion vectors behind it do not describe: all of a coated or refracting surface, but of a flat glass sheet only its own
+  coverage and emission, since the view straight through it moves as they say. Where the surface moves or the clip fires,
+  TAAU drops that share of the history (cap 0.9).
+- **Mip bias.** `RasterFetch.Sample` adds `ubo.upscaleParams.x = log2(in / out) + mipOffset`; 0 at Native. Ray-traced
+  fetches pick their own LOD and are unaffected.
+- **One full-feature view.** `ViewTier::Full` goes to the scene view, or to the game view while it is on screen and either
+  the game is playing or the scene panel is hidden. The others are `Reduced`: raster, IBL, cluster lights, sun shadows,
+  fog and native TAA. Reduced allocates 1x1 placeholders for the ReSTIR, reflection, denoiser, AO-history and
+  path-tracer images, so descriptor sets stay valid; the subsystems' `IsEnabled()` is false for it. The tier never
+  follows panel focus, which would reallocate on every click.
 
 ### Persistence: scene-global resources and history validity
 
@@ -895,7 +940,7 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Slim G-buffer | normal RG16F + rough R8 + motion RG16F + matID R16U + SurfaceF0 RGBA8 sRGB ≈ 31 MB |
 | HDR sceneColor | RGBA16F ≈ 16.6 MB |
 | Volumetric froxel volume | 160×90×128 RGBA16F, 14.7 MB per atlas × 3 (raw/integrated, history A/B) ≈ 44 MB, per view |
-| TAA history | RGBA16F A/B ping-pong, per view ≈ 33 MB |
+| TAA / TAAU history | RGBA16F A/B + held highlights RG16F A/B at the output extent, per view ≈ 50 MB |
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
 | OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |
 | ReSTIR DI/GI reservoirs | device-local Garlic scratch + spatial/history (DI reservoir 36 B/px, GI reservoir 64 B/px), per view |

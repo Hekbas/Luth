@@ -154,7 +154,9 @@ namespace Luth
                 std::memcpy(region.mappedPtr, lines.data(), vbBytes);
                 Memory::GPUTaggedPageAllocator::Get().FlushRegion(region);
 
-                const Mat4 viewProj = m_Pipeline->GetGlobal().GetCachedViewProj();
+                // Drawn after the resolve, so without the jitter; UpdateUBO already stored this render's pair.
+                const ViewResources* vr = m_Pipeline->GetCurrentViewResources();
+                const Mat4 viewProj = vr ? vr->prevViewProjNoJitter : m_Pipeline->GetGlobal().GetCachedViewProj();
                 vkCmdPushConstants(cmd, m_LinePipeline->GetLayout(),
                                    VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Mat4), &viewProj);
 

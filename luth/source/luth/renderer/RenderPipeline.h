@@ -34,6 +34,7 @@
 #include "luth/renderer/subsystems/ReflectionsSubsystem.h"
 #include "luth/renderer/subsystems/SkinningSubsystem.h"
 #include "luth/renderer/subsystems/IDenoiser.h"
+#include "luth/renderer/FrameTargets.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
 
 #include <entt/entt.hpp>
@@ -47,7 +48,6 @@
 namespace Luth
 {
     class Entity;
-    class FrameTargets;
     class Material;
     class RenderingSystem;
     class FrameDebuggerContext;
@@ -86,8 +86,11 @@ namespace Luth
         // Identity token minted at creation; survives resize, dies with ReleaseViewResources.
         // invariant: replay validates against this to catch FrameTargets-pointer reuse after panel close.
         u64 id     = 0;
-        u32 width  = 0;
+        u32 width  = 0;          // internal extent: G-buffer, lighting, RT, everything before the upscaler
         u32 height = 0;
+        u32 outputWidth  = 0;    // upscaler history, bloom, composite, overlays, path tracer
+        u32 outputHeight = 0;
+        ViewTier tier = ViewTier::Full;
 
         // Reset event + per-consumer validity for every history below. see arch/rendering-pipeline.md "Persistence"
         ViewHistory history;
@@ -117,8 +120,9 @@ namespace Luth
         // GTAO half-res storage textures.
         std::shared_ptr<Texture> gtaoLinearDepth;
         std::shared_ptr<Texture> gtaoRawAO;
-        std::shared_ptr<Texture> gtaoEdges;
+        std::shared_ptr<Texture> gtaoSpatial;                  // gtao_denoise output, gtao_temporal input
         std::shared_ptr<Texture> gtaoFinal;
+        std::array<std::shared_ptr<Texture>, 2> gtaoHistory;   // RGBA16F (ao, view depth, n, 0), by render parity
 
         // Volumetric fog atlases (RGBA16F), view-aligned over the fog-owned grid. Allocated via the 3D VKTexture
         // ctor (STORAGE + SAMPLED, null internal sampler; VolumetricSubsystem owns the linear-clamp sampler). Dims
@@ -144,6 +148,7 @@ namespace Luth
         VkDescriptorSet gtaoPrefilterDescSet = VK_NULL_HANDLE;
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> gtaoMainDescSet{};
         VkDescriptorSet gtaoDenoiseDescSet   = VK_NULL_HANDLE;
+        std::array<VkDescriptorSet, 2> gtaoTemporalDescSet{};   // [p] reads gtaoHistory[p ^ 1], writes [p]
 
         // Editor overlays: allocated for every view, bound only by the scene view
         // (game view's subgraph skips both passes via flags).
@@ -270,6 +275,11 @@ namespace Luth
         Vec2 prevJitter{ 0.0f, 0.0f };
         std::shared_ptr<Texture> taaHistoryA;
         std::shared_ptr<Texture> taaHistoryB;
+        // RG16F, output extent, written and read with the history above (same parity): the luma of a highlight too thin
+        // for every frame to sample, and packed counters: frames since one did, longest recent gap. see taa_resolve.slang
+        std::shared_ptr<Texture> taaHighlight[2];
+        // R8, internal extent: share of the pixel whose motion the motion vectors miss. Written by the transparent tier when it draws.
+        std::shared_ptr<Texture> reactiveMask;
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> taaResolveDescSet{};
 
         // Screen-space refraction backdrop: viewport-sized RGBA16F snapshot of the pre-transparent scene
@@ -468,6 +478,16 @@ namespace Luth
         // Cache m_CurrentViewResources before the per-view UBO writes in RenderingSystem::RecordView run
         // (they read it). Safe to call every frame; only re-allocates on target-size change.
         void PrepareForTargets(FrameTargets& targets);
+
+        // Once per view per frame, before anything records: applies the view's tier and the upscaler's internal extent.
+        // A change drains the GPU and reallocates, so every history of the view starts over.
+        void PrepareExtents(FrameTargets& targets, ViewTier tier);
+
+        // What the current view renders. Reduced views never run ReSTIR, reflections, denoisers or the path tracer.
+        bool ViewFull()       const { return !m_CurrentViewResources || m_CurrentViewResources->tier == ViewTier::Full; }
+        bool ViewPathTraced() const;
+        // The TAAU kernel; always on when the view upscales, since the legacy kernel has no output-extent samples.
+        bool ViewJitteredKernel() const;
 
         // Reload the environment HDR -> irradiance + prefiltered cubemaps + BRDF LUT.
         void ReloadSkybox(const fs::path& hdrPath, f32 sunThreshold = 0.0f);

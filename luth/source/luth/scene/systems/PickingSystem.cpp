@@ -40,9 +40,10 @@ namespace Luth
         const auto& entityIDTex = targets.GetEntityIDBuffer();
         if (!entityIDTex) return;
 
-        const int px = m_Coord.x;
-        const int py = m_Coord.y;
-        if (px < 0 || py < 0 || px >= (int)entityIDTex->GetWidth() || py >= (int)entityIDTex->GetHeight())
+        // The request is in output pixels; EntityID is internal-sized.
+        const int px = static_cast<int>((m_Coord.x + 0.5f) * entityIDTex->GetWidth()  / targets.GetOutputWidth());
+        const int py = static_cast<int>((m_Coord.y + 0.5f) * entityIDTex->GetHeight() / targets.GetOutputHeight());
+        if (m_Coord.x < 0 || m_Coord.y < 0 || px >= (int)entityIDTex->GetWidth() || py >= (int)entityIDTex->GetHeight())
             return;
 
         auto vkID = std::static_pointer_cast<VKTexture>(entityIDTex);

@@ -73,6 +73,7 @@ namespace Luth
                 dst->isSkinned    = meshesData[mr.MeshIndex].IsSkinned;
                 dst->isDeformable = meshesData[mr.MeshIndex].IsDeformable;
                 dst->entity       = static_cast<u32>(entity);
+                if (scene.HasTeleports()) dst->teleportEpoch = scene.GetTeleportEpoch(entity);
 
                 // Per-entity wind response. Captured unconditionally; the deform dispatch's
                 // !isDeformable filter makes Wind on a non-deformable mesh a silent no-op. Defaults

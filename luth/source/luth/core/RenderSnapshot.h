@@ -49,6 +49,7 @@ namespace Luth
         bool isSkinned   = false;
         bool isDeformable = false;   // static wind-deformable (reads the deformed buffer like skinned)
         u32  entity      = 0;        // entt::entity underlying value; cast at the use site
+        u64  teleportEpoch = 0;      // Scene::GetTeleportEpoch: a change means no motion from the previous pose
 
         // Per-entity wind response (Component::Wind). Defaults == "no component" -> full global response.
         bool windRespond        = true;

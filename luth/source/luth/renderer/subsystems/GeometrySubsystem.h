@@ -188,7 +188,8 @@ namespace Luth
         // Frame N-1's worldMatrix per entity (motion vectors). Rebuilt by atomic-replace at end of
         // BuildGPUObjectBuffer: despawned entities drop, newly-spawned fall back to current model on
         // next frame. Render-side state; gameplay never touches it.
-        std::unordered_map<entt::entity, Mat4>    m_PrevModelByEntity;
+        struct PrevModel { Mat4 model; u64 teleportEpoch; };
+        std::unordered_map<entt::entity, PrevModel> m_PrevModelByEntity;
         // Per-mesh max wind multipliers (strength, gust, detail); key folds model UUID and mesh index.
         std::unordered_map<u64, Vec3>             m_WindMulMax;
 

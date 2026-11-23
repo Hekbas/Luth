@@ -7,12 +7,24 @@ namespace Luth
 {
     void FrameTargets::Allocate(u32 width, u32 height)
     {
-        m_SceneColor     = Texture::Create(width, height, TextureFormat::RGBA16F);
-        m_SceneDepth     = Texture::Create(width, height, TextureFormat::D32_Float);
+        m_OutputW = width;
+        m_OutputH = height;
         m_LDROutput      = Texture::Create(width, height, TextureFormat::RGBA8);
-        m_EntityIDBuffer = Texture::Create(width, height, TextureFormat::R32_Uint);
         m_SelectionMask  = Texture::Create(width, height, TextureFormat::RGBA8);
         m_SelectionDepth = Texture::Create(width, height, TextureFormat::D32_Float);
+        m_LDROutput->SetDebugName("LDROutput");
+        m_SelectionMask->SetDebugName("SelectionMask");
+        m_SelectionDepth->SetDebugName("SelectionDepth");
+        AllocateInternal();
+    }
+
+    void FrameTargets::AllocateInternal()
+    {
+        const u32 width  = std::max(static_cast<u32>(std::lround(m_OutputW * m_InternalScale)), 1u);
+        const u32 height = std::max(static_cast<u32>(std::lround(m_OutputH * m_InternalScale)), 1u);
+        m_SceneColor     = Texture::Create(width, height, TextureFormat::RGBA16F);
+        m_SceneDepth     = Texture::Create(width, height, TextureFormat::D32_Float);
+        m_EntityIDBuffer = Texture::Create(width, height, TextureFormat::R32_Uint);
         // Slim G-buffer: written by SlimGBufferPass; feeds TAA and the async-compute RT + denoise passes.
         auto makeSlim = [&](TextureFormat format)
         {
@@ -27,15 +39,19 @@ namespace Luth
         // Named so a validation layout/format complaint identifies the target instead of a bare handle.
         m_SceneColor->SetDebugName("SceneColor");
         m_SceneDepth->SetDebugName("SceneDepth");
-        m_LDROutput->SetDebugName("LDROutput");
         m_EntityIDBuffer->SetDebugName("EntityIDBuffer");
-        m_SelectionMask->SetDebugName("SelectionMask");
-        m_SelectionDepth->SetDebugName("SelectionDepth");
         m_SlimNormal->SetDebugName("SlimNormal");
         m_SlimRoughness->SetDebugName("SlimRoughness");
         m_SlimMotion->SetDebugName("SlimMotion");
         m_SlimMaterialID->SetDebugName("SlimMaterialID");
         m_SlimSpecularF0->SetDebugName("SlimSpecularF0");
+    }
+
+    void FrameTargets::SetInternalScale(f32 scale)
+    {
+        if (scale == m_InternalScale) return;
+        m_InternalScale = scale;
+        if (IsAllocated()) AllocateInternal();
     }
 
     void FrameTargets::Resize(u32 width, u32 height)
@@ -46,7 +62,7 @@ namespace Luth
             return;
         // No-op when size is unchanged: Allocate replaces every texture's shared_ptr
         // unconditionally, which would silently invalidate the size-keyed ViewResources cache.
-        if (m_SceneColor->GetWidth() == width && m_SceneColor->GetHeight() == height)
+        if (m_OutputW == width && m_OutputH == height)
             return;
         Allocate(width, height);
     }

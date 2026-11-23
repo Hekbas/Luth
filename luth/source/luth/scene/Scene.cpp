@@ -323,6 +323,19 @@ namespace Luth
         }
     }
 
+    u64 Scene::GetTeleportEpoch(entt::entity e) const
+    {
+        u64 sum = 0;
+        for (u32 depth = 0; depth < 64 && m_Registry.valid(e); ++depth)
+        {
+            if (auto it = m_TeleportEpochs.find(e); it != m_TeleportEpochs.end()) sum += it->second;
+            const auto* parent = m_Registry.try_get<Component::Parent>(e);
+            if (!parent) break;
+            e = static_cast<entt::entity>(parent->Value);
+        }
+        return sum;
+    }
+
     Entity Scene::FindEntityByUUID(UUID uuid) const
     {
         auto view = m_Registry.view<ID>();

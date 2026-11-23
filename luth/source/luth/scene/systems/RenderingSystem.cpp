@@ -172,6 +172,14 @@ namespace Luth
         const RenderSnapshot& snapshot = Renderer::GetFrameData()->RenderFrame().Snapshot;
         m_ActiveSnapshot = &snapshot;
 
+        // Before anything records: one full-feature view per frame, and each view's internal extent.
+        const bool queuedFull = !m_QueuedViews.empty() && (m_ViewsPlaying || !m_SceneViewVisible);
+        for (size_t i = 0; i < m_QueuedViews.size(); ++i)
+            if (m_QueuedViews[i].targets)
+                m_Pipeline->PrepareExtents(*m_QueuedViews[i].targets, (queuedFull && i == 0) ? ViewTier::Full : ViewTier::Reduced);
+        m_Pipeline->PrepareExtents(m_SceneTargets, queuedFull ? ViewTier::Reduced : ViewTier::Full);
+        m_ViewsPlaying = m_SceneViewVisible = false;
+
         // Frame scope before any view records: scene change, scene-global allocations.
         m_Pipeline->BeginFrame(snapshot);
 
@@ -181,8 +189,8 @@ namespace Luth
         std::array<GPUScene::LodCamera, MAX_VIEWS_PER_FRAME> lodCams{};
         u32 lodCamCount = 0;
         auto addLodCamera = [&](const CameraParams& cp, FrameTargets* t) {
-            if (!t || !t->GetSceneColor() || lodCamCount >= lodCams.size()) return;
-            const f32 halfH = 0.5f * static_cast<f32>(t->GetSceneColor()->GetHeight());
+            if (!t || !t->IsAllocated() || lodCamCount >= lodCams.size()) return;
+            const f32 halfH = 0.5f * static_cast<f32>(t->GetOutputHeight());   // output pixels: upscaling must not coarsen LODs
             const f32 p11 = std::abs(cp.projection[1][1]);
             GPUScene::LodCamera& c = lodCams[lodCamCount++];
             c.position = cp.position;

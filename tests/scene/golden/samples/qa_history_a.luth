@@ -246,6 +246,38 @@
                 ]
             },
             "uuid": "fb000000-0000-4000-9000-000000000087"
+        },
+        {
+            "active": false,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.009999999776482582,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 55.0
+            },
+            "parent": "",
+            "tag": "Camera2",
+            "transform": {
+                "position": [
+                    2.5999999046325684,
+                    1.399999976158142,
+                    3.200000047683716
+                ],
+                "rotation": [
+                    -7.699999809265137,
+                    37.400001525878906,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "fb000000-0000-4000-9000-000000f00001"
         }
     ],
     "environment": {
