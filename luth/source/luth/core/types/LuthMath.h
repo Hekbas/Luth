@@ -42,6 +42,7 @@ namespace Luth
     using Mat2 = glm::mat2;
     using Mat3 = glm::mat3;
     using Mat4 = glm::mat4;
+    using DMat4 = glm::dmat4;
 
     using Quat = glm::quat;
 

@@ -31,7 +31,7 @@ float4 main([[vk::location(0)]] float2 v_TexCoord, float4 fragCoord : SV_Positio
     int2 size = int2(pc.viewportSize);
     if (px.x >= size.x || px.y >= size.y) return float4(0.0, 0.0, 0.0, 0.85);
 
-    float depth = u_SceneDepth.Load(int3(px, 0)).r;
+    float depth = u_SceneDepth.SampleLevel((float2(px) + 0.5) / pc.viewportSize, 0.0).r;
     if (depth >= 1.0) return float4(0.0, 0.0, 0.0, 0.85);   // sky -> dark overlay
 
     // Map the full-res overlay pixel to the GI reservoir cell (half-res when half-res GI is on).

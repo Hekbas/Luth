@@ -130,9 +130,9 @@ namespace Luth
 
         const VkPushConstantRange pcRange{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TransparentPC) };
 
-        // Sorted variants mirror GeometrySubsystem's Transparent/Fade arm: GeometryPass attachments
-        // (sceneColor + entityID + depth), depth-test-no-write LESS_OR_EQUAL, standard alpha blend.
-        // OIT store variants drop ALL color attachments (PPLL writes via Set 6 storage) and blending.
+        // Sorted variants mirror GeometrySubsystem's Transparent/Fade arm: GeometryPass attachments plus the
+        // reactive mask (sceneColor + entityID + R8 mask + depth), depth-test-no-write LESS_OR_EQUAL, standard alpha blend.
+        // OIT store variants keep only the reactive mask (PPLL writes via Set 6 storage).
         // emptyInput: the skinned variants fetch the deformed buffer by gl_VertexIndex (no bound VB).
         auto makeFactory = [pcRange](BufferLayout layout, bool oitStore, bool emptyInput = false) {
             auto bindingDescs = emptyInput ? std::vector<VkVertexInputBindingDescription>{}
@@ -142,8 +142,9 @@ namespace Luth
             return [bindingDescs, attribDescs, pcRange, oitStore](Material::RenderMode, VkPolygonMode polygonMode) -> PipelineConfig
             {
                 PipelineConfig config;
-                if (!oitStore)
-                    config.colorFormats      = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT };
+                config.colorFormats          = oitStore
+                    ? std::vector<VkFormat>{ VK_FORMAT_R8_UNORM }
+                    : std::vector<VkFormat>{ VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R8_UNORM };
                 config.depthFormat           = VK_FORMAT_D32_SFLOAT;
                 config.dynamicFacing         = true;
                 config.bindingDescriptions   = bindingDescs;
@@ -152,7 +153,7 @@ namespace Luth
                 config.depthCompareOp        = VK_COMPARE_OP_LESS_OR_EQUAL;
                 config.depthTest             = true;
                 config.depthWrite            = false;
-                config.blendEnabled          = !oitStore;
+                config.blendEnabled          = true;
                 config.pushConstantRanges    = { pcRange };
                 return config;
             };
@@ -369,15 +370,29 @@ namespace Luth
                                                         RG::ResourceHandle sceneDepth,
                                                         RG::ResourceHandle fogResolved,
                                                         RG::ResourceHandle refractionBackdrop,
-                                                        RG::BufferHandle indirectBufferHandle)
+                                                        RG::BufferHandle indirectBufferHandle,
+                                                            RG::ResourceHandle& reactive)
     {
         LH_PROFILE_FUNCTION();
         auto& sys = m_Pipeline->GetSystem();
         if (sys.GetDrawList().transparent.empty())
             return sceneColor;
         if (sys.GetTransparencySettings().mode == TransparencyMode::OIT)
-            return AddOitPasses(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle);
-        return AddSortedPass(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle);
+            return AddOitPasses(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle, reactive);
+        return AddSortedPass(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle, reactive);
+    }
+
+    // The upscaler reads it the same frame; nothing carries over, so the previous contents are dropped.
+    RG::ResourceHandle TransparencySubsystem::ImportReactiveMask(RG::RenderGraph& rg)
+    {
+        auto mask = std::static_pointer_cast<VKTexture>(m_Pipeline->GetCurrentViewResources()->reactiveMask);
+        RG::TextureDesc desc;
+        desc.name   = "ReactiveMask";
+        desc.width  = mask->GetWidth();
+        desc.height = mask->GetHeight();
+        desc.format = RG::TextureFormat::R8_Unorm;
+        return rg.ImportResource(desc, (void*)mask->GetImage(), (void*)mask->GetImageView(), RG::ResourceState::Undefined,
+                                 RG::ResourceState::ShaderResource);   // also when no upscaler reads it: the next render may
     }
 
     RG::ResourceHandle TransparencySubsystem::AddOitPasses(RG::RenderGraph& rg,
@@ -386,13 +401,14 @@ namespace Luth
                                                             RG::ResourceHandle sceneDepth,
                                                             RG::ResourceHandle fogResolved,
                                                             RG::ResourceHandle refractionBackdrop,
-                                                            RG::BufferHandle indirectBufferHandle)
+                                                            RG::BufferHandle indirectBufferHandle,
+                                                            RG::ResourceHandle& reactive)
     {
         LH_PROFILE_FUNCTION();
         auto& sys = m_Pipeline->GetSystem();
         ViewResources* vr = m_Pipeline->GetCurrentViewResources();
         if (!vr || !vr->oitHeads || vr->oitNodes.buffer == VK_NULL_HANDLE || !m_ResolvePipeline)
-            return AddSortedPass(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle);
+            return AddSortedPass(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle, reactive);
 
         auto vkHeads = std::static_pointer_cast<VKTexture>(vr->oitHeads);
 
@@ -442,8 +458,7 @@ namespace Luth
             });
 
         // OITStore: depth-tested transparent draws shade once and push onto the per-pixel list.
-        // Zero color attachments (depth-only BeginRendering, the ShadowPass shape); bucket order
-        // is irrelevant, the resolve sorts per pixel.
+        // The reactive mask is the one attachment; bucket order is irrelevant, the resolve sorts per pixel.
         struct StoreData
         {
             RG::ResourceHandle depth, fog, heads;
@@ -459,6 +474,7 @@ namespace Luth
                 if (m_Pipeline->GetRt().GetTlasToken().IsValid())   // sun + local shadow rays read the TLAS
                     builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 data.depth    = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
+                reactive      = builder.Write(ImportReactiveMask(rg), VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
                 data.heads    = builder.WriteStorageImageFragment(headsCleared);
                 data.nodes    = builder.WriteBufferFragment(nodesCleared);
                 if (fogResolved.IsValid())
@@ -480,7 +496,7 @@ namespace Luth
                 VkPolygonMode polyMode = (sys.GetShadeMode() == ShadeMode::Wireframe)
                                        ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
                 sys.GetFrameDebugger().BeginCapturePass(ctx.passIndex, "OITStore", "SceneColor", false,
-                    { "pbr_oit_store", 0, VK_CULL_MODE_BACK_BIT, polyMode, false, true, false, true });
+                    { "pbr_oit_store", 0, VK_CULL_MODE_BACK_BIT, polyMode, false, true, true, true });
 
                 auto shader = ShaderLibrary::Get("pbr_oit_store.slang");
                 if (!shader || draws.empty()) { sys.GetFrameDebugger().EndCapturePass(); return; }
@@ -575,7 +591,7 @@ namespace Luth
                             entName, dc.entityIndex, ib->GetCount(),
                             dc.gpuObjectIndex, indirectOffset,
                             { "pbr_oit_store", static_cast<u32>(Material::RenderMode::Transparent),
-                              vkCull, polyMode, currentSkinned, true, false, true });
+                              vkCull, polyMode, currentSkinned, true, true, true });
                     }
                 }
 
@@ -639,7 +655,8 @@ namespace Luth
                                                             RG::ResourceHandle sceneDepth,
                                                             RG::ResourceHandle fogResolved,
                                                             RG::ResourceHandle refractionBackdrop,
-                                                            RG::BufferHandle indirectBufferHandle)
+                                                            RG::BufferHandle indirectBufferHandle,
+                                                            RG::ResourceHandle& reactive)
     {
         LH_PROFILE_FUNCTION();
         auto& sys = m_Pipeline->GetSystem();
@@ -683,6 +700,7 @@ namespace Luth
                     builder.ReadBufferFragment(m_Pipeline->GetRt().GetTlasToken());
                 data.color = builder.Write(sceneColor, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
                 data.id    = builder.Write(entityID,   VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
+                reactive   = builder.Write(ImportReactiveMask(rg), VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
                 data.depth = builder.WriteDepth(sceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {});
                 if (fogResolved.IsValid())
                     data.fog = builder.Read(fogResolved);

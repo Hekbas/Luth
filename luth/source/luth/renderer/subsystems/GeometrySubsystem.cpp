@@ -622,12 +622,12 @@ namespace Luth
             GPUObjectData& obj = objectData[count];
             obj.model = meshSnap.worldMatrix;
 
-            // Resolve previous-frame model from the render-side cache. Newly-spawned entities
-            // (cache miss) fall back to current model -> zero motion for one frame.
+            // Resolve previous-frame model from the render-side cache. Newly-spawned entities (cache miss) and
+            // teleported ones (epoch changed) fall back to the current model -> zero motion for one frame.
             entt::entity entity = static_cast<entt::entity>(meshSnap.entity);
             auto pmIt = m_PrevModelByEntity.find(entity);
-            const bool firstFrame = (pmIt == m_PrevModelByEntity.end());
-            obj.prevModel = firstFrame ? obj.model : pmIt->second;
+            const bool noPrev = pmIt == m_PrevModelByEntity.end() || pmIt->second.teleportEpoch != meshSnap.teleportEpoch;
+            obj.prevModel = noPrev ? obj.model : pmIt->second.model;
 
             // Cull sphere: posed bounds for skinned rows, the bind box padded by the wind's largest possible
             // displacement for wind-deformed rows; both used to pop out at the bind-pose sphere's edge.
@@ -712,9 +712,9 @@ namespace Luth
             if (blas && blas->IsDeformable())
             {
                 obj.deformedBdaCurr = blas->GetDeformedBdaCurr(frameAbs);
-                // Seed prev=curr on the entity's first frame (prev region still zero-filled) so motion
-                // is zero; matches the prevModel cache-miss fallback above.
-                obj.deformedBdaPrev = firstFrame ? obj.deformedBdaCurr : blas->GetDeformedBdaPrev(frameAbs);
+                // Seed prev=curr on the entity's first frame (prev region still zero-filled) or a teleport so
+                // motion is zero; matches the prevModel fallback above.
+                obj.deformedBdaPrev = noPrev ? obj.deformedBdaCurr : blas->GetDeformedBdaPrev(frameAbs);
             }
             else
             {
@@ -738,10 +738,10 @@ namespace Luth
         // Atomic-replace the prev-model cache from this frame's snapshot. Reads the ungated
         // snapshot list so entities with transient asset-load issues keep their prev-frame
         // matrix instead of dropping out of the cache for one frame.
-        std::unordered_map<entt::entity, Mat4> nextPrev;
+        std::unordered_map<entt::entity, PrevModel> nextPrev;
         nextPrev.reserve(snapshot.meshes.size());
         for (const auto& m : snapshot.meshes)
-            nextPrev.emplace(static_cast<entt::entity>(m.entity), m.worldMatrix);
+            nextPrev.emplace(static_cast<entt::entity>(m.entity), PrevModel{ m.worldMatrix, m.teleportEpoch });
         m_PrevModelByEntity = std::move(nextPrev);
 
         heap.FlushRegion(m_ObjectRegion);

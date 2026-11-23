@@ -3,6 +3,7 @@
 // Umbrella include for the editor widget library (Luth::UI namespace).
 // Prefer per-widget includes when only one is needed.
 #include "luthien/widgets/AssetSlot.h"
+#include "luthien/widgets/Badge.h"
 #include "luthien/widgets/ButtonGroup.h"
 #include "luthien/widgets/CategoryPopup.h"
 #include "luthien/widgets/Charts.h"

@@ -3,6 +3,7 @@
 #include "luth/renderer/RenderPipeline.h"
 #include "luth/renderer/Renderer.h"
 #include "luth/renderer/FrameTargets.h"
+#include "luth/renderer/TaaJitter.h"
 #include "luth/scene/systems/RenderingSystem.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/draw/DrawCommand.h"
@@ -10,6 +11,8 @@
 #include "luth/renderer/backend/vulkan/VulkanContext.h"
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
+#include "luth/renderer/backend/vulkan/VulkanAllocator.h"
+#include <vma/vk_mem_alloc.h>
 #include "luth/renderer/settings/PostProcessSettings.h"
 #include "luth/core/FrameData.h"
 #include "luth/core/time/Time.h"
@@ -28,8 +31,15 @@ namespace Luth
         f32  temporalAlpha;
         f32  historyScale;   // preExposure / last frame's (the history is stored pre-exposed)
         u32  historyValid;   // 0: the view reset this render (ViewHistory); output the current frame
+        u32  noClip;         // harness.taaNoClip: history unclamped, the ghost metric's negative control
+        u32  noScrub;        // harness.noScrub: current taps keep NaN/Inf, the finite-scrub negative control
+        u32  jittered;       // UpscalerKernel::Jittered
+        f32  jitterX, jitterY;   // current jitter, internal px
+        u32  reactiveValid;  // transparents wrote the mask this frame
+        u32  jitterCycle;    // phases in the jitter sequence: how long a highlight is held; 0 = never
+        u32  holdMoving;     // harness control: camera motion does not end the holds
     };
-    static_assert(sizeof(TaaResolvePushConstants) == 76,
+    static_assert(sizeof(TaaResolvePushConstants) == 108,
                   "TaaResolvePushConstants must match taa_resolve.slang's push_constant block");
 
     // Mirrors bloom_downsample.slang's push_constant. prefilter=1 gates the threshold + Karis
@@ -42,8 +52,9 @@ namespace Luth
         f32   knee;       // 20
         u32   prefilter;  // 24
         i32   inject;     // 28
+        u32   noScrub;    // 32: harness.noScrub, the prefilter keeps NaN/Inf
     };
-    static_assert(sizeof(BloomDownPC) == 32, "BloomDownPC must match bloom_downsample.slang");
+    static_assert(sizeof(BloomDownPC) == 36, "BloomDownPC must match bloom_downsample.slang");
 
     // Mirrors bloom_upsample.slang's push_constant. radius scales the tent spread (scatter).
     struct BloomUpPC
@@ -162,21 +173,19 @@ namespace Luth
         //   1 = motion vectors (sampler2D, RG16F NDC delta from SlimGBufferPass)
         //   2 = history-prev (sampler2D, cycled UAB; parity-picked taaHistoryA/B each frame)
         //   3 = sceneDepth (sampler2D, for closest-depth velocity dilation in resolve)
-        //   4 = PP UBO (shared with bloom/composite sets; rewritten per render-stage)
+        //   4 = reactive mask (transparent coverage, internal extent)
+        //   5 = highlight-prev (sampler2D, cycled like binding 2; parity-picked taaHighlight each frame)
         // All bindings UAB so binding 2's per-frame parity-rewrite is race-safe.
-        VkDescriptorSetLayoutBinding taaBindings[5] = {};
-        for (u32 i = 0; i < 4; ++i)
+        VkDescriptorSetLayoutBinding taaBindings[6] = {};
+        for (u32 i = 0; i < 6; ++i)
         {
             taaBindings[i].binding         = i;
             taaBindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             taaBindings[i].descriptorCount = 1;
             taaBindings[i].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
         }
-        taaBindings[4].binding         = 4;
-        taaBindings[4].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        taaBindings[4].descriptorCount = 1;
-        taaBindings[4].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-        VkDescriptorBindingFlags taaFlags[5] = {
+        VkDescriptorBindingFlags taaFlags[6] = {
+            VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
@@ -184,12 +193,12 @@ namespace Luth
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
         };
         VkDescriptorSetLayoutBindingFlagsCreateInfo taaFlagsCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        taaFlagsCI.bindingCount  = 5;
+        taaFlagsCI.bindingCount  = 6;
         taaFlagsCI.pBindingFlags = taaFlags;
         VkDescriptorSetLayoutCreateInfo taaLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         taaLayoutInfo.pNext        = &taaFlagsCI;
         taaLayoutInfo.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        taaLayoutInfo.bindingCount = 5;
+        taaLayoutInfo.bindingCount = 6;
         taaLayoutInfo.pBindings    = taaBindings;
         vkCreateDescriptorSetLayout(device, &taaLayoutInfo, nullptr, &m_TaaResolveDescSetLayout);
 
@@ -271,7 +280,7 @@ namespace Luth
             std::vector<VkDescriptorSetLayout> taaLayouts = { m_TaaResolveDescSetLayout };
             VkPushConstantRange taaPC{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TaaResolvePushConstants) };
             PipelineConfig cfg;
-            cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT };
+            cfg.colorFormats = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16_SFLOAT };   // history, held highlight
             cfg.depthFormat  = VK_FORMAT_UNDEFINED;
             cfg.depthTest    = false; cfg.depthWrite = false;
             cfg.blendEnabled = false;
@@ -287,6 +296,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         VkDevice device = VulkanContext::Get().GetDevice();
         m_TaaResolvePipeline.reset();
+        if (m_NonFiniteBuf) { VulkanAllocator::FreeBuffer(m_NonFiniteBuf, m_NonFiniteAlloc); m_NonFiniteBuf = VK_NULL_HANDLE; }
         m_SlimVizPipeline.reset();
         m_PostProcessPipeline.reset();
         m_BloomUpPipeline.reset();
@@ -346,7 +356,7 @@ namespace Luth
         ubo.saturation          = s.saturation;
         // Data debug modes (normals/IDs/[0,1] channels) must not be tonemapped or graded; a negative
         // look tells postprocess.slang to skip straight to the encode. PT forces the lit path.
-        const ShadeMode ppShadeMode = (m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace)
+        const ShadeMode ppShadeMode = m_Pipeline->ViewPathTraced()
                                       ? ShadeMode::Lit : m_Pipeline->GetSystem().GetShadeMode();
         ubo.look                = IsDataDebugMode(ppShadeMode) ? -1 : static_cast<int>(s.look);
         // The swapchain is SDR: peak and paper white coincide until an HDR output path exists, so the parametrised
@@ -359,9 +369,10 @@ namespace Luth
         ubo.chromaticAberration = s.chromaticAberration;
         ubo.time                = Time::GetTime();
         ubo.injectMode          = HarnessRenderSettings::Get().inject;
+        ubo.noScrub             = HarnessRenderSettings::Get().noScrub ? 1u : 0u;
         ubo.frameIndex          = Renderer::GetFrameData()->GetSeedFrameIndex();
-        ubo.viewportSize[0]     = vr->width;
-        ubo.viewportSize[1]     = vr->height;
+        ubo.viewportSize[0]     = vr->outputWidth;
+        ubo.viewportSize[1]     = vr->outputHeight;
 
         // invariant: the composite UBO write rides one tagged-heap region against the per-frame slot.
         auto* jobCtx = JobSystem::GetCurrentJobContext();
@@ -584,8 +595,9 @@ namespace Luth
                 const auto*    view = m_Pipeline->GetCurrentView();
                 if (!vr || !view || !view->targets->GetSceneColor() || !vr->bloomMip[0]) return;
                 const auto& s  = m_Pipeline->GetSystem().GetPostProcessSettings();
-                const u32 srcW = view->targets->GetSceneColor()->GetWidth();
-                const u32 srcH = view->targets->GetSceneColor()->GetHeight();
+                const auto& src = vr->postInput ? vr->postInput : view->targets->GetSceneColor();
+                const u32 srcW = src->GetWidth();
+                const u32 srcH = src->GetHeight();
                 const u32 dstW = vr->bloomMip[0]->GetWidth(), dstH = vr->bloomMip[0]->GetHeight();
                 const u32 slot = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()) % MAX_FRAMES_IN_FLIGHT;
                 BloomDownPC pc{};
@@ -595,6 +607,7 @@ namespace Luth
                 pc.knee      = 0.5f;
                 pc.prefilter = 1u;
                 pc.inject    = HarnessRenderSettings::Get().inject;
+                pc.noScrub   = HarnessRenderSettings::Get().noScrub ? 1u : 0u;
                 RecordBloomDispatch(ctx, m_BloomDownPipeline.get(), vr->bloomPrefilterDescSet[slot],
                                     &pc, sizeof(pc), dstW, dstH, "BloomPrefilter", "bloom_downsample");
             });
@@ -797,9 +810,8 @@ namespace Luth
     void PostProcessSubsystem::WriteTaaResolveView(ViewResources& vr, FrameTargets& targets)
     {
         LH_PROFILE_FUNCTION();
-        // Bindings 0/1/3 are stable per-view-resize; write once across all cycled slots.
-        // Binding 2 (history-prev sampler) cycles per-frame in WriteTaaResolvePerFrame.
-        // Binding 4 (UBO) is declared in the layout but unused by the current shader.
+        // Bindings 0/1/3/4 are stable per-view-resize; write once across all cycled slots.
+        // Bindings 2 and 5 (last render's history and highlights) cycle per-frame in WriteTaaResolvePerFrame.
         if (vr.taaResolveDescSet[0] == VK_NULL_HANDLE) return;
 
         auto sceneTex  = std::static_pointer_cast<VKTexture>(targets.GetSceneColor());
@@ -821,7 +833,9 @@ namespace Luth
         // a read-compatible state when the pass declares the depth Read.
         VkDescriptorImageInfo depthInfo  = makeImg(depthTex->GetImageView());
 
-        VkWriteDescriptorSet writes[3 * MAX_FRAMES_IN_FLIGHT] = {};
+        VkDescriptorImageInfo reactiveInfo = makeImg(std::static_pointer_cast<VKTexture>(vr.reactiveMask)->GetImageView());
+
+        VkWriteDescriptorSet writes[4 * MAX_FRAMES_IN_FLIGHT] = {};
         u32 idx = 0;
         auto addImg = [&](VkDescriptorSet set, u32 binding, VkDescriptorImageInfo* info) {
             writes[idx] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -834,6 +848,7 @@ namespace Luth
         };
         for (u32 s = 0; s < MAX_FRAMES_IN_FLIGHT; ++s)
         {
+            addImg(vr.taaResolveDescSet[s], 4, &reactiveInfo);
             addImg(vr.taaResolveDescSet[s], 0, &sceneInfo);
             addImg(vr.taaResolveDescSet[s], 1, &motionInfo);
             addImg(vr.taaResolveDescSet[s], 3, &depthInfo);
@@ -851,7 +866,7 @@ namespace Luth
         const auto& pps  = m_Pipeline->GetSystem().GetPostProcessSettings();
         // Path-traced reference mode takes priority: bloom + composite sample the PT display image
         // (ptColor), the megakernel's HDR output, in place of the raster sceneColor / TAA.
-        const bool ptOn  = m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace && vr.ptColor;
+        const bool ptOn  = m_Pipeline->ViewPathTraced() && vr.ptColor;
         const bool taaOn = !ptOn && pps.taaEnabled && vr.taaHistoryA && vr.taaHistoryB;
 
         VkImageView srcView = VK_NULL_HANDLE;
@@ -899,7 +914,7 @@ namespace Luth
     void PostProcessSubsystem::WriteTaaResolvePerFrame(ViewResources& vr, u32 frameAbs)
     {
         LH_PROFILE_FUNCTION();
-        // Binding 2 = history-prev sampler, picked by the view's render parity (even reads HistA, writes HistB). The write target is bound as a color attachment
+        // Bindings 2 and 5 = history-prev and highlight-prev samplers, picked by the view's render parity (even reads HistA, writes HistB). The write target is bound as a color attachment
         // via the RG (not in this descriptor set), so we only rebind the READ side here.
         if (!vr.taaHistoryA || !vr.taaHistoryB) return;
         const u32 slot = frameAbs % MAX_FRAMES_IN_FLIGHT;
@@ -913,18 +928,76 @@ namespace Luth
         prevInfo.imageView   = vkPrev->GetImageView();
         prevInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-        write.dstSet          = vr.taaResolveDescSet[slot];
-        write.dstBinding      = 2;
-        write.descriptorCount = 1;
-        write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo      = &prevInfo;
-        vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 1, &write, 0, nullptr);
+        VkDescriptorImageInfo highlightInfo = prevInfo;
+        highlightInfo.imageView = std::static_pointer_cast<VKTexture>(vr.taaHighlight[parity ? 0 : 1])->GetImageView();
+
+        VkWriteDescriptorSet writes[2] = {};
+        writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        writes[0].dstSet          = vr.taaResolveDescSet[slot];
+        writes[0].dstBinding      = 2;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[0].pImageInfo      = &prevInfo;
+        writes[1]                 = writes[0];
+        writes[1].dstBinding      = 5;
+        writes[1].pImageInfo      = &highlightInfo;
+        vkUpdateDescriptorSets(VulkanContext::Get().GetDevice(), 2, writes, 0, nullptr);
+    }
+
+    RG::ResourceHandle PostProcessSubsystem::AddNonFiniteInjectPass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor)
+    {
+        const i32 mode = HarnessRenderSettings::Get().injectNonFinite;
+        if (mode < 1 || mode > 3 || !sceneColor.IsValid()) return sceneColor;
+
+        constexpr u32 k_BlockBytes = 16 * 4 * sizeof(u16);
+        if (!m_NonFiniteBuf)
+        {
+            VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bi.size  = 3 * k_BlockBytes;
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            m_NonFiniteAlloc = VulkanAllocator::AllocateBuffer(bi, VMA_MEMORY_USAGE_CPU_TO_GPU, m_NonFiniteBuf);
+            if (!m_NonFiniteBuf) return sceneColor;
+            u16* p = static_cast<u16*>(VulkanAllocator::Map(m_NonFiniteAlloc));
+            const u16 rgb[3] = { 0x7E00, 0x7C00, 0x0000 };   // half NaN, +Inf, zero; alpha 1
+            for (u32 m = 0; m < 3; ++m)
+                for (u32 t = 0; t < 16; ++t)
+                {
+                    u16* px = p + (m * 16 + t) * 4;
+                    px[0] = px[1] = px[2] = rgb[m];
+                    px[3] = 0x3C00;
+                }
+            VulkanAllocator::FlushSlice(m_NonFiniteAlloc, 0, bi.size);
+            VulkanAllocator::Unmap(m_NonFiniteAlloc);
+        }
+
+        struct InjectData { RG::ResourceHandle dst; };
+        RG::ResourceHandle out = sceneColor;
+        const VkBuffer buf = m_NonFiniteBuf;
+        rg.AddComputePass<InjectData>("HarnessNonFiniteInject",
+            [&](InjectData& data, RG::RenderPassBuilder& builder)
+            {
+                data.dst = builder.WriteTransfer(sceneColor);
+                out = data.dst;
+            },
+            [buf, mode](InjectData& data, RG::RenderPassContext& ctx)
+            {
+                auto* dst = (RG::RenderGraph::ResourceNode*)ctx.GetResource(data.dst);
+                const i32 w = static_cast<i32>(dst->desc.width), h = static_cast<i32>(dst->desc.height);
+                if (w < 4 || h < 4) return;
+                // Same block as common/harness_inject.slang HarnessNonFiniteBlock (the path tracer's inject).
+                VkBufferImageCopy region{};
+                region.bufferOffset     = VkDeviceSize(mode - 1) * k_BlockBytes;
+                region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                region.imageOffset      = { w / 2 - 2, h / 2 - 2, 0 };
+                region.imageExtent      = { 4, 4, 1 };
+                vkCmdCopyBufferToImage(ctx.commandBuffer, buf, dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            });
+        return out;
     }
 
     RG::ResourceHandle PostProcessSubsystem::AddTaaResolvePass(
         RG::RenderGraph& rg, RG::ResourceHandle sceneColor,
-        RG::ResourceHandle motion, RG::ResourceHandle sceneDepth)
+        RG::ResourceHandle motion, RG::ResourceHandle sceneDepth, RG::ResourceHandle reactive)
     {
         LH_PROFILE_FUNCTION();
         ViewResources* vr = m_Pipeline->GetCurrentViewResources();
@@ -942,16 +1015,22 @@ namespace Luth
         vr->history.Written(HistoryChannel::Taa);
         vr->postInput = historyCurrTex;
 
+        auto highlightVk = std::static_pointer_cast<VKTexture>(vr->taaHighlight[parity ? 1 : 0]);
+
         struct TaaResolvePassData {
             RG::ResourceHandle output;
+            RG::ResourceHandle highlight;
             RG::ResourceHandle current;
             RG::ResourceHandle motion;
             RG::ResourceHandle depth;
+            RG::ResourceHandle reactive;
         };
         RG::ResourceHandle outHandle;
+        const bool reactiveValid = reactive.IsValid() && m_Pipeline->GetSystem().GetUpscalerSettings().reactiveMask;
+        auto reactiveVk = std::static_pointer_cast<VKTexture>(vr->reactiveMask);
 
         rg.AddPass<TaaResolvePassData>("TaaResolve",
-            [&, sceneColor, motion, sceneDepth, historyCurrVk, w, h](TaaResolvePassData& data, RG::RenderPassBuilder& builder)
+            [&, sceneColor, motion, sceneDepth, reactive, reactiveVk, historyCurrVk, highlightVk, w, h](TaaResolvePassData& data, RG::RenderPassBuilder& builder)
             {
                 RG::TextureDesc desc;
                 desc.name   = "TaaCurrent";
@@ -964,12 +1043,31 @@ namespace Luth
                     RG::ResourceState::Undefined);
                 data.output  = builder.Write(data.output, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                              VK_ATTACHMENT_STORE_OP_STORE);
+                // Nothing later in the frame reads it, so its own barrier leaves it ready for the next render.
+                RG::TextureDesc heldDesc = desc;
+                heldDesc.name   = "TaaHighlight";
+                heldDesc.format = RG::TextureFormat::RG16_Float;
+                data.highlight = builder.Write(rg.ImportResource(heldDesc, (void*)highlightVk->GetImage(), (void*)highlightVk->GetImageView(),
+                                                                 RG::ResourceState::Undefined, RG::ResourceState::ShaderResource),
+                                               VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE);
                 data.current = builder.Read(sceneColor);
                 data.motion  = builder.Read(motion);
                 data.depth   = builder.Read(sceneDepth);
+                RG::ResourceHandle mask = reactive;
+                if (!mask.IsValid())   // unread this frame, but the binding still needs its sampled layout
+                {
+                    RG::TextureDesc maskDesc;
+                    maskDesc.name   = "ReactiveMask";
+                    maskDesc.width  = reactiveVk->GetWidth();
+                    maskDesc.height = reactiveVk->GetHeight();
+                    maskDesc.format = RG::TextureFormat::R8_Unorm;
+                    mask = rg.ImportResource(maskDesc, (void*)reactiveVk->GetImage(), (void*)reactiveVk->GetImageView(),
+                                             RG::ResourceState::ShaderResource);
+                }
+                data.reactive = builder.Read(mask);
                 outHandle    = data.output;
             },
-            [this, w, h, historyValid](TaaResolvePassData& data, RG::RenderPassContext& ctx)
+            [this, w, h, historyValid, reactiveValid](TaaResolvePassData& data, RG::RenderPassContext& ctx)
             {
                 auto& sys = m_Pipeline->GetSystem();
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
@@ -992,6 +1090,14 @@ namespace Luth
                 pc.historyScale  = (vr->exposure.prevPreExposure > 0.0f)
                                  ? vr->exposure.preExposure / vr->exposure.prevPreExposure : 1.0f;
                 pc.historyValid  = historyValid;
+                pc.noClip        = HarnessRenderSettings::Get().taaNoClip ? 1u : 0u;
+                pc.noScrub       = HarnessRenderSettings::Get().noScrub ? 1u : 0u;
+                pc.jittered      = m_Pipeline->ViewJitteredKernel() ? 1u : 0u;
+                pc.jitterX       = vr->currentJitter.x;
+                pc.jitterY       = vr->currentJitter.y;
+                pc.reactiveValid = reactiveValid ? 1u : 0u;
+                pc.jitterCycle   = HarnessRenderSettings::Get().taaNoHold ? 0u : TAA::PhaseCount(vr->width, vr->outputWidth);
+                pc.holdMoving    = HarnessRenderSettings::Get().taaHoldTrail ? 1u : 0u;
                 vkCmdPushConstants(cmd, m_TaaResolvePipeline->GetLayout(),
                     VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 

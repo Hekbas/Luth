@@ -55,7 +55,8 @@ namespace Luth
         // so the measured response includes the engine's own Game/Render pipelining latency. History events:
         // cut:<ex,ey,ez,tx,ty,tz[,fov]> (camera jump with a cut), move:<...> (jump without one), reset (cut in place),
         // reset-scene (Scene::RequestHistoryReset), resize:<W>x<H>, scene:<path>, set:<render key or scene address>=<value>,
-        // trim (force-evict unreferenced assets), stream-ok (allow streaming from here on: lifetime stress only).
+        // trim (force-evict unreferenced assets), stream-ok (allow streaming from here on: lifetime stress only),
+        // teleport:<tag>,x,y,z (Scene::MarkTeleported), warp:<tag>,x,y,z (same jump, unmarked), camera:<tag> (switch).
         // Asset streaming during a sequence is an error.
         std::filesystem::path sequencePath;
         u32 seqFrames = 60;
@@ -148,6 +149,10 @@ namespace Luth
         {
             return assignment.substr(0, assignment.find('=')).find(':') != std::string::npos;
         }
+
+        // --accumulate N: the frozen jittered reference. TAA off, an N-phase Halton jitter, and the capture is the mean
+        // of N consecutive frames of scene colour: a supersampled image of the same signal, at the capture's resolution.
+        u32 accumulate = 0;
 
         bool WantsCapture()   const { return !shotPath.empty() || !hdrPath.empty() || !ldrMetricsPath.empty()
                                           || !sequencePath.empty() || WantsMetrics(); }

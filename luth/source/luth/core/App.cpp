@@ -986,6 +986,12 @@ namespace Luth
             else if (wantsValue(i, "--fog"))    m_Harness.fog  = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--time-step")) m_Harness.timeStep = toF32(argv[++i], m_Harness.timeStep);
             else if (wantsValue(i, "--set"))    m_Harness.overrides.emplace_back(argv[++i]);
+            else if (wantsValue(i, "--accumulate"))
+            {
+                m_Harness.accumulate = toU32(argv[++i], 0);
+                m_Harness.overrides.emplace_back("harness.jitterPhases=" + std::to_string(m_Harness.accumulate));
+                m_Harness.overrides.emplace_back("postProcess.taaEnabled=0");
+            }
             else if (wantsValue(i, "--hdr"))       m_Harness.hdrPath      = argv[++i];
             else if (wantsValue(i, "--compare"))   m_Harness.comparePath  = argv[++i];
             else if (wantsValue(i, "--metrics"))   m_Harness.metricsPath  = argv[++i];
