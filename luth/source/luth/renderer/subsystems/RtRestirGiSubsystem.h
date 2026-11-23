@@ -20,8 +20,8 @@ namespace Luth
     // Owns 4 compute pipelines (initial 1-bounce sample, temporal, spatial + final visibility,
     // demodulated shade) + the pass-local Set 2 layout (same 7-binding shape as the DI subsystem).
     // Single scratch reservoir + spatial/history buffer + GI image are per-view (ViewResources);
-    // temporal history is the previous frame's SPATIAL output. rayQuery-in-compute (initial +
-    // spatial) reads the TLAS via Set 0 binding 6. see arch/rendering-pipeline.md
+    // temporal history is the previous frame's SPATIAL output. rayQuery-in-compute (all but
+    // shade) reads the TLAS via Set 0 binding 6. see arch/rendering-pipeline.md
     class RtRestirGiSubsystem
     {
     public:
@@ -34,8 +34,8 @@ namespace Luth
         // b4 history (= the spatial buffer), b5 motion, b6 spatial output (same buffer as b4).
         void WriteView(ViewResources& vr, FrameTargets& targets);
 
-        // Initial 1-bounce path sample, temporal + spatial reuse (spatial ends with the final-visibility
-        // trace), then demodulated shade. Returns the GI image handle (demodulated indirect-diffuse
+        // Initial 1-bounce path sample, temporal + spatial reuse (each traces its candidates' visibility from
+        // their domains), then demodulated shade. Returns the GI image handle (demodulated indirect-diffuse
         // irradiance) consumed by GeometryPass. No-op handle when disabled / no TLAS. slimMotion feeds
         // temporal reprojection.
         RG::ResourceHandle AddPasses(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth,

@@ -391,12 +391,13 @@ namespace Luth
         RestirGiSettings     m_RestirGiSettings;
         RadianceCacheSettings m_RadianceCacheSettings;
         SlangParitySettings   m_SlangParitySettings;
-        // DI denoisers: no firefly clamp (it removed ~half the direct light in an enclosed scene).
+        // DI and specular denoisers: no firefly clamp. It took ~half the direct light of an enclosed scene and up to a
+        // third of a rough reflection, whose bright hits are rare; reflections.fireflyClamp bounds the sample instead.
         SvgfSettings         m_SvgfSettings{ .antiFireflySigma = 0.0f };
         // GI denoiser defaults: lower history cap + shorter temporal alpha + one more a-trous level.
         SvgfSettings         m_SvgfGiSettings{ .alphaColor = 0.3f, .alphaMoments = 0.3f, .historyCap = 16u, .atrousIterations = 6u };
         // Specular denoiser: fewer a-trous levels (preserve mirror sharpness), moderate temporal alpha.
-        SvgfSettings         m_SvgfSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .atrousIterations = 3u };
+        SvgfSettings         m_SvgfSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .antiFireflySigma = 0.0f, .atrousIterations = 3u };
         SvgfSettings         m_SvgfDiSpecSettings{ .alphaColor = 0.15f, .alphaMoments = 0.15f, .historyCap = 24u, .antiFireflySigma = 0.0f, .atrousIterations = 3u };  // ReSTIR-DI specular
         PathTraceSettings    m_PathTraceSettings;
         ReflectionsSettings  m_ReflectionsSettings;

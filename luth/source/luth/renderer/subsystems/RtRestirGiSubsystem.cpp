@@ -39,7 +39,7 @@ namespace Luth
         };
         static_assert(sizeof(GiPC) == 104, "GiPC must match restir_gi_shade.slang push_constant (initial reads the 96 B prefix)");
 
-        // Temporal-pass push constants inside the shared fixed pcRange (96 B of 128); mCap + maxReservoirAge packed.
+        // Temporal-pass push constants inside the shared fixed pcRange (104 B of 128); mCap + maxReservoirAge packed.
         struct GiTemporalPC {
             Mat4 invViewProj;
             u32  mCapMaxAge;        // mCap (low 16) | maxReservoirAge (high 16)
@@ -50,11 +50,12 @@ namespace Luth
             i32  dispatchW;
             i32  dispatchH;
             u32  historyValid;      // 0: the view reset this render (ViewHistory); no temporal merge
+            u64  geomTableBDA;      // visibility rays' alpha test
         };
-        static_assert(sizeof(GiTemporalPC) == 96, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
+        static_assert(sizeof(GiTemporalPC) == 104, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
 
         // Spatial-pass push constants (shared pcRange). neighbours+radius bit-packed; geomTableBDA
-        // feeds the final-visibility trace's alpha test.
+        // feeds the visibility rays' alpha test.
         struct GiSpatialPC {
             Mat4 invViewProj;
             u32  neighboursRadius;   // neighbours (low 16) | radius (high 16)
@@ -182,15 +183,14 @@ namespace Luth
             return;
         }
 
-        // Sets: 0 = global (UBO b0 + TLAS b6), 1 = light SSBO, 2 = pass-local (temporal/shade layout).
+        // Sets: 0 = global (UBO b0 + TLAS b6), 1 = light SSBO, 2 = pass-local (shade layout).
         const std::vector<VkDescriptorSetLayout> layouts = {
             m_Pipeline->GetGlobal().GetSetLayout(),
             m_Pipeline->GetLighting().GetSetLayout(),
             m_SetLayout,
         };
-        // Initial + spatial add set 3 = Material SSBO + set 4 = bindless textures (secondary-hit
-        // material fetch; spatial's final-visibility alpha test). Temporal/shade trace no rays and
-        // keep the 3-set layout.
+        // The three tracing passes add set 3 = Material SSBO + set 4 = bindless textures (secondary-hit
+        // material fetch; the reuse passes' alpha test). Shade traces no rays and keeps the 3-set layout.
         const std::vector<VkDescriptorSetLayout> initialLayouts = {
             m_Pipeline->GetGlobal().GetSetLayout(),
             m_Pipeline->GetLighting().GetSetLayout(),
@@ -203,7 +203,7 @@ namespace Luth
         m_InitialPipeline = std::make_unique<VKComputePipeline>(
             m_InitialSpv, initialLayouts, std::vector<VkPushConstantRange>{ pcRange });
         m_TemporalPipeline = std::make_unique<VKComputePipeline>(
-            m_TemporalSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
+            m_TemporalSpv, initialLayouts, std::vector<VkPushConstantRange>{ pcRange });
         m_SpatialPipeline = std::make_unique<VKComputePipeline>(
             m_SpatialSpv, initialLayouts, std::vector<VkPushConstantRange>{ pcRange });
         m_ShadePipeline = std::make_unique<VKComputePipeline>(
@@ -344,7 +344,7 @@ namespace Luth
             m_Pipeline->GetLighting().GetSetLayout(),
             m_SetLayout,
         };
-        // Initial + spatial keep their 5-set layout (Material + bindless), mirroring Init.
+        // Initial, temporal + spatial keep their 5-set layout (Material + bindless), mirroring Init.
         std::vector<VkDescriptorSetLayout> initialLayouts = layouts;
         initialLayouts.push_back(MaterialSystem::GetDescriptorSetLayout());
         initialLayouts.push_back(VulkanContext::Get().GetBindlessSet().GetLayout());
@@ -367,7 +367,7 @@ namespace Luth
             m_TemporalSpv = spv;
             deferComp(m_TemporalPipeline);
             m_TemporalPipeline = std::make_unique<VKComputePipeline>(
-                m_TemporalSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
+                m_TemporalSpv, initialLayouts, std::vector<VkPushConstantRange>{ pcRange });
         }
         else if (isSpatial)
         {
@@ -550,6 +550,7 @@ namespace Luth
         tpc.gbufferScale    = giScale;
         tpc.dispatchW       = giW2;
         tpc.dispatchH       = giH2;
+        tpc.geomTableBDA    = m_Pipeline->GetRt().GetGeometryTableBDA();
         tpc.historyValid    = preflightVr->history.Valid(HistoryChannel::RestirGi) ? 1u : 0u;
         preflightVr->history.Written(HistoryChannel::RestirGi);
 
@@ -634,7 +635,7 @@ namespace Luth
         // Its handle threads into spatial's WriteBuffer so the RG emits the temporal-read ->
         // spatial-write WAR barrier on the same node (re-importing would alias distinct nodes).
         // SCRATCH threads through reservoirHandle (read+write): initial->temporal RAW barrier.
-        // No AS barrier; temporal traces no rays.
+        // Its ray needs no AS barrier of its own: the initial pass's AS-build -> COMPUTE barrier covers this queue.
         struct GiTemporalData {
             RG::ResourceHandle depth;
             RG::ResourceHandle normal;
@@ -666,13 +667,15 @@ namespace Luth
 
                 const u32 slot = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex()) % MAX_FRAMES_IN_FLIGHT;
                 m_TemporalPipeline->Bind(cmd);
-                VkDescriptorSet sets[3] = {
+                VkDescriptorSet sets[5] = {
                     vr->globalDescriptorSet[slot],
                     vr->lightDescSet[slot],
                     vr->restirGiDescSet[slot],
+                    MaterialSystem::GetDescriptorSet(slot),
+                    VulkanContext::Get().GetBindlessSet().GetSet(),
                 };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                    m_TemporalPipeline->GetLayout(), 0, 3, sets, 0, nullptr);
+                    m_TemporalPipeline->GetLayout(), 0, 5, sets, 0, nullptr);
                 PushFixedRange<k_RestirGiPCSize>(cmd, m_TemporalPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, tpc);
 
                 const u32 groupX = (static_cast<u32>(tpc.dispatchW) + 7) / 8;
@@ -682,8 +685,8 @@ namespace Luth
 
         // Spatial pass: merges each pixel's temporal-output reservoir (b2, read-only) with a few random
         // disk neighbours into the spatial/history buffer (b6), each reused neighbour reweighted by the
-        // reconnection Jacobian + RTXDI BASIC bias correction, then traces one final-visibility ray on
-        // the selected sample (5-set layout: Material + Bindless for the alpha test; the initial pass's
+        // reconnection Jacobian and a pairwise MIS weight: two visibility rays per neighbour
+        // (5-set layout: Material + Bindless for the alpha test; the initial pass's
         // AS-build -> COMPUTE barrier covers this same-queue trace). Reads b2 read-only (neighbour reads
         // must see un-modified values, never in-place). The scratch handle ends here:
         // ReadBuffer(reservoirHandle) is its last consumer (temporal->spatial RAW barrier). WriteBuffer
