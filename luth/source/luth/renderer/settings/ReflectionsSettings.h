@@ -23,6 +23,5 @@ namespace Luth
         f32  maxRayDistance     = 1000.0f;  // reflection-ray tMax
         f32  minLobeAlpha       = 1e-3f;    // GGX rough^2 floor (~0.032 roughness): kills near-mirror 1-spp fireflies
         f32  fireflyClamp       = 64.0f;    // per-ray radiance backstop (min-rough + NEE clamps are the mechanism now)
-        bool denoise            = true;     // specular denoiser; off = raw 1-spp for A/B
     };
 }

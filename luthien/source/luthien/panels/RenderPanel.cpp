@@ -328,8 +328,6 @@ namespace Luth
                     UI::Property("Firefly Clamp", rf.fireflyClamp, 1.0f, 0.0f, 256.0f);
                     Tip("The reflection path's one firefly control: luminance cap on each ray's radiance, in\nexposed units (it follows the camera, not the scene).");
                     ClampReadout(m_RS, 2);
-                    UI::Property("Denoise", rf.denoise);
-                    Tip("Run the specular denoiser. Off = raw 1-spp reflection (the A/B compare).");
                     UI::EndProperties();
                 }
                 endSection();
