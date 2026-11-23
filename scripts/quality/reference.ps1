@@ -1025,6 +1025,38 @@ if ($Suites -contains 'glass') {
         Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' (Status-For $cv $true) ("lumRatio {0:N4}" -f $j.lumRatio)
     }
 
+    # Glass behind glass: a pane in front of a second pane and in front of the closed block, each the product of two closed
+    # forms. Both transparency modes: the sorted blend passes one grey share and reads the opaque copy for the rest, so the
+    # tint of a second pane is only approximate there (record).
+    $sroi = $gfx.rois.qa_glass_stack
+    foreach ($v in @(@{ Mode = 'raster'; Set = $raster }, @{ Mode = 'sorted'; Set = $raster + @('--set', 'transparency.mode=0') },
+                     @{ Mode = 'pt'; Set = $vpt })) {
+        $mode = $v.Mode; $f = "$Out\qa_glass_stack.$mode.pfm"
+        $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_glass_stack.luth')) + $v.Set + @('--hdr', $f)) "$Out\qa_glass_stack.$mode.log"
+        foreach ($g in 'panes', 'block') {
+            $exp = [double[]]$gfx.expected."qa_glass_stack_$g"; $r = Glass-Ratio $f $sroi $g
+            $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $exp[$_] - 1) } | Measure-Object -Maximum).Maximum
+            $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
+            if ($mode -eq 'sorted') { Add-Row 'glass' "qa_glass_stack.$g.$mode" 'worst channel error (record)' ([math]::Round($worst, 4)) 'record' (Status-For $c $true) $note }
+            else { Add-Row 'glass' "qa_glass_stack.$g.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For $c ($worst -le 0.02)) $note }
+        }
+    }
+
+    # Light a pane scatters from an emitter outside the view. The emitter's own light may not depend on its cache entry:
+    # minSamples above any count leaves every entry untrusted.
+    $lroi = ($gfx.rois.qa_glass_lamp.pane) -join ','
+    $lamp = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_lamp.luth'))
+    $fp = "$Out\qa_glass_lamp.pt.pfm"
+    $cp = Invoke-Shot ($lamp + $vpt + @('--spp', '1024', '--hdr', $fp)) "$Out\qa_glass_lamp.pt.log"
+    $ref = (Roi-Lum $fp @($lroi))[0].meanRgb
+    foreach ($v in @(@{ Mode = 'raster'; Set = @() }, @{ Mode = 'untrusted'; Set = @('--set', 'radianceCache.minSamples=65535') })) {
+        $mode = $v.Mode; $f = "$Out\qa_glass_lamp.$mode.pfm"
+        $c = Invoke-Shot ($lamp + $raster + $v.Set + @('--hdr', $f)) "$Out\qa_glass_lamp.$mode.log"
+        $r = (Roi-Lum $f @($lroi))[0].meanRgb
+        $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $ref[$_] - 1) } | Measure-Object -Maximum).Maximum
+        Add-Row 'glass' "qa_glass_lamp.$mode" 'raster / PT, worst channel error' ([math]::Round($worst, 4)) '<=0.05' (Status-For ([math]::Max($c, $cp)) ($worst -le 0.05)) ("rgb {0:N4} {1:N4} {2:N4} vs {3:N4} {4:N4} {5:N4}" -f $r[0], $r[1], $r[2], $ref[0], $ref[1], $ref[2])
+    }
+
     # Seen through glass in a mirror: the reflection ray goes on behind the glass, where a sky tap would be black here.
     $mroi = $gfx.rois.qa_glass_mirror
     # Path tracer: the pane with light sampling (MIS across a straight sheet), the slab by BSDF sampling alone, since

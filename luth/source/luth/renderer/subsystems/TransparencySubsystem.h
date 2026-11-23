@@ -14,6 +14,10 @@ namespace Luth
     class RenderPipeline;
     struct ViewResources;
 
+    // OIT node pool: header { count, pad[3] }, then nodes. invariant: matches common/oit_common.slang.
+    inline constexpr u64 k_OitHeaderBytes = 16;
+    inline constexpr u64 k_OitNodeBytes   = 20;
+
     // Owns the transparent tier: the pass slot after skybox + volumetric composite where
     // Transparent/Fade draws land (GeometryPass renders opaque + cutout only). Sorted mode:
     // per-view back-to-front indirect draws with pbr_transparent.frag (corrected inputs: rayQuery
@@ -96,7 +100,7 @@ namespace Luth
         // storage image + b2 OIT nodes SSBO (UAB + partially-bound: written when the PPLL lands;
         // the sorted pipeline never statically uses them).
         VkDescriptorSetLayout m_TransparentSetLayout = VK_NULL_HANDLE;
-        // OIT resolve pass-local (Set 1 of the fullscreen pipeline): b0 heads, b1 nodes.
+        // OIT resolve pass-local: b0 heads, b1 nodes, b2 pre-transparent scene copy.
         VkDescriptorSetLayout m_ResolveSetLayout = VK_NULL_HANDLE;
         // Set 6 b3 refraction-backdrop sampler (linear, clamp-to-edge): the screen-space refraction tap.
         VkSampler m_BackdropSampler = VK_NULL_HANDLE;

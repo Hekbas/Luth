@@ -89,9 +89,9 @@ namespace Luth
         sci.maxLod       = 0.0f;
         vkCreateSampler(device, &sci, nullptr, &m_BackdropSampler);
 
-        // OIT resolve layout: b0 heads (storage image), b1 nodes (SSBO). Stable per-view; rewritten
-        // only by WriteOitView on alloc/resize, so no UAB flags needed.
-        VkDescriptorSetLayoutBinding resolveBindings[2]{};
+        // OIT resolve layout: b0 heads (storage image), b1 nodes (SSBO), b2 pre-transparent scene copy. Stable
+        // per-view; rewritten only by WriteOitView on alloc/resize, so no UAB flags needed.
+        VkDescriptorSetLayoutBinding resolveBindings[3]{};
         resolveBindings[0].binding         = 0;
         resolveBindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         resolveBindings[0].descriptorCount = 1;
@@ -100,9 +100,13 @@ namespace Luth
         resolveBindings[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         resolveBindings[1].descriptorCount = 1;
         resolveBindings[1].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+        resolveBindings[2].binding         = 2;
+        resolveBindings[2].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        resolveBindings[2].descriptorCount = 1;
+        resolveBindings[2].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
 
         VkDescriptorSetLayoutCreateInfo resolveCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-        resolveCI.bindingCount = 2;
+        resolveCI.bindingCount = 3;
         resolveCI.pBindings    = resolveBindings;
         vkCreateDescriptorSetLayout(device, &resolveCI, nullptr, &m_ResolveSetLayout);
     }
@@ -169,7 +173,7 @@ namespace Luth
     void TransparencySubsystem::BuildResolvePipeline()
     {
         LH_PROFILE_FUNCTION();
-        // Under-composite blend: shader outputs (C, T); final = C + background * T.
+        // Under-composite blend: shader outputs (C, grey share of T); final = C + background * share.
         PipelineConfig cfg{};
         cfg.colorFormats        = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT };
         cfg.depthFormat         = VK_FORMAT_UNDEFINED;
@@ -310,7 +314,7 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (m_TransparentSetLayout == VK_NULL_HANDLE) return;
-        if (!vr.oitHeads || vr.oitNodes.buffer == VK_NULL_HANDLE) return;
+        if (!vr.oitHeads || !vr.refractionBackdrop || vr.oitNodes.buffer == VK_NULL_HANDLE) return;
 
         auto vkHeads = std::static_pointer_cast<VKTexture>(vr.oitHeads);
 
@@ -325,8 +329,13 @@ namespace Luth
         nodesInfo.offset = vr.oitNodes.offset;
         nodesInfo.range  = vr.oitNodes.size;
 
+        VkDescriptorImageInfo backdropInfo{};
+        backdropInfo.imageView   = std::static_pointer_cast<VKTexture>(vr.refractionBackdrop)->GetImageView();
+        backdropInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        backdropInfo.sampler     = m_BackdropSampler;
+
         std::vector<VkWriteDescriptorSet> writes;
-        writes.reserve(MAX_FRAMES_IN_FLIGHT * 2 + 2);
+        writes.reserve(MAX_FRAMES_IN_FLIGHT * 2 + 3);
         for (u32 slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot)
         {
             if (vr.transparentDescSet[slot] == VK_NULL_HANDLE) continue;
@@ -356,6 +365,11 @@ namespace Luth
             w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w.pImageInfo      = nullptr;
             w.pBufferInfo     = &nodesInfo;
+            writes.push_back(w);
+            w.dstBinding      = 2;
+            w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w.pBufferInfo     = nullptr;
+            w.pImageInfo      = &backdropInfo;
             writes.push_back(w);
         }
         if (!writes.empty())
@@ -391,7 +405,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         auto& sys = m_Pipeline->GetSystem();
         ViewResources* vr = m_Pipeline->GetCurrentViewResources();
-        if (!vr || !vr->oitHeads || vr->oitNodes.buffer == VK_NULL_HANDLE || !m_ResolvePipeline)
+        if (!vr || !vr->oitHeads || vr->oitNodes.buffer == VK_NULL_HANDLE || !m_ResolvePipeline || !refractionBackdrop.IsValid())
             return AddSortedPass(rg, sceneColor, entityID, sceneDepth, fogResolved, refractionBackdrop, indirectBufferHandle);
 
         auto vkHeads = std::static_pointer_cast<VKTexture>(vr->oitHeads);
@@ -414,7 +428,7 @@ namespace Luth
         RG::BufferHandle nodesHandle = rg.ImportBuffer(nodesDesc,
             (void*)vr->oitNodes.buffer, RG::ResourceState::FragmentStorageRead);
 
-        const u32 nodeCapacity = static_cast<u32>((vr->oitNodes.size - 16ull) / 16ull);
+        const u32 nodeCapacity = static_cast<u32>((vr->oitNodes.size - k_OitHeaderBytes) / k_OitNodeBytes);
 
         // OITClear: heads -> OIT_EMPTY, node-count header -> 0 (node payloads stay stale; the
         // cleared heads make them unreachable). Transfer ops on the graphics primary.
@@ -598,6 +612,7 @@ namespace Luth
                 data.id    = builder.Write(entityID,   VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
                 data.heads = builder.ReadStorageImageFragment(storeHeads);
                 data.nodes = builder.ReadBufferFragment(storeNodes);
+                builder.Read(refractionBackdrop);   // the store pass samples it in the same state
                 data.maxK  = std::min(sys.GetTransparencySettings().maxResolveK, 16u);
                 outputHandle = data.color;
             },

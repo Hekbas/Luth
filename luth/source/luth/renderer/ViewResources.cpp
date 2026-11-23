@@ -26,7 +26,7 @@ namespace Luth
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
     static constexpr u32 k_ViewPoolStorageImageCount    = 248;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips
     static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 329;  // + Set 0 b10 glass energy table x3 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 330;  // + Set 0 b10 glass energy table x3 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3 + OIT resolve b2
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -502,7 +502,7 @@ namespace Luth
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
             VK_IMAGE_USAGE_STORAGE_BIT);
 
-        // PPLL OIT node pool: `{count, pad[3], OITNode[W*H*budget]}`, 16 B/node, Garlic device-local
+        // PPLL OIT node pool: `{count, pad[3], OITNode[W*H*budget]}`, Garlic device-local
         // with a reserved tag (reservoir lifecycle: freed only here on realloc, or on view release).
         if (vr.oitNodesTag != 0)
         {
@@ -513,7 +513,7 @@ namespace Luth
         vr.oitLayersCached  = oitBudget;
         vr.oitNodesTag      = m_Transparency.NextNodePoolTag();
         vr.oitNodes = Memory::GPUTaggedPageAllocator::Get().AllocateLargeTaggedDeviceLocal(
-            vr.oitNodesTag, 16ull + static_cast<u64>(fullW) * static_cast<u64>(fullH) * oitBudget * 16ull, 16);
+            vr.oitNodesTag, k_OitHeaderBytes + static_cast<u64>(fullW) * static_cast<u64>(fullH) * oitBudget * k_OitNodeBytes, 16);
 
         auto makeStorage = [&](TextureFormat fmt) {
             return std::make_shared<VKTexture>(

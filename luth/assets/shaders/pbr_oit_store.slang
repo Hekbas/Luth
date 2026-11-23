@@ -29,8 +29,9 @@ struct VIn   // matches pbr.vert
 [earlydepthstencil]
 void main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Position)
 {
+    float3 through;
     float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1,
-                                           i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, true);
+                                           i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, true, through);
 
     uint idx;
     oitNodes.InterlockedAdd(0u, 1u, idx);   // atomic count++ at byte offset 0
@@ -38,9 +39,10 @@ void main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Positi
 
     uint prev;
     InterlockedExchange(oitHeads[int2(fragCoord.xy)], idx, prev);   // publish as the new head
-    uint base = 16u + idx * 16u;                                    // header = {count, pad[3]} = 16 B
-    oitNodes.Store(base + 0u,  OitPackRGB9E5(c.rgb));
-    oitNodes.Store(base + 4u,  OitPackDepthAlpha(fragCoord.z, c.a));
-    oitNodes.Store(base + 8u,  i.entityID);
-    oitNodes.Store(base + 12u, prev);
+    uint base = OitNodeOffset(idx);
+    oitNodes.Store(base + 0u,  OitPackRGB9E5(c.rgb * c.a));
+    oitNodes.Store(base + 4u,  OitPackThrough(through));
+    oitNodes.Store(base + 8u,  OitPackDepthAlpha(fragCoord.z, c.a));
+    oitNodes.Store(base + 12u, i.entityID);
+    oitNodes.Store(base + 16u, prev);
 }

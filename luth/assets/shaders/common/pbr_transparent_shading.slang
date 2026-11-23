@@ -35,8 +35,9 @@ public static const uint TRANSPARENT_FLAG_FOG = 1u;
 static const float TRANSPARENT_PI = 3.14159265358979;
 
 // Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus, for
-// an emitter NEE samples, its emission factor (the transparent pass samples no emitter triangles, so every emitter
-// counts here). t is the hit distance (1e30 on a miss). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN (the entry is absent or untrusted).
+// an emitter NEE samples, its emission (the transparent pass samples no emitter triangles, so every emitter counts here).
+// t is the hit distance (1e30 on a miss). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN: the entry is absent or untrusted,
+// so L holds the emission alone and the caller supplies the reflected part.
 static const uint RAY_MISS = 0u, RAY_CACHED = 1u, RAY_UNKNOWN = 2u;
 uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
 {
@@ -50,13 +51,16 @@ uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
     t = rq.CommittedRayT();
     HitGeometry g = GatherHitGeometry(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                       rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), dir);
-    if (!CacheQuery(g.pos, g.ng, L)) return RAY_UNKNOWN;
+    const bool known = CacheQuery(g.pos, g.ng, L);
+    if (!known) L = float3(0.0);
     if (GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
     {
-        GPUMaterialData m = GetMaterial(g.materialSlot);   // factor only: the emissive texture is not decoded here
-        L += m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
+        GPUMaterialData m = GetMaterial(g.materialSlot);   // stock decode: an emissive graph is not evaluated here
+        float3 Le = m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
+        if ((m.flags & FLAG_HAS_EMISSIVE) != 0u) Le *= alpha.TexelLod0(m.emissiveIndex, g.uv0).rgb;
+        L += Le;
     }
-    return RAY_CACHED;
+    return known ? RAY_CACHED : RAY_UNKNOWN;
 }
 
 // The face a ray inside closed glass leaves through: distance and outward normal. False when none follows.
@@ -105,7 +109,9 @@ float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, floa
             const float3 d = (closed && F < 1.0) ? refract(dir, -n, ior) : dir;
             float3 Lo; float tHit;
             const uint r = RadianceAlongRay(p, n, d, Lo, tHit);
-            if (r != RAY_MISS && (r == RAY_UNKNOWN || !CacheFlag(CACHE_ON) || !CacheFlag(CACHE_TRANSPARENT))) Lo = unknown;
+            // An emitter without a trusted entry still gives its own light.
+            if (r != RAY_MISS && ((r == RAY_UNKNOWN && all(Lo == 0.0)) || !CacheFlag(CACHE_ON) || !CacheFlag(CACHE_TRANSPARENT)))
+                Lo = unknown;
             else
             {
                 if (r == RAY_MISS) Lo = (roughness < 0.1) ? SkyRadiance(d) : PrefilteredSky(d, roughness) * ubo.iblIntensity;
@@ -132,14 +138,19 @@ float3 TraceSunShadow(float3 worldPos, float3 N)
 }
 
 // Full transparent radiance: sun + clustered point lights + IBL + emission, fogged at the fragment's
-// depth. Discards below alphaCutoff (inside the decode). Returns straight alpha.
+// depth. Discards below alphaCutoff (inside the decode). Returns straight alpha; `through` is the share of everything
+// behind the fragment that still shows, per channel: pixel = color.rgb * color.a + behind * through.
+// invariant: a thin sheet passes what lies behind it, so `behind` may be more glass; only closed glass, which bends the
+// view, paints the opaque backdrop into its own colour and hides the transparent layers behind it.
 // A zero-alpha fragment is discarded before lighting: no colour contribution, and not pickable (no EntityID write).
 // alpha8: the caller stores alpha as 8 bits (PPLL node), so zero means rounds to 0; otherwise exactly 0. The two
 // paths therefore differ for alpha in (0, 0.5/255): the sorted path still shades, blends and picks it.
 public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, float2 uv0, float2 uv1,
                                           float3 T, float3 B, float3 N, bool frontFacing,
-                                          float3 worldPos, float4 fragCoord, float4 vertexColor, bool alpha8)
+                                          float3 worldPos, float4 fragCoord, float4 vertexColor, bool alpha8,
+                                          out float3 through)
 {
+    through = float3(0.0);   // the debug views below are opaque
     // Decode through the shared variant registry so a node-graph material renders its routing here
     // exactly as the RT hit does (material_bindings_rt twin); variant 0 = stock channel decode.
     GPUMaterialData m = GetMaterial(materialIndex);
@@ -206,7 +217,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
 
     // The cache replaces the unoccluded sky: diffuse irradiance from one cosine ray, specular from one ray along R
     // (prefiltered sky on a miss). A ray that finds no trusted entry keeps that term's IBL rather than going black.
-    // TAA is the only filter of the ray terms.
+    // Only an emitter's own light is certain there. TAA is the only filter of the ray terms.
     if (CacheFlag(CACHE_TRANSPARENT) && CacheFlag(CACHE_ON))
     {
         // A lobe with zero weight (the diffuse of a metal) has a zero IBL term too, so either ray outcome adds
@@ -219,16 +230,15 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         {
             float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
             const uint dr = RadianceAlongRay(worldPos, face, d, L, tHit);
-            if (dr != RAY_UNKNOWN)
-                color += diffW * (dr == RAY_CACHED ? L : SkyRadiance(d)) - ibl.diffuseIBL;
+            color += diffW * (dr == RAY_MISS ? SkyRadiance(d) : L);
+            if (dr != RAY_UNKNOWN) color -= ibl.diffuseIBL;
         }
         if (any(ibl.envBRDF != 0.0))
         {
             float3 R = reflect(-V, nrm);
             const uint sr = RadianceAlongRay(worldPos, face, R, Ls, tHit);
-            if (sr != RAY_UNKNOWN)
-                color += (sr == RAY_CACHED ? Ls : PrefilteredSky(R, mi.roughness) * ubo.iblIntensity) * ibl.envBRDF
-                       - ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
+            color += (sr == RAY_MISS ? PrefilteredSky(R, mi.roughness) * ubo.iblIntensity : Ls) * ibl.envBRDF;
+            if (sr != RAY_UNKNOWN) color -= ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
         }
     }
 
@@ -250,15 +260,16 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // reference is the PathTrace oracle. see arch/rendering-pipeline.md
     // Base-colour alpha is coverage only in a blended render mode (the ray side's rule); glass routed here from an
     // opaque mode covers fully.
-    float alphaOut = cov;
+    float  alphaOut = cov;
+    float3 sheet    = float3(0.0);
     if (surf.thinSheet)
     {
-        // Thin sheet: the background is seen straight through (no bend), filtered by the sheet's transmittance
+        // Thin sheet: whatever lies behind is seen straight through (no bend), filtered by the sheet's transmittance
         // and tinted by the base colour, the same sheet the PT and the shadow rays use.
-        float  tw = mi.transmission * (1.0 - mi.metallic);
-        float3 back = max(refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb - fog.rgb, float3(0.0));
-        color      += back * surf.sheetT * (tw * surf.baseScale);
-        alphaOut    = lerp(cov, 1.0, tw);
+        const float tw = mi.transmission * (1.0 - mi.metallic);
+        sheet    = surf.sheetT * (tw * surf.baseScale);
+        color   -= fog.rgb * sheet;
+        alphaOut = lerp(cov, 1.0, tw);
     }
     else if (mi.transmission > 0.0)
     {
@@ -306,5 +317,17 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         }
     }
 
+    through = float3(1.0 - alphaOut) + sheet * alphaOut;
     return float4(color, alphaOut);
+}
+
+// The same result for a fixed-function blend (src alpha, 1 - src alpha), which passes one grey share of what lies behind.
+// The tint on top of that share is applied to the opaque backdrop: exact for a single sheet, and layers behind a tinted
+// sheet come out darker than they should. The node list (pbr_oit_store) carries the colour and has no such limit.
+public float4 SingleAlphaBlend(float4 c, float3 through, float2 uv)
+{
+    if (all(through == through.xxx)) return c;
+    const float  grey = min(min(through.r, min(through.g, through.b)), 0.999);   // the colour is divided by 1 - grey
+    const float3 C    = c.rgb * c.a + refractionBackdrop.SampleLevel(uv, 0.0).rgb * (through - grey);
+    return float4(C / (1.0 - grey), 1.0 - grey);
 }

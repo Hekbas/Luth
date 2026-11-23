@@ -364,10 +364,12 @@ Four RG patterns surfaced during recent renderer work, worth knowing before addi
 > (`TransparencySettings::mode`): **Sorted** (per-view back-to-front over the shared bucket via a
 > LinearAllocator index array — indirect slots are keyed by `gpuObjectIndex`, so sorted ITERATION alone
 > reorders submission) and **PPLL OIT** (default): per-pixel linked list — R32_Uint heads image
-> (per-view, `ViewResources`) + a Garlic `AllocateLargeTaggedDeviceLocal` node pool (16 B nodes
-> `{colorRGB9E5, depth24|alpha8, entityID, next}`, reserved tags `0xFFFFC000+`, freed on
+> (per-view, `ViewResources`) + a Garlic `AllocateLargeTaggedDeviceLocal` node pool (20 B nodes
+> `{color x alpha RGB9E5, through R11G11B10, depth24|alpha8, entityID, next}`, `through` = the share of what lies behind
+> that still shows, per channel; reserved tags `0xFFFFC000+`, freed on
 > resize/budget/release), cleared per frame, resolved by a fullscreen K-nearest insertion sort with
-> order-independent tail merge, composited `src=ONE dst=SRC_ALPHA`. Store cost is fragments x full forward shading
+> order-independent tail merge, composited `src=ONE dst=SRC_ALPHA` with the smallest channel of `through`; the resolve
+> adds the coloured remainder from the pre-transparent scene copy. Store cost is fragments x full forward shading
 > (Sponza's dirt decal: ~1.9M fragments over half the screen at 1440p), so the shared body skips work with no
 > colour contribution: a radiance-cache ray whose lobe weight is 0 (the diffuse ray of a metal), and a fragment whose
 > alpha rounds to 0 in the node's 8 bits. The skipped fragment writes no EntityID, so a fully transparent texel is not
@@ -450,8 +452,12 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   the stock material record (graph-driven transmission and thickness maps are not seen by shadows).
 - **Thin-walled glass.** `Material::thinWalled` (default on, also for files that predate it: every pane authored
   before it is an open quad) makes a transmissive surface a two-sided sheet of `thickness`: shadow rays, the path
-  tracer (straight crossing, never enters a medium) and the transparent pass (straight-through backdrop) share
-  `ThinSlab`. Closed-volume glass opts out and refracts.
+  tracer (straight crossing, never enters a medium) and the transparent pass share `ThinSlab`. Closed-volume glass opts
+  out and refracts.
+  In raster a sheet is a coloured multiply over whatever lies behind it, other glass included (`through` of
+  `EvalTransparentSurfaceColor`), so stacked panes and bottles behind a window show. Closed glass samples the opaque
+  backdrop, so it hides the transparent layers behind it. The sorted mode has one alpha: it passes the smallest channel and
+  takes the rest of the tint from the opaque backdrop, exact for one sheet only. Gate: `qa_glass_stack`.
   A straight sheet that is not blended keeps a path's direction, so the path tracer pairs light and BSDF sampling
   across it (same pdf, distance from the vertex before the sheet). An emitter behind closed glass or a blended surface
   stays light sampling's alone; seen in a near-mirror that converges very slowly, use `pathTrace.nee=0` there.
@@ -744,7 +750,8 @@ Code: `subsystems/ReflectionsSubsystem.cpp`, `rt_reflections.slang`, `svgf_spec_
 - Its own SVGF instance (`DenoiserChannel::Reflections`) reprojects the virtual image `worldPos - V * hitDist`. The
   result binds at Set 3 b7, and the forward pass composites it in place of the split-sum specular.
 - Settings: `halfResolution` (default off, the upscale softens mirrors; adds `ReflUpscale`), `minLobeAlpha` (GGX
-  alpha floor against near-mirror fireflies), `fireflyClamp` (per-ray backstop), `maxRayDistance`, `denoise`.
+  alpha floor against near-mirror fireflies), `fireflyClamp` (per-ray backstop), `maxRayDistance`. The
+  denoiser switch is `svgfSpec.enabled`, as for the other signals.
 
 ### Light gathering and upload
 
@@ -829,7 +836,8 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   panel) neither owns the update nor re-keys the cache.
 - **Emitter partition:** a ray returns emission only from emitters NEE does not sample (`UnsampledEmission`, the
   geometry-table emitter bit); NEE emitters reach hits through the light sample. The transparent pass samples no
-  emitter triangles, so its rays return every emitter.
+  emitter triangles, so its rays return every emitter, texture included, whether or not the hit has a cache entry
+  (only the reflected part then falls back to IBL). Gate: `qa_glass_lamp`.
 - **Consumers.** ReSTIR GI's secondary vertex and reflection hits keep full-BSDF direct light and replace the escape
   ray (`HitIndirectLighting`: environment sample + one BSDF ray, sky on a miss, the cache on a hit). A hit closer than
   its voxel or with no trusted entry estimates its irradiance on the spot (direct + one cosine bounce into the cache).
@@ -875,7 +883,7 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Volumetric froxel volume | 160×90×128 RGBA16F, 14.7 MB per atlas × 3 (raw/integrated, history A/B) ≈ 44 MB, per view |
 | TAA history | RGBA16F A/B ping-pong, per view ≈ 33 MB |
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
-| OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |
+| OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 166 MB at `avgLayersBudget` 4, per view |
 | ReSTIR DI/GI reservoirs | device-local Garlic scratch + spatial/history (DI reservoir 36 B/px, GI reservoir 64 B/px), per view |
 | Radiance cache | 40 B x 2^22 entries = 160 MiB, scene-global (shared by every view) |
 | SVGF history | color/moments/geom + à-trous ping-pong RGBA16F, ×4 channels (DI, DI specular, GI, reflections), per view |
