@@ -1519,8 +1519,12 @@ if ($Suites -contains 'cache') {
         }
     }
 
-    # Cost on the test scenes: GPU span with and without the cache (build per -Config; record) and the cache's own passes.
-    if (Test-Path $TestProject) {
+    # Cost on the test scenes: GPU span with and without the cache (record) and the cache's own passes. Not in Debug: its
+    # CPU takes over a second per Bistro frame, the idle GPU clocks down and the same passes read three times as long.
+    if ($Config -eq 'Debug') {
+        Add-Row 'cache' 'Sponza, Bistro 1080p' 'update + resolve GPU ms' 'n/a' '<=1.0' 'n/a' 'timed with -Config Release only'
+    }
+    elseif (Test-Path $TestProject) {
         $tScenes = Join-Path (Split-Path -Parent $TestProject) 'assets\scenes'
         foreach ($sc in 'Sponza.luth', 'Bistro.luth') {
             $nm = [IO.Path]::GetFileNameWithoutExtension($sc)
