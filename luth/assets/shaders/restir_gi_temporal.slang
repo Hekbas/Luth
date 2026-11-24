@@ -41,7 +41,7 @@ int2 GiGuide(int2 p)
 
 float3 TexelPoint(int2 t)
 {
-    const int2 q = clamp(t, int2(0), int2(ubo.viewportSize) - int2(1));
+    const int2 q = GbufferTexel(t, 1, int2(ubo.viewportSize));   // full-resolution texel: clamps only
     return TexelSurfacePoint(pc.invViewProj, q, u_CurrDepth.Load(int3(q, 0)).r);
 }
 
