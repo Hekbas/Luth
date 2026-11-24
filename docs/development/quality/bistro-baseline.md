@@ -32,6 +32,23 @@ and one-ray glass. Sponza does not change (relMSE 0.006), Dimitrescu by less tha
   mirrored pane read 0.018 instead of 0.72, and one pixel at 1920x1080 raised the image mean by 42%. The means at the
   two resolutions now agree within 0.1%. Closed glass keeps the old rule, because it bends the path.
 
+## Glass layers and emitters behind glass (after v3.30.11)
+
+Panes multiply over the glass behind them, rays from glass keep an emitter's light, and a 2x2 quad shares its diffuse
+rays. 1600x900, after TAA. Flicker is the temporal standard deviation over 24 frames divided by the mean; its "before" already
+has the first two changes.
+
+| | Before | After |
+|---|---|---|
+| Street lantern, luminance / path tracer | 1.20 | 1.00 |
+| Room behind the right window | 1.36 | 1.24 |
+| Whole image | 1.003 | 0.992 |
+| Flicker: lantern glass, dark panes, facade windows | 1.08, 0.25, 0.20 | 0.51, 0.17, 0.10 |
+| GPU frame at 1920x1080, 3 pairs: Bistro, Sponza | 44.9, 23.5 | 44.6, 23.1 |
+
+The path tracer needs `pathTrace.nee=0` next to a textured emitter: light sampling takes the whole texture's mean as the
+emission of every triangle, and the glass around a street lamp reads a quarter of its value (opaque parts about half).
+
 ## GPU cost, ms (4 alternating pairs, spread under 0.7)
 
 | | v3.30.9 | Fixed |

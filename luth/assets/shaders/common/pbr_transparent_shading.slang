@@ -127,6 +127,24 @@ float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, floa
     return L;
 }
 
+// The 2x2 quad's mean of v. Fragments of a quad belong to one triangle, and helper lanes trace like the others, so every
+// lane holds a sample of the same surface.
+float4 QuadMean(float4 v, uint2 px)
+{
+    v += ddx_fine(v) * ((px.x & 1u) != 0u ? -0.5 : 0.5);
+    return v + ddy_fine(v) * ((px.y & 1u) != 0u ? -0.5 : 0.5);
+}
+
+// Sample k of the quad's R2 sequence (Roberts 2018), shifted by a hash of the quad: the four lanes and the frames after
+// each other fill the square evenly, which is what lets TAA average the ray out.
+float2 QuadSequence(uint2 px, uint frame)
+{
+    const uint2 q = px >> 1u;
+    const uint  h = PcgHash(q.x ^ PcgHash(q.y));
+    const uint  k = frame * 4u + (px.x & 1u) + 2u * (px.y & 1u);
+    return float2(h + k * 3242174889u, PcgHash(h) + k * 2447445414u) * exp2(-32.0);
+}
+
 // Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
 float3 TraceSunShadow(float3 worldPos, float3 N)
 {
@@ -165,7 +183,16 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     rf.tangentViewDir = float3(dot(rf.viewDir, T), dot(rf.viewDir, B), dot(rf.viewDir, N));
     MaterialInputs mi = EvalGraphVariant<RasterFetch>(GraphVariant(m.flags), m, uv0, uv1, rf);
     mi.baseColor *= vertexColor;   // per-vertex color modulates albedo (matches the opaque path); white = no-op
-    if (mi.baseColor.a < m.alphaCutoff) discard;
+    // Zero-coverage early out, the same alpha the end of this function returns (glass covers by its transmission).
+    // Sponza's dirt decal spans half the screen and ~7% of its fragments land here.
+    const uint2 px    = uint2(fragCoord.xy);
+    const float cov   = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
+    const bool  cut   = mi.baseColor.a < m.alphaCutoff;
+    const bool  empty = !(mi.transmission > 0.0 && mi.metallic < 1.0)
+                     && (alpha8 ? (saturate(cov) * 255.0 + 0.5 < 1.0) : (cov <= 0.0));
+    // invariant: read before the discards. discard ends its lane, and a quad with an ended lane has no derivatives.
+    const bool  wholeQuad = QuadMean(float4((cut || empty) ? 1.0 : 0.0), px).x == 0.0;
+    if (cut) discard;
     // Closed glass shades from its entering face only: the volume and the far face are folded into that fragment.
     if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) == 0u && !frontFacing) discard;
 
@@ -185,12 +212,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     if (shadeMode == 14u) return float4(mi.metallic.xxx, 1.0);     // Metallic
     if (shadeMode == 15u) return float4(mi.occlusion.xxx, 1.0);    // Occlusion
 
-    // Zero-coverage early out, the same alpha the end of this function returns (glass covers by its transmission).
-    // Sponza's dirt decal spans half the screen and ~7% of its fragments land here.
-    const float cov = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
-    if (!(mi.transmission > 0.0 && mi.metallic < 1.0)
-        && (alpha8 ? (saturate(cov) * 255.0 + 0.5 < 1.0) : (cov <= 0.0)))
-        discard;
+    if (empty) discard;
 
     float3 V  = normalize(ubo.cameraPos - worldPos);
     float3 Lo = float3(0.0);
@@ -217,25 +239,29 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
 
     // The cache replaces the unoccluded sky: diffuse irradiance from one cosine ray, specular from one ray along R
     // (prefiltered sky on a miss). A ray that finds no trusted entry keeps that term's IBL rather than going black.
-    // Only an emitter's own light is certain there. TAA is the only filter of the ray terms.
+    // Only an emitter's own light is certain there. The diffuse ray is shared by its 2x2 quad, then TAA filters both.
     if (CacheFlag(CACHE_TRANSPARENT) && CacheFlag(CACHE_ON))
     {
         // A lobe with zero weight (the diffuse of a metal) has a zero IBL term too, so either ray outcome adds
-        // exactly nothing: skip its ray. The specular ray draws no random numbers, so the skip moves no sample.
-        uint seed = PcgHash(uint(fragCoord.x) ^ PcgHash(uint(fragCoord.y) ^ (ubo.geomTable.z * 2654435761u)));
+        // exactly nothing: skip its ray.
         const float3 face = frontFacing ? normalize(N) : -normalize(N);
-        float pdf, tHit; float3 L, Ls;
+        float tHit;
         const float3 diffW = surf.albedo * (surf.diffuseW * surf.baseScale * mi.occlusion);
-        if (any(diffW != 0.0))
+        // invariant: the lanes of a whole quad take this branch together, or a derivative reads a lane without a sample.
+        const bool lit = any(diffW != 0.0);
+        if (wholeQuad ? QuadMean(float4(lit ? 1.0 : 0.0), px).x > 0.0 : lit)
         {
-            float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
+            float pdf; float3 L;
+            const float3 d = SampleCosHemisphere(face, QuadSequence(px, ubo.geomTable.z), pdf);
             const uint dr = RadianceAlongRay(worldPos, face, d, L, tHit);
-            color += diffW * (dr == RAY_MISS ? SkyRadiance(d) : L);
-            if (dr != RAY_UNKNOWN) color -= ibl.diffuseIBL;
+            float4 E = float4(dr == RAY_MISS ? SkyRadiance(d) : L, dr != RAY_UNKNOWN ? 1.0 : 0.0);
+            if (wholeQuad) E = max(QuadMean(E, px), 0.0);   // rounding next to a bright lane
+            color += diffW * E.rgb - ibl.diffuseIBL * E.a;   // a = the share of the quad's rays that replaces the IBL
         }
         if (any(ibl.envBRDF != 0.0))
         {
             float3 R = reflect(-V, nrm);
+            float3 Ls;
             const uint sr = RadianceAlongRay(worldPos, face, R, Ls, tHit);
             color += (sr == RAY_MISS ? PrefilteredSky(R, mi.roughness) * ubo.iblIntensity : Ls) * ibl.envBRDF;
             if (sr != RAY_UNKNOWN) color -= ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);

@@ -846,7 +846,9 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   with probability `smoothstep(fadeStart, fadeEnd, rough)` (restir_shade's emitter-specular complement keeps an
   emitter's glossy image counted once), and the composite replaces IBL specular at weight 1. Coat and sheen env lobes
   keep IBL, occluded by traced radiance over the prefiltered sky along R. Transparents take diffuse ambient from one
-  cosine ray and specular from one ray along R, both read from the cache. Fog is not a consumer yet.
+  cosine ray and specular from one ray along R, both read from the cache. The four fragments of a 2x2 quad share their
+  diffuse rays (mean by derivatives) and draw them from one R2 sequence that runs on over frames; a quad that loses a
+  fragment to an alpha discard keeps its own rays, because `discard` ends the lane. Fog is not a consumer yet.
 - **Glass in a reflection** (`rt_reflections.slang`, second leg of the trace loop): the hit's own shading plus a
   straight ray behind the glass, cache-shaded with the emission of what it hits; the sky only where that ray escapes.
   An unoccluded sky tap there lit window recesses by the whole sky. Gate: `qa_glass_mirror`. Closed glass is filtered
