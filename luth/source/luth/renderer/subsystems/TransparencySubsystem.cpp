@@ -135,7 +135,8 @@ namespace Luth
         const VkPushConstantRange pcRange{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TransparentPC) };
 
         // Sorted variants mirror GeometrySubsystem's Transparent/Fade arm: GeometryPass attachments
-        // (sceneColor + entityID + depth), depth-test-no-write LESS_OR_EQUAL, standard alpha blend.
+        // (sceneColor + entityID + depth), depth-test-no-write LESS_OR_EQUAL, and the resolve's blend:
+        // colour + background * alpha (SingleShareBlend).
         // OIT store variants drop ALL color attachments (PPLL writes via Set 6 storage) and blending.
         // emptyInput: the skinned variants fetch the deformed buffer by gl_VertexIndex (no bound VB).
         auto makeFactory = [pcRange](BufferLayout layout, bool oitStore, bool emptyInput = false) {
@@ -157,6 +158,8 @@ namespace Luth
                 config.depthTest             = true;
                 config.depthWrite            = false;
                 config.blendEnabled          = !oitStore;
+                config.srcColorBlendFactor   = VK_BLEND_FACTOR_ONE;
+                config.dstColorBlendFactor   = VK_BLEND_FACTOR_SRC_ALPHA;
                 config.pushConstantRanges    = { pcRange };
                 return config;
             };

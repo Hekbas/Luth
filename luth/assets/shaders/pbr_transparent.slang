@@ -1,4 +1,4 @@
-// Sorted transparent forward pass: back-to-front, depth-test-no-write, alpha blend onto sceneColor.
+// Sorted transparent forward pass: back-to-front, depth-test-no-write, blended as colour + sceneColor * alpha.
 // The shaded body lives in pbr_transparent_shading; the PPLL store path consumes the identical helper.
 import globals;
 import pbr_transparent_shading;
@@ -31,6 +31,6 @@ FOut main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Positi
     float3 through;
     const float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1,
                                                  i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, false, through);
-    o.color = SingleAlphaBlend(c, through, fragCoord.xy / ubo.viewportSize);
+    o.color = SingleShareBlend(c, through, fragCoord.xy / ubo.viewportSize);
     return o;
 }

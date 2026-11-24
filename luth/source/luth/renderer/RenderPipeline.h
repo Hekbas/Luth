@@ -189,7 +189,8 @@ namespace Luth
         // OITClear, so no bootstrap clear). nodes: Garlic device-local large-tagged buffer
         // `{count, pad[3], OITNode[W*H*budget]}` with ReSTIR-reservoir lifecycle (reserved tag, freed
         // only on resize / budget change / release). oitLayersCached mirrors volQualityCached so a
-        // runtime budget change reallocates. Resolve set: b0 heads + b1 nodes (single, stable).
+        // runtime budget change reallocates. Resolve set: b0 heads + b1 nodes + b2 refraction
+        // backdrop (single, stable).
         std::shared_ptr<Texture> oitHeads;
         Memory::GPUSubRegion     oitNodes{};
         u32                      oitNodesTag = 0;

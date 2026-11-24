@@ -999,9 +999,11 @@ if ($Suites -contains 'glass') {
     foreach ($name in 'qa_glass_view_pane', 'qa_glass_view_block', 'qa_glass_view_block_tint', 'qa_glass_view_block_fog') {
         $fogged = $name -like '*_fog'; $tol = if ($fogged) { 0.04 } else { 0.02 }
         $exp = [double[]]$gfx.expected.$name; $roi = $gfx.rois.$name; $cv = 0
-        foreach ($mode in 'raster', 'pt') {
+        # One sheet is exact in the sorted mode too.
+        $modes = if ($name -eq 'qa_glass_view_pane') { 'raster', 'sorted', 'pt' } else { 'raster', 'pt' }
+        foreach ($mode in $modes) {
             $f = "$Out\$name.$mode.pfm"
-            $args_ = if ($mode -eq 'raster') { $raster } else { $vpt }
+            $args_ = if ($mode -eq 'raster') { $raster } elseif ($mode -eq 'sorted') { $raster + @('--set', 'transparency.mode=0') } else { $vpt }
             if ($fogged) { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[0,0,0]') }
             $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($name -replace '_fog$', '').luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
             $cv = [math]::Max($cv, $c)
@@ -1093,15 +1095,16 @@ if ($Suites -contains 'glass') {
     # gates every sphere, raster its worst one, also in a lossless fog (albedo 1), which vanishes under that sky too.
     foreach ($name in 'qa_glass_furnace_closed', 'qa_glass_furnace_thin') {
         $keys = @($gfx.rois.$name.PSObject.Properties.Name)
-        foreach ($mode in 'pt', 'raster', 'raster_fog') {
+        foreach ($mode in 'pt', 'raster', 'sorted', 'raster_fog') {
             $f = "$Out\$name.$mode.pfm"
             $args_ = if ($mode -ne 'pt') { @('--set', 'renderMode=0', '--frames', '64') } else { @('--reference', '--frames', '4', '--spp', "$Spp") }
+            if ($mode -eq 'sorted') { $args_ += @('--set', 'transparency.mode=0') }
             if ($mode -eq 'raster_fog') { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[1,1,1]', '--set', 'scene:environment.fog.anisotropy=0') }
             $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
                                 '--env', $uniformEnv) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
             $l = @(Roi-Lum $f @($keys | ForEach-Object { $gfx.rois.$name.$_ -join ',' }))
             if ($mode -ne 'pt') {
-                $tol = if ($mode -eq 'raster') { 0.01 } else { 0.05 }
+                $tol = if ($mode -eq 'raster_fog') { 0.05 } else { 0.01 }
                 $w = ($l | ForEach-Object { [math]::Abs($_.meanLum - 1) } | Measure-Object -Maximum).Maximum
                 Add-Row 'glass' "$name.$mode" 'worst |sphere / sky - 1|' ([math]::Round($w, 4)) "<=$tol" (Status-For $c ($w -le $tol)) (($l | ForEach-Object { '{0:N3}' -f $_.meanLum }) -join ' ')
                 continue

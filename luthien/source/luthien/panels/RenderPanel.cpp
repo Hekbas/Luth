@@ -539,7 +539,7 @@ namespace Luth
 
                     int budget = static_cast<int>(ts.avgLayersBudget);
                     if (UI::Property("OIT Layer Budget (avg)", budget, 1, 16)) ts.avgLayersBudget = static_cast<u32>(budget);
-                    ReallocHint("Node pool = w*h*budget*16 B per view (1080p @ 4 = ~133 MB). Reallocates on change.");
+                    ReallocHint("Node pool = w*h*budget*20 B per view (1080p @ 4 = ~166 MB). Reallocates on change.");
 
                     int resolveK = static_cast<int>(ts.maxResolveK);
                     if (UI::Property("OIT Resolve Layers (K)", resolveK, 1, 16)) ts.maxResolveK = static_cast<u32>(resolveK);

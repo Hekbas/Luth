@@ -10,7 +10,7 @@
 | 3 | LightSSBO (`lights.slang` layout: header + `LocalLightData[]` stable slots, with addresses of the shared `TriLightData[]` and alias table; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + b4-b8 per-view images (RT sun mask, denoised DI / GI / reflections / DI specular; b3 unused) | Per frame: cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views) |
 | 4 | `BoneMatrixBuffer` SSBO (per-entity skinning blocks) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 5 | `GPUObjectData` SSBO — per-draw transforms/IDs for indirect dispatch | Per render stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
-| 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO | b0 rewritten per frame to the integrated atlas (UAB); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound; the sorted pipeline never statically uses them) |
+| 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO + b3 refraction backdrop | b0 rewritten per frame to the integrated atlas (UAB); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound; the sorted pipeline never statically uses them) |
 
 > Sets 2/4/5 and the cull descriptor are rebound per stage to fresh `GPUTaggedPageAllocator` regions. Set 1 bindless slots are written by `UploadContext::DrainPendingBinds` once the texture's upload fence retires; until then the slot is `INVALID_BINDLESS_SLOT` and `BindlessOrNull` keeps shaders on the reserved white slot 0 (`~VKTexture` cancels a pending bind). Set 1 b1 holds 32 samplers, 4 canonical at the front, the rest vended LIFO by `BindSampler` / `UnbindSampler`.
 
@@ -457,7 +457,8 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   In raster a sheet is a coloured multiply over whatever lies behind it, other glass included (`through` of
   `EvalTransparentSurfaceColor`), so stacked panes and bottles behind a window show. Closed glass samples the opaque
   backdrop, so it hides the transparent layers behind it. The sorted mode has one alpha: it passes the smallest channel and
-  takes the rest of the tint from the opaque backdrop, exact for one sheet only. Gate: `qa_glass_stack`.
+  takes the rest of the tint from the opaque backdrop, exact for one sheet only. Gates: `qa_glass_stack`, and the
+  `sorted` rows of `qa_glass_view_pane` and the white furnaces.
   A straight sheet that is not blended keeps a path's direction, so the path tracer pairs light and BSDF sampling
   across it (same pdf, distance from the vertex before the sheet). An emitter behind closed glass or a blended surface
   stays light sampling's alone; seen in a near-mirror that converges very slowly, use `pathTrace.nee=0` there.
@@ -836,7 +837,7 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   panel) neither owns the update nor re-keys the cache.
 - **Emitter partition:** a ray returns emission only from emitters NEE does not sample (`UnsampledEmission`, the
   geometry-table emitter bit); NEE emitters reach hits through the light sample. The transparent pass samples no
-  emitter triangles, so its rays return every emitter, texture included, whether or not the hit has a cache entry
+  emitter triangles, so its rays return every emission, texture included, whether or not the hit has a cache entry
   (only the reflected part then falls back to IBL). Gate: `qa_glass_lamp`.
 - **Consumers.** ReSTIR GI's secondary vertex and reflection hits keep full-BSDF direct light and replace the escape
   ray (`HitIndirectLighting`: environment sample + one BSDF ray, sky on a miss, the cache on a hit). A hit closer than

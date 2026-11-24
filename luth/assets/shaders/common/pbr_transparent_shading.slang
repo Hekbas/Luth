@@ -34,10 +34,10 @@ public static const uint TRANSPARENT_FLAG_FOG = 1u;
 
 static const float TRANSPARENT_PI = 3.14159265358979;
 
-// Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus, for
-// an emitter NEE samples, its emission (the transparent pass samples no emitter triangles, so every emitter counts here).
+// Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus the
+// emission that entry leaves out (emitters NEE samples; the transparent pass samples no emitter triangles itself).
 // t is the hit distance (1e30 on a miss). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN: the entry is absent or untrusted,
-// so L holds the emission alone and the caller supplies the reflected part.
+// so L holds the emission alone, whoever samples it, and the caller supplies the reflected part.
 static const uint RAY_MISS = 0u, RAY_CACHED = 1u, RAY_UNKNOWN = 2u;
 uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
 {
@@ -53,7 +53,7 @@ uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
                                       rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), dir);
     const bool known = CacheQuery(g.pos, g.ng, L);
     if (!known) L = float3(0.0);
-    if (GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
+    if (!known || GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
     {
         GPUMaterialData m = GetMaterial(g.materialSlot);   // stock decode: an emissive graph is not evaluated here
         float3 Le = m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
@@ -191,10 +191,10 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     const bool  empty = !(mi.transmission > 0.0 && mi.metallic < 1.0)
                      && (alpha8 ? (saturate(cov) * 255.0 + 0.5 < 1.0) : (cov <= 0.0));
     // invariant: read before the discards. discard ends its lane, and a quad with an ended lane has no derivatives.
-    const bool  wholeQuad = QuadMean(float4((cut || empty) ? 1.0 : 0.0), px).x == 0.0;
-    if (cut) discard;
     // Closed glass shades from its entering face only: the volume and the far face are folded into that fragment.
-    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) == 0u && !frontFacing) discard;
+    const bool  farFace   = mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) == 0u && !frontFacing;
+    const bool  wholeQuad = QuadMean(float4((cut || empty || farFace) ? 1.0 : 0.0), px).x == 0.0;
+    if (cut || farFace) discard;
 
     float3 nrm = FinishShadingNormal<RasterFetch>(mi, m, uv0, uv1, T, B, N, true, rf);
     if (!frontFacing) nrm = -nrm;
@@ -347,13 +347,14 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     return float4(color, alphaOut);
 }
 
-// The same result for a fixed-function blend (src alpha, 1 - src alpha), which passes one grey share of what lies behind.
-// The tint on top of that share is applied to the opaque backdrop: exact for a single sheet, and layers behind a tinted
-// sheet come out darker than they should. The node list (pbr_oit_store) carries the colour and has no such limit.
-public float4 SingleAlphaBlend(float4 c, float3 through, float2 uv)
+// The same result for one fixed-function blend (src ONE, dst SRC_ALPHA), which passes a single share of what lies behind:
+// the smallest channel. The tint above that share reads the opaque backdrop, exact for a single sheet. Behind a tinted
+// sheet a second layer is too dark itself and filters that backdrop part too little. The node list (pbr_oit_store)
+// carries the colour and has no such limit.
+public float4 SingleShareBlend(float4 c, float3 through, float2 uv)
 {
-    if (all(through == through.xxx)) return c;
-    const float  grey = min(min(through.r, min(through.g, through.b)), 0.999);   // the colour is divided by 1 - grey
-    const float3 C    = c.rgb * c.a + refractionBackdrop.SampleLevel(uv, 0.0).rgb * (through - grey);
-    return float4(C / (1.0 - grey), 1.0 - grey);
+    const float share = min(through.r, min(through.g, through.b));
+    float3 C = c.rgb * c.a;
+    if (any(through != share.xxx)) C += refractionBackdrop.SampleLevel(uv, 0.0).rgb * (through - share);
+    return float4(C, share);
 }
