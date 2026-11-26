@@ -2,6 +2,7 @@
 // (scene grade, AgX, encode; common/color) + grain + dither. Standalone Set 0 (own PostProcessUBO at b2).
 import harness_inject;
 import color;
+import finite;
 
 [[vk::binding(0, 0)]] Sampler2D u_SceneColor;   // HDR
 [[vk::binding(1, 0)]] Sampler2D u_BloomColor;
@@ -15,7 +16,8 @@ struct PostProcessUBO
     uint  frameIndex;
     uint2 viewportSize;
     int   transfer;      // TRANSFER_GAMMA22 | TRANSFER_SRGB
-    float _pad1, _pad2, _pad3;
+    uint  noScrub;       // harness negative control: scene colour keeps NaN/Inf
+    float _pad2, _pad3;
 };
 [[vk::binding(2, 0)]] ConstantBuffer<PostProcessUBO> pp;
 
@@ -51,10 +53,17 @@ float4 main(FIn i) : SV_Target
         color.r = u_SceneColor.Sample(uv + offset).r;
         color.g = u_SceneColor.Sample(uv).g;
         color.b = u_SceneColor.Sample(uv - offset).b;
+        if (pp.noScrub == 0u) color = Finite(color);
     }
     else
     {
-        color = u_SceneColor.Sample(uv).rgb;
+        // A texel load, scrubbed: with TAA off this reads the raw scene colour, filtered when that is smaller.
+        uint w, h; u_SceneColor.GetDimensions(w, h);
+        if (all(uint2(w, h) == pp.viewportSize))
+            color = u_SceneColor.Load(int3(min(int2(uv * float2(w, h)), int2(w, h) - 1), 0)).rgb;
+        else
+            color = u_SceneColor.SampleLevel(uv, 0.0).rgb;
+        if (pp.noScrub == 0u) color = Finite(color);
     }
 
     // Without a bright-pass, bloom is the scattered fraction of a normalised point-spread: lerp, so a

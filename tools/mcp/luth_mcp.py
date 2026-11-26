@@ -64,6 +64,9 @@ TOOLS = {
                  obj({"since": I, "level": S, "channel": S, "limit": I})),
     "validation_count": ("validation.count", "Vulkan validation errors since startup.", obj()),
     "gpu_timers": ("gpu.timers", "Per-pass GPU timings of the latest frame (2-frame latency) and frame time.", obj()),
+    "vram": ("vram", "Device-local VRAM usage, OS budget and VMA-allocated bytes, in MiB.", obj()),
+    "pick": ("pick", "Click-select at scene viewport pixel (x, y) like a mouse click; returns the picked selection.",
+             obj({"x": I, "y": I}, ["x", "y"])),
     "shaders_reload": ("shaders.reload", "Recompile shaders whose library name matches (exact, else substring; omit for all). Returns "
                                          "reloaded/failed names and errors logged meanwhile.",
                        obj({"name": S})),

@@ -2,7 +2,7 @@
 
   python hdr_stats.py <file.hdr> <roi> [<roi> ...]      roi = cx,cy,r (uv centre, radius in image heights,
                                                         the same convention as LuthShot --roi)
-  python hdr_stats.py --compare <test> <ref>           relMSE / max rel err / mean-lum ratio, same
+  python hdr_stats.py --compare <test> <ref>           relMSE / max rel err / mean-lum ratio (.png too), same
                                                         definitions as LuthShot's ImageMetrics (k_RelEps),
                                                         and diffPct, the share of pixels not bit-equal
   python hdr_stats.py --peak <file> <limit>            brightest channel value, and pixels above the limit (or
@@ -33,6 +33,9 @@ def read_pfm(path):
 def read_hdr(path):
     if path.endswith('.pfm'):
         return read_pfm(path)
+    if path.endswith('.png'):   # display-encoded 8-bit, compared as stored (an equality test, not radiometry)
+        from PIL import Image
+        return np.asarray(Image.open(path).convert('RGB'), np.float64) / 255.0
     data = open(path, 'rb').read()
     pos = 0
     while True:   # header lines until the blank line
@@ -80,13 +83,17 @@ def roi_stats(img, roi):
 
 
 def compare(test, ref, eps):
+    # A NaN or Inf texel counts as a large error rather than poisoning the means (the finite-scrub controls).
+    non_finite = int(np.count_nonzero(~np.isfinite(test)) + np.count_nonzero(~np.isfinite(ref)))
+    test = np.nan_to_num(test, nan=1.0e6, posinf=1.0e6, neginf=-1.0e6)
+    ref  = np.nan_to_num(ref,  nan=1.0e6, posinf=1.0e6, neginf=-1.0e6)
     d = test - ref
     rel_mse = float(np.mean(d * d / (ref * ref + eps)))
     w = np.array([0.2126, 0.7152, 0.0722])
     lt, lr = test @ w, ref @ w
     return {"relMSE": rel_mse, "maxRelErr": float(np.max(np.abs(lt - lr) / (lr + eps))),
             "lumRatio": float(lt.mean() / max(lr.mean(), 1e-30)), "refMeanLum": float(lr.mean()),
-            "diffPct": float(100.0 * np.mean((test != ref).any(axis=2)))}
+            "nonFinite": non_finite, "diffPct": float(100.0 * np.mean((test != ref).any(axis=2)))}
 
 
 if __name__ == '__main__':

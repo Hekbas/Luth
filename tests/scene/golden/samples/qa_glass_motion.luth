@@ -1,0 +1,786 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.05000000074505806,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 40.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    1.0,
+                    4.5
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000401"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000006",
+                "meshIndex": 0,
+                "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+            },
+            "parent": "",
+            "tag": "Glass",
+            "transform": {
+                "position": [
+                    -0.75,
+                    1.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.699999988079071,
+                    0.8999999761581421,
+                    0.30000001192092896
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000400"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -2.875,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000410"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -2.625,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000411"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -2.375,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000412"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -2.125,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000413"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -1.875,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000414"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -1.625,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000415"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -1.375,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000416"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -1.125,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000417"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -0.875,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000418"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -0.625,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000419"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -0.375,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-00000000041a"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    -0.125,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-00000000041b"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    0.125,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-00000000041c"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    0.375,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-00000000041d"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    0.625,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-00000000041e"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    0.875,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-00000000041f"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    1.125,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000420"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    1.375,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000421"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    1.625,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000422"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    1.875,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000423"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    2.125,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000424"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    2.375,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000425"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000040",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    2.625,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000426"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9a000000-0000-4000-8000-000000000041",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Bar",
+            "transform": {
+                "position": [
+                    2.875,
+                    1.0,
+                    -2.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.125,
+                    2.0,
+                    1.0
+                ]
+            },
+            "uuid": "9a000000-0000-4000-9000-000000000427"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "fog": {
+            "albedo": [
+                0.8999999761581421,
+                0.8999999761581421,
+                0.8999999761581421
+            ],
+            "anisotropy": 0.6000000238418579,
+            "baseHeight": 0.0,
+            "enabled": false,
+            "extinction": 0.019999999552965164,
+            "falloff": 0.05000000074505806,
+            "height": 100.0
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 0.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

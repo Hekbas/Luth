@@ -475,6 +475,13 @@ for name, lights in history_lights.items():
         ents.append(light(n_ent + k, tag, pos, [0.0, 0.0, 0.0], 'pointLight',
                           {"color": col, "intensity": inten, "range": 12.0})); k += 1
     n_ent += k
+    if name == 'qa_history_a':
+        # Inactive second camera for the active-camera switch gate (--seq-event N:camera:Camera2). Its own UUID
+        # range keeps every later fixture's entity UUIDs unchanged.
+        cam2 = camera(0xF00001, [2.6, 1.4, 3.2], [-7.7, 37.4, 0.0], fov)
+        cam2["tag"] = "Camera2"
+        cam2["active"] = False
+        ents.append(cam2)
     scene(name, n_scene, ents, fog=True); n_scene += 1
     print('scene   ', name)
 

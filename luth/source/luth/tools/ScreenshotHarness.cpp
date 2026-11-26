@@ -266,6 +266,12 @@ namespace Luth
                 return false;
         }
 
+        if (m_Spec.accumulate > 0 && m_AccN < m_Spec.accumulate)
+        {
+            if (!StepAccumulate()) { m_Failed = true; return true; }
+            if (m_AccN < m_Spec.accumulate) return false;
+        }
+
         if (m_Spec.WantsSequence() && !m_SeqDone)
         {
             if (!StepSequence()) { m_Failed = true; return true; }
@@ -549,6 +555,8 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (!ReadHdrTarget(m_HdrLinear, m_HdrW, m_HdrH, m_HdrPreExposure, m_Spec.seqPostTaa)) return false;
+        if (m_Spec.accumulate > 0 && m_AccN >= m_Spec.accumulate && m_AccSum.size() == m_HdrLinear.size())
+            for (size_t i = 0; i < m_HdrLinear.size(); ++i) m_HdrLinear[i] = f32(m_AccSum[i] / f64(m_AccN));
 
         // Clamped-energy share per firefly control (common/clamp_stats.slang): the bias each clamp added.
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -613,6 +621,18 @@ namespace Luth
         return true;
     }
 
+    bool ScreenshotHarness::StepAccumulate()
+    {
+        LH_PROFILE_FUNCTION();
+        std::vector<f32> frame; u32 w = 0, h = 0; f32 pre = 1.0f;
+        if (!ReadHdrTarget(frame, w, h, pre, false)) return false;
+        if (m_AccSum.empty()) m_AccSum.assign(frame.size(), 0.0);
+        if (m_AccSum.size() != frame.size()) { LH_CORE_ERROR("ScreenshotHarness: --accumulate size changed"); return false; }
+        for (size_t i = 0; i < frame.size(); ++i) m_AccSum[i] += frame[i];
+        if (++m_AccN == m_Spec.accumulate) LH_CORE_INFO("ScreenshotHarness: accumulated {} jittered frames", m_AccN);
+        return true;
+    }
+
     void ScreenshotHarness::ApplySequenceEvent(const std::string& kind)
     {
         auto* rs = SystemRegistry::GetSystem<RenderingSystem>();
@@ -638,6 +658,47 @@ namespace Luth
                 for (auto [e, t] : scene->Registry().view<Component::Tag>().each())
                     if (t.Value == tag) { Entity(e, scene).SetActive(enable); ++hits; }
             if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: sequence event '{}' matched no entity", kind);
+        }
+        // teleport:<tag>,x,y,z moves the tagged entities and marks them teleported (Scene::MarkTeleported); warp:<...>
+        // makes the same jump unmarked, the teleport gate's negative control.
+        else if (kind.rfind("teleport:", 0) == 0 || kind.rfind("warp:", 0) == 0)
+        {
+            const std::string args = kind.substr(kind.find(':') + 1);
+            const size_t comma = args.find(',');
+            Vec3 p(0.0f);
+            u32 hits = 0;
+            if (comma != std::string::npos && std::sscanf(args.c_str() + comma + 1, "%f,%f,%f", &p.x, &p.y, &p.z) == 3)
+                if (Scene* scene = SystemRegistry::GetScene())
+                {
+                    const std::string tag = args.substr(0, comma);
+                    for (auto [e, t] : scene->Registry().view<Component::Tag>().each())
+                        if (auto* tr = scene->Registry().try_get<Component::Transform>(e); tr && t.Value == tag)
+                        {
+                            tr->Position = p;
+                            tr->IsDirty  = true;
+                            if (kind[0] == 't') scene->MarkTeleported(e);
+                            ++hits;
+                        }
+                }
+            if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: '{}' expects <tag>,x,y,z naming an entity with a Transform", kind);
+        }
+        // camera:<tag> makes the tagged camera the one the view resolves (every other camera inactive).
+        else if (kind.rfind("camera:", 0) == 0)
+        {
+            const std::string tag = kind.substr(7);
+            u32 hits = 0;
+            if (Scene* scene = SystemRegistry::GetScene())
+            {
+                auto& reg = scene->Registry();
+                for (auto e : reg.view<Component::Camera>())
+                {
+                    const auto* t = reg.try_get<Component::Tag>(e);
+                    const bool match = t && t->Value == tag;
+                    Entity(e, scene).SetActive(match);
+                    hits += match ? 1u : 0u;
+                }
+            }
+            if (hits == 0) LH_CORE_ERROR("ScreenshotHarness: '{}' matched no camera", kind);
         }
         // History events. A camera jump replaces --camera; with a cut it also flags the next frame's camera.
         else if (kind.rfind("cut:", 0) == 0 || kind.rfind("move:", 0) == 0)
@@ -887,26 +948,35 @@ namespace Luth
             auto tex = rs->GetNamedTexture(name);
             if (!tex) { LH_CORE_ERROR("ScreenshotHarness: no named texture '{}'", name); ok = false; continue; }
             const TextureFormat fmt = tex->GetFormat();
-            if (fmt != TextureFormat::RGBA16F && fmt != TextureFormat::RGBA32F)
+            const bool rg16 = (fmt == TextureFormat::RG16F);
+            if (fmt != TextureFormat::RGBA16F && fmt != TextureFormat::RGBA32F && !rg16)
             {
-                LH_CORE_ERROR("ScreenshotHarness: --dump '{}' is not RGBA16F/RGBA32F", name);
+                LH_CORE_ERROR("ScreenshotHarness: --dump '{}' is not RGBA16F/RGBA32F/RG16F", name);
                 ok = false; continue;
             }
-            // Dumpable targets are compute storage images, which end the frame in GENERAL.
-            const u32 bpp = (fmt == TextureFormat::RGBA16F) ? 8u : 16u;
+            // Compute storage images end the frame in GENERAL; the RG16F G-buffer motion is a sampled attachment.
+            const u32 bpp = rg16 ? 4u : (fmt == TextureFormat::RGBA16F) ? 8u : 16u;
+            const VkImageLayout layout = rg16 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
             std::vector<u8> raw; u32 w = 0, h = 0;
-            if (!Readback(tex, bpp, VK_IMAGE_LAYOUT_GENERAL, raw, w, h)) { ok = false; continue; }
+            if (!Readback(tex, bpp, layout, raw, w, h)) { ok = false; continue; }
 
             const size_t comps = size_t(w) * h * 4;
-            std::vector<f32> px(comps);
-            if (bpp == 8) { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < comps; ++i) px[i] = HalfToFloat(s[i]); }
-            else          std::memcpy(px.data(), raw.data(), raw.size());
+            std::vector<f32> px(comps, 0.0f);
+            if (rg16)          { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < size_t(w) * h; ++i) { px[i * 4] = HalfToFloat(s[i * 2]); px[i * 4 + 1] = HalfToFloat(s[i * 2 + 1]); } }
+            else if (bpp == 8) { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < comps; ++i) px[i] = HalfToFloat(s[i]); }
+            else               std::memcpy(px.data(), raw.data(), raw.size());
 
-            f64 mean[4] = {};
-            for (size_t i = 0; i < comps; ++i) mean[i & 3u] += px[i];
+            f64 mean[4] = {}, maxAbs[4] = {};
+            for (size_t i = 0; i < comps; ++i)
+            {
+                mean[i & 3u] += px[i];
+                // NaN must not hide behind max(): count it as infinite so a zero-motion gate fails on it.
+                const f64 a = std::isfinite(px[i]) ? std::abs(f64(px[i])) : 1.0e30;
+                maxAbs[i & 3u] = std::max(maxAbs[i & 3u], a);
+            }
             for (f64& m : mean) m /= f64(size_t(w) * h);
-            LH_CORE_INFO("ScreenshotHarness: dump '{}' {}x{} mean ({:.4f}, {:.4f}, {:.4f}, {:.4f})",
-                         name, w, h, mean[0], mean[1], mean[2], mean[3]);
+            LH_CORE_INFO("ScreenshotHarness: dump '{}' {}x{} mean ({:.4f}, {:.4f}, {:.4f}, {:.4f}) maxAbs ({:.4g}, {:.4g}, {:.4g}, {:.4g})",
+                         name, w, h, mean[0], mean[1], mean[2], mean[3], maxAbs[0], maxAbs[1], maxAbs[2], maxAbs[3]);
 
             if (!path.empty())
             {

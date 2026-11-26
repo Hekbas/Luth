@@ -49,6 +49,22 @@ namespace Luth
         // multi-seed estimator gates average over salts instead of trusting one draw. 0 = the default stream.
         u32  seedSalt      = 0;
 
+        // Sub-pixel jitter for the temporal gates. jitter 0 renders un-jittered (denoiser noise without TAA edge
+        // aliasing); jitterPhases > 0 cycles an N-phase Halton(2,3) even with TAA off (--accumulate); jitterMvControl
+        // drops the previous jitter from the de-jitter so motion vectors keep it: the zero-motion gate's negative control.
+        i32  jitter          = 1;
+        u32  jitterPhases    = 0;
+        bool jitterMvControl = false;
+        bool taaNoClip       = false;   // TAA blends history unclamped: the ghost metric's negative control
+        bool taaHoldTrail    = false;   // TAAU keeps held highlights while the camera moves: the trail gate's negative control
+        bool taaNoHold       = false;   // TAAU holds no highlights: the upscaler energy gate's negative control
+
+        // Finite-scrub gate. injectNonFinite writes a 4x4 block at the view centre into scene colour (the path
+        // tracer's sample in PT mode) every frame: 1 NaN, 2 +Inf, 3 finite zeros (the run a scrubbed NaN must
+        // equal). noScrub turns every scrub off: the negative control, NaN then spreads through TAA and bloom.
+        i32  injectNonFinite = 0;
+        bool noScrub         = false;
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }

@@ -166,9 +166,10 @@ float3 TraceSunShadow(float3 worldPos, float3 N)
 public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, float2 uv0, float2 uv1,
                                           float3 T, float3 B, float3 N, bool frontFacing,
                                           float3 worldPos, float4 fragCoord, float4 vertexColor, bool alpha8,
-                                          out float3 through)
+                                          out float3 through, out float reactive)
 {
-    through = float3(0.0);   // the debug views below are opaque
+    through  = float3(0.0);   // the debug views below are opaque
+    reactive = 1.0;
     // Decode through the shared variant registry so a node-graph material renders its routing here
     // exactly as the RT hit does (material_bindings_rt twin); variant 0 = stock channel decode.
     GPUMaterialData m = GetMaterial(materialIndex);
@@ -288,6 +289,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // opaque mode covers fully.
     float  alphaOut = cov;
     float3 sheet    = float3(0.0);
+    reactive = cov;   // share of the pixel that the motion vectors behind it do not describe
     if (surf.thinSheet)
     {
         // Thin sheet: whatever lies behind is seen straight through (no bend), filtered by the sheet's transmittance
@@ -296,6 +298,15 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         sheet    = surf.sheetT * (tw * surf.baseScale);
         color   -= fog.rgb * sheet;
         alphaOut = lerp(cov, 1.0, tw);
+        // The view through it moves as the motion vectors say; the light the sheet itself gives off does not. Its share
+        // is of the whole pixel, so the opaque scene behind counts, though other layers may cover it.
+        reactive = cov * (1.0 - tw);
+        if (any(emission > 0.0))
+        {
+            const float3 w     = float3(0.2126, 0.7152, 0.0722);
+            const float3 whole = color + refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb * sheet;
+            reactive = cov * saturate(max(1.0 - tw, dot(emission, w) * fog.a / max(dot(whole, w), 1.0e-6)));
+        }
     }
     else if (mi.transmission > 0.0)
     {
@@ -340,6 +351,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
             back *= beer * saturate(mi.baseColor.rgb);   // tinted once per passage
             color        += back * (1.0 - surf.glassR) * (tw * surf.baseScale);
             alphaOut      = lerp(cov, 1.0, tw);   // glass provides its own (refracted) background
+            reactive      = alphaOut;
         }
     }
 

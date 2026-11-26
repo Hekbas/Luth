@@ -6,6 +6,7 @@ Frames frame_NNN.pfm present in both directories are compared from `first` on. r
 mean over pixels of (a - b)^2 / (b^2 + 1e-2), on luminance. Prints JSON: {"frames": [...], "relMSE": [...]}.
 """
 import json
+import math
 import os
 import struct
 import sys
@@ -22,7 +23,8 @@ def read_pfm(path):
         n = w * h * 3
         fmt = ('<' if scale < 0 else '>') + 'f' * n
         data = struct.unpack(fmt, f.read(4 * n))
-    return [0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2] for i in range(0, n, 3)]
+    lum = [0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2] for i in range(0, n, 3)]
+    return [v if math.isfinite(v) else 1.0e6 for v in lum]   # NaN / Inf: a large error, not a poisoned mean
 
 
 def rel_mse(a, b):

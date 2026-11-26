@@ -145,6 +145,13 @@
     0.012
    ]
   },
+  "qa_glass_motion": {
+   "glass": [
+    0.3283,
+    0.5,
+    0.12
+   ]
+  },
   "qa_glass_furnace_closed": {
    "i100_r005": [
     0.2637,

@@ -21,6 +21,7 @@ struct FOut
 {
     [[vk::location(0)]] float4 color    : SV_Target0;
     [[vk::location(1)]] uint   entityID : SV_Target1;
+    [[vk::location(2)]] float4 reactive : SV_Target2;   // R8; the colour blend accumulates 1 - prod(1 - r)
 };
 
 [shader("fragment")]
@@ -28,9 +29,10 @@ FOut main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Positi
 {
     FOut o;
     o.entityID = i.entityID;
-    float3 through;
-    const float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1,
-                                                 i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, false, through);
-    o.color = SingleShareBlend(c, through, fragCoord.xy / ubo.viewportSize);
+    float3 through; float reactive;
+    const float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1, i.T, i.B, i.N, frontFacing,
+                                                 i.worldPos, fragCoord, i.color, false, through, reactive);
+    o.color    = SingleShareBlend(c, through, fragCoord.xy / ubo.viewportSize);
+    o.reactive = float4(reactive, 0.0, 0.0, 1.0 - reactive);
     return o;
 }

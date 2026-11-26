@@ -1,6 +1,7 @@
 // Raster-set material bindings (Set 1 bindless textures, Set 2 material SSBO) + the auto-mip fetch
 // policy + the cutout alpha test for the transparent path's per-fragment shadow ray. Pairs with
 // material.slang. Hand-pinned sets (slang#8063). see arch/rendering-pipeline.md
+import globals;
 import material;
 import visibility;   // IAlphaConfirm (the alpha policy RasterAlphaConfirm implements)
 
@@ -20,7 +21,7 @@ public struct RasterFetch : ITexFetch
     public float3 worldNormal;   // Triplanar blend weights; filled where a graph decodes, else __init identity
     public float3 tangentViewDir; // tangent-space view dir (parallax); __init straight-on = zero parallax
     public __init() { paramBase = 0; texBase = 0; worldPos = float3(0.0); viewDir = float3(0.0, 0.0, 1.0); time = 0.0; ndotv = 1.0; worldNormal = float3(0.0, 0.0, 1.0); tangentViewDir = float3(0.0, 0.0, 1.0); }
-    public float4 Sample(uint index, float2 uv) { return gTextures[NonUniformResourceIndex(index)].Sample(uv); }
+    public float4 Sample(uint index, float2 uv) { return gTextures[NonUniformResourceIndex(index)].SampleBias(uv, ubo.upscaleParams.x); }
     public float4 SampleLod(uint index, float2 uv, float lod) { return gTextures[NonUniformResourceIndex(index)].SampleLevel(uv, lod); }
     public float4 Param(uint slot) { return gMatParams[paramBase + slot]; }
     public uint TexIndex(uint slot) { return gMatTexParams[texBase + slot]; }

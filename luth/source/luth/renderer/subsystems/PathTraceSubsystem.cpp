@@ -35,7 +35,7 @@ namespace Luth
             u32   rrStartDepth;
             u32   reset;             // 1 = ignore the accumulator this frame
             f32   fireflyClamp;
-            f32   pad0;
+            u32   harness;           // finite-scrub gate: harness.injectNonFinite | harness.noScrub << 8
             u32   envReady;          // 1 = IBL prefiltered env bound (else ray-miss returns black)
             u32   nee;               // 1 = next-event estimation (debug off: BSDF sampling only)
             u64   geomTableBDA;      // secondary-hit material fetch (paired with the bound TLAS)
@@ -46,7 +46,7 @@ namespace Luth
 
     bool PathTraceSubsystem::IsEnabled() const
     {
-        return m_Pipeline && m_Pipeline->GetSystem().GetRenderMode() == RenderMode::PathTrace;
+        return m_Pipeline && m_Pipeline->ViewPathTraced();
     }
 
     void PathTraceSubsystem::Init(RenderPipeline& pipeline)
@@ -270,6 +270,10 @@ namespace Luth
         pc.fireflyClamp    = s.fireflyClamp;
         pc.envReady        = m_Pipeline->GetLighting().IsIBLReady() ? 1u : 0u;
         pc.nee             = s.nee ? 1u : 0u;
+        {
+            const auto& hs = HarnessRenderSettings::Get();
+            pc.harness = (static_cast<u32>(hs.injectNonFinite) & 0xFFu) | (hs.noScrub ? 1u << 8 : 0u);
+        }
         // Geometry-table BDA read at preflight, paired with the same m_LastResult that binds Set 0 b6,
         // so the table can't desync from the bound TLAS. Zero before the first real build (all rays miss).
         pc.geomTableBDA    = m_Pipeline->GetRt().GetGeometryTableBDA();

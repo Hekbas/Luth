@@ -146,6 +146,35 @@ namespace Luth
                 std::vector<VkDescriptorSetLayout>{ m_DenoiseDescLayout },
                 std::vector<VkPushConstantRange>{});
         }
+
+        // Temporal layout: [sampler2D spatialAO, linDepth, motion; image2D historyPrev, historyCurr, finalAO].
+        // One set per render parity, written once in WriteView; the history stays GENERAL (storage) like SVGF's.
+        {
+            VkDescriptorSetLayoutBinding bindings[6]{};
+            for (u32 b = 0; b < 6; ++b)
+            {
+                bindings[b].binding         = b;
+                bindings[b].descriptorType  = b < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                bindings[b].descriptorCount = 1;
+                bindings[b].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo layoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+            layoutCI.bindingCount = 6;
+            layoutCI.pBindings    = bindings;
+            vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &m_TemporalDescLayout);
+
+            if (auto sh = ShaderLibrary::LoadEngine("shaders/gtao_temporal.slang"))
+                m_TemporalSpv = sh->GetSpirV();
+            if (m_TemporalSpv.empty())
+            {
+                LH_LOG(Renderer, error, "GTAOSubsystem: failed to load gtao_temporal.slang!");
+                return;
+            }
+            m_TemporalPipeline = std::make_unique<VKComputePipeline>(
+                m_TemporalSpv,
+                std::vector<VkDescriptorSetLayout>{ m_TemporalDescLayout },
+                std::vector<VkPushConstantRange>{ { VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 } });
+        }
     }
 
     void GTAOSubsystem::Shutdown()
@@ -155,14 +184,17 @@ namespace Luth
         m_PrefilterPipeline.reset();
         m_MainPipeline.reset();
         m_DenoisePipeline.reset();
+        m_TemporalPipeline.reset();
         if (m_Sampler)             vkDestroySampler(device, m_Sampler, nullptr);
         if (m_PrefilterDescLayout) vkDestroyDescriptorSetLayout(device, m_PrefilterDescLayout, nullptr);
         if (m_MainDescLayout)      vkDestroyDescriptorSetLayout(device, m_MainDescLayout, nullptr);
         if (m_DenoiseDescLayout)   vkDestroyDescriptorSetLayout(device, m_DenoiseDescLayout, nullptr);
+        if (m_TemporalDescLayout)  vkDestroyDescriptorSetLayout(device, m_TemporalDescLayout, nullptr);
         m_Sampler             = VK_NULL_HANDLE;
         m_PrefilterDescLayout = VK_NULL_HANDLE;
         m_MainDescLayout      = VK_NULL_HANDLE;
         m_DenoiseDescLayout   = VK_NULL_HANDLE;
+        m_TemporalDescLayout  = VK_NULL_HANDLE;
     }
 
     bool GTAOSubsystem::OnShaderReloaded(const std::string& name, const std::vector<u32>& spv)
@@ -200,6 +232,15 @@ namespace Luth
             m_DenoisePipeline = std::make_unique<VKComputePipeline>(m_DenoiseSpv,
                 std::vector<VkDescriptorSetLayout>{ m_DenoiseDescLayout },
                 std::vector<VkPushConstantRange>{});
+            return true;
+        }
+        if (name == "gtao_temporal.slang" && m_TemporalDescLayout)
+        {
+            m_TemporalSpv = spv;
+            deferComp(m_TemporalPipeline);
+            m_TemporalPipeline = std::make_unique<VKComputePipeline>(m_TemporalSpv,
+                std::vector<VkDescriptorSetLayout>{ m_TemporalDescLayout },
+                std::vector<VkPushConstantRange>{ { VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 } });
             return true;
         }
         return false;
@@ -289,6 +330,7 @@ namespace Luth
         auto vkSceneDepth = std::static_pointer_cast<VKTexture>(targets.GetSceneDepth());
         auto vkLinDepth   = std::static_pointer_cast<VKTexture>(vr.gtaoLinearDepth);
         auto vkRawAO      = std::static_pointer_cast<VKTexture>(vr.gtaoRawAO);
+        auto vkSpatialAO  = std::static_pointer_cast<VKTexture>(vr.gtaoSpatial);
         auto vkFinalAO    = std::static_pointer_cast<VKTexture>(vr.gtaoFinal);
 
         VkDescriptorImageInfo sceneDepthInfo{};
@@ -350,9 +392,9 @@ namespace Luth
         rawAOSampledInfo.sampler     = m_Sampler;
         rawAOSampledInfo.imageView   = vkRawAO->GetImageView();
         rawAOSampledInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkDescriptorImageInfo finalAOStorageInfo{};
-        finalAOStorageInfo.imageView   = vkFinalAO->GetImageView();
-        finalAOStorageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkDescriptorImageInfo spatialAOStorageInfo{};
+        spatialAOStorageInfo.imageView   = vkSpatialAO->GetImageView();
+        spatialAOStorageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
         VkWriteDescriptorSet denoiseWrites[3]{};
         denoiseWrites[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -372,8 +414,35 @@ namespace Luth
         denoiseWrites[2].dstBinding      = 2;
         denoiseWrites[2].descriptorCount = 1;
         denoiseWrites[2].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        denoiseWrites[2].pImageInfo      = &finalAOStorageInfo;
+        denoiseWrites[2].pImageInfo      = &spatialAOStorageInfo;
         vkUpdateDescriptorSets(device, 3, denoiseWrites, 0, nullptr);
+
+        if (vr.gtaoTemporalDescSet[0] == VK_NULL_HANDLE || !vr.gtaoHistory[0] || !targets.GetSlimMotion()) return;
+        auto sampled = [&](const std::shared_ptr<Texture>& t) {
+            return VkDescriptorImageInfo{ m_Sampler, std::static_pointer_cast<VKTexture>(t)->GetImageView(),
+                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        };
+        auto storage = [&](const std::shared_ptr<Texture>& t) {
+            return VkDescriptorImageInfo{ VK_NULL_HANDLE, std::static_pointer_cast<VKTexture>(t)->GetImageView(),
+                                          VK_IMAGE_LAYOUT_GENERAL };
+        };
+        for (u32 p = 0; p < 2; ++p)
+        {
+            const VkDescriptorImageInfo infos[6] = {
+                sampled(vr.gtaoSpatial), linDepthSampledInfo, sampled(targets.GetSlimMotion()),
+                storage(vr.gtaoHistory[p ^ 1u]), storage(vr.gtaoHistory[p]), storage(vr.gtaoFinal) };
+            VkWriteDescriptorSet writes[6]{};
+            for (u32 b = 0; b < 6; ++b)
+            {
+                writes[b] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                writes[b].dstSet          = vr.gtaoTemporalDescSet[p];
+                writes[b].dstBinding      = b;
+                writes[b].descriptorCount = 1;
+                writes[b].descriptorType  = b < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                writes[b].pImageInfo      = &infos[b];
+            }
+            vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
+        }
     }
 
     namespace {
@@ -563,12 +632,12 @@ namespace Luth
 
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
                 RG::TextureDesc desc;
-                desc.name   = "GTAOFinal";
-                desc.width  = vr->gtaoFinal->GetWidth();
-                desc.height = vr->gtaoFinal->GetHeight();
+                desc.name   = "GTAOSpatial";
+                desc.width  = vr->gtaoSpatial->GetWidth();
+                desc.height = vr->gtaoSpatial->GetHeight();
                 desc.format = RG::TextureFormat::R8_Unorm;
 
-                auto vkFinal = std::static_pointer_cast<VKTexture>(vr->gtaoFinal);
+                auto vkFinal = std::static_pointer_cast<VKTexture>(vr->gtaoSpatial);
                 data.finalAO = rg.ImportResource(desc,
                     (void*)vkFinal->GetImage(), (void*)vkFinal->GetImageView(),
                     RG::ResourceState::Undefined);
@@ -582,7 +651,7 @@ namespace Luth
                 auto& sys = m_Pipeline->GetSystem();
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
 
-                sys.GetFrameDebugger().BeginCapturePass(ctx.passIndex, "GTAODenoise", "GTAOFinal", false,
+                sys.GetFrameDebugger().BeginCapturePass(ctx.passIndex, "GTAODenoise", "GTAOSpatial", false,
                     { "gtao_denoise", 0, 0, VK_POLYGON_MODE_FILL, false, false, false, false });
 
                 if (!m_DenoisePipeline || vr->gtaoDenoiseDescSet == VK_NULL_HANDLE)
@@ -595,13 +664,82 @@ namespace Luth
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_DenoisePipeline->GetLayout(), 0, 1, &vr->gtaoDenoiseDescSet, 0, nullptr);
 
-                const u32 halfW = vr->gtaoFinal->GetWidth();
-                const u32 halfH = vr->gtaoFinal->GetHeight();
+                const u32 halfW = vr->gtaoSpatial->GetWidth();
+                const u32 halfH = vr->gtaoSpatial->GetHeight();
                 const u32 groupX = (halfW + 7) / 8;
                 const u32 groupY = (halfH + 7) / 8;
                 vkCmdDispatch(cmd, groupX, groupY, 1);
 
                 sys.GetFrameDebugger().CaptureComputeDispatch("GTAODenoise", "gtao_denoise", groupX, groupY, 1);
+                sys.GetFrameDebugger().EndCapturePass();
+            });
+        return outputHandle;
+    }
+
+    RG::ResourceHandle GTAOSubsystem::AddTemporalPass(RG::RenderGraph& rg, RG::ResourceHandle spatialAO,
+                                                      RG::ResourceHandle linearDepth, RG::ResourceHandle motion)
+    {
+        LH_PROFILE_FUNCTION();
+        ViewResources* vr = m_Pipeline->GetCurrentViewResources();
+        if (!vr || !vr->gtaoHistory[0] || !motion.IsValid()) return spatialAO;
+
+        // Graph setup runs on the render stage: the history contract is consulted here, never in the execute lambda.
+        struct TemporalPC { u32 historyValid; f32 maxSamples; f32 depthTolerance; f32 _pad0; };
+        static_assert(sizeof(TemporalPC) == 16, "TemporalPC must match gtao_temporal.slang");
+        const bool valid = vr->history.Valid(HistoryChannel::Gtao);
+        vr->history.Written(HistoryChannel::Gtao);
+        TemporalPC pc{};
+        pc.historyValid   = (valid && m_Pipeline->GetSystem().GetPostProcessSettings().gtao.temporal) ? 1u : 0u;
+        pc.maxSamples     = 16.0f;
+        pc.depthTolerance = 0.05f;
+        const u32 parity  = vr->history.Parity();
+
+        struct GTAOTemporalData { RG::ResourceHandle spatial, depth, motion, history, finalAO; };
+        RG::ResourceHandle outputHandle;
+        rg.AddComputePass<GTAOTemporalData>("GTAOTemporal", RG::QueueFamily::AsyncCompute,
+            [&](GTAOTemporalData& data, RG::RenderPassBuilder& builder)
+            {
+                data.spatial = builder.ReadStorageImage(spatialAO);
+                data.depth   = builder.ReadStorageImage(linearDepth);
+                data.motion  = builder.ReadStorageImage(motion);
+
+                auto import = [&](const std::shared_ptr<Texture>& t, const char* name, RG::TextureFormat fmt) {
+                    auto vk = std::static_pointer_cast<VKTexture>(t);
+                    RG::TextureDesc desc;
+                    desc.name   = name;
+                    desc.width  = vk->GetWidth();
+                    desc.height = vk->GetHeight();
+                    desc.format = fmt;
+                    return builder.WriteStorageImage(rg.ImportResource(desc, (void*)vk->GetImage(),
+                        (void*)vk->GetImageView(), RG::ResourceState::Undefined));
+                };
+                data.history = import(vr->gtaoHistory[parity], "GTAOHistoryCurr", RG::TextureFormat::RGBA16_Float);
+                data.finalAO = import(vr->gtaoFinal, "GTAOFinal", RG::TextureFormat::R8_Unorm);
+                outputHandle = data.finalAO;
+            },
+            [this, pc, parity](GTAOTemporalData&, RG::RenderPassContext& ctx)
+            {
+                VkCommandBuffer cmd = ctx.commandBuffer;
+                auto& sys = m_Pipeline->GetSystem();
+                ViewResources* v = m_Pipeline->GetCurrentViewResources();
+
+                sys.GetFrameDebugger().BeginCapturePass(ctx.passIndex, "GTAOTemporal", "GTAOFinal", false,
+                    { "gtao_temporal", 0, 0, VK_POLYGON_MODE_FILL, false, false, false, false });
+                if (!m_TemporalPipeline || v->gtaoTemporalDescSet[parity] == VK_NULL_HANDLE)
+                {
+                    sys.GetFrameDebugger().EndCapturePass();
+                    return;
+                }
+                m_TemporalPipeline->Bind(cmd);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    m_TemporalPipeline->GetLayout(), 0, 1, &v->gtaoTemporalDescSet[parity], 0, nullptr);
+                vkCmdPushConstants(cmd, m_TemporalPipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+
+                const u32 groupX = (v->gtaoFinal->GetWidth() + 7) / 8;
+                const u32 groupY = (v->gtaoFinal->GetHeight() + 7) / 8;
+                vkCmdDispatch(cmd, groupX, groupY, 1);
+
+                sys.GetFrameDebugger().CaptureComputeDispatch("GTAOTemporal", "gtao_temporal", groupX, groupY, 1);
                 sys.GetFrameDebugger().EndCapturePass();
             });
         return outputHandle;

@@ -36,11 +36,15 @@ namespace Luth
         RG::ResourceHandle AddPrefilterPass(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth);
         RG::ResourceHandle AddMainPass(RG::RenderGraph& rg, RG::ResourceHandle linearDepth);
         RG::ResourceHandle AddDenoisePass(RG::RenderGraph& rg, RG::ResourceHandle rawAO, RG::ResourceHandle linearDepth);
+        // Reprojected accumulation of the spatial AO into gtaoFinal (gtao.temporal; off passes the spatial AO through).
+        RG::ResourceHandle AddTemporalPass(RG::RenderGraph& rg, RG::ResourceHandle spatialAO, RG::ResourceHandle linearDepth,
+                                           RG::ResourceHandle motion);
 
         VkSampler             GetSampler()        const { return m_Sampler; }
         VkDescriptorSetLayout GetPrefilterLayout()const { return m_PrefilterDescLayout; }
         VkDescriptorSetLayout GetMainLayout()     const { return m_MainDescLayout; }
         VkDescriptorSetLayout GetDenoiseLayout()  const { return m_DenoiseDescLayout; }
+        VkDescriptorSetLayout GetTemporalLayout() const { return m_TemporalDescLayout; }
 
     private:
         RenderPipeline* m_Pipeline = nullptr;
@@ -48,14 +52,17 @@ namespace Luth
         std::unique_ptr<VKComputePipeline> m_PrefilterPipeline;
         std::unique_ptr<VKComputePipeline> m_MainPipeline;
         std::unique_ptr<VKComputePipeline> m_DenoisePipeline;
+        std::unique_ptr<VKComputePipeline> m_TemporalPipeline;
 
         VkSampler             m_Sampler             = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_PrefilterDescLayout = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_MainDescLayout      = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_DenoiseDescLayout   = VK_NULL_HANDLE;
+        VkDescriptorSetLayout m_TemporalDescLayout  = VK_NULL_HANDLE;
 
         std::vector<u32> m_PrefilterSpv;
         std::vector<u32> m_MainSpv;
         std::vector<u32> m_DenoiseSpv;
+        std::vector<u32> m_TemporalSpv;
     };
 }

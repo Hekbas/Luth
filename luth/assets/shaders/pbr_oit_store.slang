@@ -1,6 +1,6 @@
 // PPLL store: shades each transparent fragment once (the shared body) and pushes the result onto the
-// pixel's linked list. No color attachments; depth-test-no-write against the opaque depth. oit_resolve
-// sorts + composites next. see arch/rendering-pipeline.md
+// pixel's linked list; depth-test-no-write against the opaque depth. oit_resolve sorts + composites next.
+// The reactive mask is the one attachment: its blend is a product, so the order does not matter. see arch/rendering-pipeline.md
 import globals;
 import pbr_transparent_shading;
 import oit_common;
@@ -27,15 +27,16 @@ struct VIn   // matches pbr.vert
 // Depth test BEFORE the shader so occluded fragments never shade or store (legal; no depth writes here).
 [shader("fragment")]
 [earlydepthstencil]
-void main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Position)
+float4 main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Position) : SV_Target0
 {
-    float3 through;
-    float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1,
-                                           i.T, i.B, i.N, frontFacing, i.worldPos, fragCoord, i.color, true, through);
+    float3 through; float reactive;
+    float4 c = EvalTransparentSurfaceColor(i.materialIndex, i.shadeMode, i.uv0, i.uv1, i.T, i.B, i.N, frontFacing,
+                                           i.worldPos, fragCoord, i.color, true, through, reactive);
+    const float4 mask = float4(1.0, 0.0, 0.0, reactive);
 
     uint idx;
     oitNodes.InterlockedAdd(0u, 1u, idx);   // atomic count++ at byte offset 0
-    if (idx >= pc.nodeCapacity) return;      // pool exhausted: fragment dropped
+    if (idx >= pc.nodeCapacity) return mask;   // pool exhausted: fragment dropped
 
     uint prev;
     InterlockedExchange(oitHeads[int2(fragCoord.xy)], idx, prev);   // publish as the new head
@@ -45,4 +46,5 @@ void main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Positi
     oitNodes.Store(base + 8u,  OitPackDepthAlpha(fragCoord.z, c.a));
     oitNodes.Store(base + 12u, i.entityID);
     oitNodes.Store(base + 16u, prev);
+    return mask;
 }

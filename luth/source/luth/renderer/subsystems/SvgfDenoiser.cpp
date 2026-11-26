@@ -139,7 +139,7 @@ namespace Luth
 
     bool SvgfDenoiser::IsEnabled() const
     {
-        return m_Pipeline && Settings().enabled;
+        return m_Pipeline && Settings().enabled && m_Pipeline->ViewFull();
     }
 
     void SvgfDenoiser::Init(RenderPipeline& pipeline)
