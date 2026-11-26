@@ -240,10 +240,11 @@ Khronos sample models (`samples/assets/models/khronos`, CC-BY / CC0, `ATTRIBUTIO
 factor x metal-rough map (a factor-0 probe zeroes the metallic debug view), tangent handedness (mirrored-UV tile
 gradients), per-axis samplers, IOR and `KHR_materials_specular`, clearcoat, the emissive-strength ladder and the
 alpha-cutoff edge in both tiers. `qa_blend_coverage` (make_blend_fixtures.py) is the closed form for blending: a black
-panel of alpha a passes 1 - a of an emissive backdrop, raster and path tracer alike.
+panel of alpha a passes 1 - a of an emissive backdrop, raster and path tracer alike. `qa_uv_set` (make_uv_set_fixture.py)
+reads one emissive map through UV0 and through UV1; both quads must glow alike.
 
 Seven more boards run in both tiers under the uniform environment alone: mirrored instances (`NegativeScaleTest`),
-vertex colour, texture encoding, `specularFactor` 0, thin-walled and IOR 1 spheres, the base-colour tint of closed glass
+vertex colour, texture encoding, `specularFactor` 0, a specular colour of 25 (F0 = 1), thin-walled and IOR 1 spheres, the base-colour tint of closed glass
 and Beer-Lambert over block size and node scale. Each gate is a ratio on the board itself or the furnace bound (nothing
 passive exceeds the sky), so none needs another renderer. Rows that fail document open engine bugs.
 

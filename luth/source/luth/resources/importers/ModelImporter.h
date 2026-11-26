@@ -90,6 +90,7 @@ namespace Luth
     public:
         bool Import(const std::filesystem::path& source, const std::filesystem::path& destination) override;
         bool WritesSourceAssets() const override { return true; }
+        u32  Version() const override { return 2; }   // 2: small-scale node transforms, winding of mirrored baked meshes
 
         // Returns the report from the most recent Import() call (thread-safe read after import completes)
         static ImportReport GetLastImportReport();

@@ -33,7 +33,7 @@ namespace Luth
                 case MapType::Metalness:
                 case MapType::Roughness: return "fetch.Sample(m.metalRoughIndex, SelectUV(m.flags, UV_SHIFT_METALROUGH, uv0, uv1))";
                 case MapType::Occlusion: return "fetch.Sample(m.occlusionIndex, SelectUV(m.flags, UV_SHIFT_OCCLUSION, uv0, uv1))";
-                case MapType::Emissive:  return "fetch.Sample(m.emissiveIndex, uv0)";
+                case MapType::Emissive:  return "fetch.Sample(m.emissiveIndex, SelectUV(m.flags, UV_SHIFT_EMISSIVE, uv0, uv1))";
                 case MapType::Height:    return "fetch.Sample(m.heightIndex, uv0)";
                 case MapType::Thickness: return "fetch.Sample(m.thicknessIndex, uv0)";
                 case MapType::Subsurface: return "fetch.Sample(m.subsurfaceIndex, uv0)";

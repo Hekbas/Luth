@@ -48,13 +48,11 @@ namespace Luth
 {
     namespace
     {
-        // Translation and rotation of a TRS matrix. Not DecomposeTransform: that conjugates the quaternion (see
-        // ModelImporter's note), and physics consumes the rotation itself.
+        // Translation and rotation of a TRS matrix.
         void DecomposeTR(const Mat4& m, Vec3& pos, Quat& rot)
         {
-            Vec3 scale, skew;
-            Vec4 perspective;
-            Math::Decompose(m, scale, rot, pos, skew, perspective);
+            Vec3 scale;
+            DecomposeTransform(m, pos, rot, scale);
         }
 
         // The pose an entity's Transform authors in world space: its TRS under the parent's world matrix (from the
