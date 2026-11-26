@@ -46,7 +46,7 @@ iteration against a warm editor.
 | 1 | Capture, benchmark write or scene load failed, a bad `--set` key, or a request refused at startup |
 | 2 | Errors were logged (needs `--log`) |
 | 3 | Vulkan validation errors (`VulkanContext::ValidationErrorCount`): the run's numbers are void |
-| 4 | Crash: assert, abort or unhandled exception (`CrashHandler::FatalExitCode`) |
+| 4 | Crash: assert, abort or unhandled exception (`CrashHandler::FatalExitCode`). The log also gives the commit memory left: near zero means the machine ran out, not that the faulting code is wrong |
 | 5 | The scene names assets that do not exist or cannot be loaded (see [scene-ecs.md](scene-ecs.md) "Asset links"): void, raster and path tracer miss the same surfaces |
 
 Validation errors are counted after `Close`, so teardown errors count. Code 1 wins over 3, 3 over 5, and 5
