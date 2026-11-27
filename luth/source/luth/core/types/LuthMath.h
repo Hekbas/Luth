@@ -100,6 +100,7 @@ namespace Luth::Math
     // ---- Linear algebra ----
     template<class T> inline T    Inverse(const T& v)                                   { return glm::inverse(v); }
     template<class T> inline T    Transpose(const T& v)                                 { return glm::transpose(v); }
+    template<class T> inline f32  Determinant(const T& v)                               { return glm::determinant(v); }
     template<class T> inline T    Normalize(const T& v)                                 { return glm::normalize(v); }
     // GPU bit packings (x in the low 16 bits, the shader-side f16tof32 / snorm16 unpack order).
     inline u32  PackHalf2x16(const Vec2& v)                                             { return glm::packHalf2x16(v); }
@@ -124,7 +125,46 @@ namespace Luth::Math
     inline bool Decompose(const Mat4& m, Vec3& scale, Quat& rotation, Vec3& translation,
                           Vec3& skew, Vec4& perspective)
     {
-        return glm::decompose(m, scale, rotation, translation, skew, perspective);
+        if (glm::decompose(m, scale, rotation, translation, skew, perspective)) return true;
+
+        // invariant: glm calls |det| < 1.2e-7 singular (a uniform scale under 0.0049) and writes no output. Unit axes
+        // pass its test and the axis lengths multiply back exactly. A zero axis takes the free direction nearest its own
+        // world axis, so a flattened matrix gains no rotation.
+        Mat4 unit(1.0f);
+        Vec3 len;
+        for (int i = 0; i < 3; ++i)
+        {
+            len[i]  = Length(Vec3(m[i]));
+            unit[i] = Vec4(len[i] > 0.0f ? Vec3(m[i]) / len[i] : Vec3(0.0f), 0.0f);
+        }
+        unit[3] = Vec4(Vec3(m[3]), 1.0f);
+        for (int i = 0; i < 3; ++i)
+        {
+            if (len[i] > 0.0f) continue;
+            const Vec3 a(unit[(i + 1) % 3]), b(unit[(i + 2) % 3]);
+            const bool hasA = Length2(a) > 0.0f, hasB = Length2(b) > 0.0f;
+            Vec3 fill(0.0f);
+            if (hasA && hasB) fill = Cross(a, b);
+            else
+            {
+                const Vec3 known = hasA ? a : b;   // zero when all three axes are
+                for (int k = 0; k < 3 && Length2(fill) < 0.25f; ++k)
+                {
+                    Vec3 e(0.0f);
+                    e[(i + k) % 3] = 1.0f;
+                    fill = e - Dot(e, known) * known;
+                }
+            }
+            if (Length2(fill) > 0.0f) unit[i] = Vec4(Normalize(fill), 0.0f);
+        }
+        const bool ok = glm::decompose(unit, scale, rotation, translation, skew, perspective);
+        if (!ok)   // parallel axes: no rotation to recover
+        {
+            scale = Vec3(1.0f); rotation = Quat(1.0f, 0.0f, 0.0f, 0.0f); translation = Vec3(m[3]);
+            skew = Vec3(0.0f); perspective = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+        scale *= len;
+        return ok;
     }
 
     // ---- Angle conversions ----
@@ -221,6 +261,7 @@ namespace Luth
         return t * r * s;
     }
 
+    // Inverse of ComposeTransform; shear is dropped.
     inline void DecomposeTransform(
         const Mat4& transform,
         Vec3& translation,
@@ -229,8 +270,7 @@ namespace Luth
     {
         Vec3 skew;
         Vec4 perspective;
-        glm::decompose(transform, scale, rotation, translation, skew, perspective);
-        rotation = glm::conjugate(rotation);
+        Math::Decompose(transform, scale, rotation, translation, skew, perspective);
     }
 
     // ---- Axis-Aligned Bounding Box ----

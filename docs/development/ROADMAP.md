@@ -181,6 +181,7 @@
 | v3.30.10 | `glass-reflections` | Reflections trace on behind glass instead of adding open sky, path tracer shares light and BSDF sampling across thin sheets, mirror gate for pane and slab, Bistro re-measured on the repaired project (image error after TAA 0.198 to 0.081) | 2026-12-12 |
 | v3.30.11 | `harness-hygiene` | Quality gates void a lost run instead of passing or dying, a harness request without an output is refused, the culling gate tells a depth tie from missing geometry, fixtures ignore the project's saved render settings (`--default-settings`), gate self-tests without a GPU | 2026-12-13 |
 | v3.31.0 | `internal-resolution` (#203, A-C) | Internal and output extents with Quality, Balanced and Performance presets, in-house jittered TAAU as the default resolve, reactive mask, temporal GTAO, NaN scrub and teleport resets, one full-feature view with a Reduced badge, post-upscale and moving-camera gates | 2026-12-13 |
+| v3.31.1 | `slang-boot-crash` | A shader compile is refused with an error when the machine is out of commit memory (Slang writes through failed allocations and crashed at boot), fatal exits log commit memory | 2026-12-13 |
 
 ---
 

@@ -6,20 +6,63 @@
 #include <slang/slang.h>
 #include <slang/slang-com-ptr.h>
 #include <slang/slang-tag-version.h>
+#include <atomic>
 #include <fstream>
 #include <mutex>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace Luth
 {
     namespace
     {
+        // invariant: no Slang call without this much commit left per compile in flight. Slang writes through failed
+        // allocations, which crashes deep in its core module load. The engine shaders peak at 245 MB.
+        constexpr size_t k_CompileCommit = 256ull << 20;
+        std::atomic<u32> s_Compiling{ 0 };
+
+        // A real commit, not a query of the free amount: only that makes Windows grow the page file.
+        bool CanCommit(size_t bytes)
+        {
+        #ifdef _WIN32
+            void* probe = ::VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (!probe) return false;
+            ::VirtualFree(probe, 0, MEM_RELEASE);
+        #endif
+            return true;
+        }
+
+        // One compile's session. InFlight sizes the probe, so workers starting together do not count the same memory twice.
+        struct GlobalSession
+        {
+            Slang::ComPtr<slang::IGlobalSession> Ptr;
+            const u32                            InFlight = s_Compiling.fetch_add(1) + 1;
+
+            GlobalSession() = default;
+            GlobalSession(const GlobalSession&) = delete;
+            GlobalSession& operator=(const GlobalSession&) = delete;
+            ~GlobalSession()
+            {
+                Ptr = nullptr;
+                s_Compiling.fetch_sub(1);
+            }
+        };
+
         // invariant: a FRESH global session per compile, never shared. slang::IGlobalSession is not safe for
         // concurrent module loading; the asset pipeline compiles .slang on multiple threads, so a shared
         // session races (key-already-exists corruption + crashes). Per-compile isolation is the lock-free fix
         // (no worker-thread OS-sync blocking; see arch/fiber-system.md). createGlobalSession is thread-safe.
-        bool CreateGlobal(Slang::ComPtr<slang::IGlobalSession>& out)
+        bool CreateGlobal(GlobalSession& out)
         {
-            if (SLANG_FAILED(slang::createGlobalSession(out.writeRef())) || !out)
+            if (!CanCommit(out.InFlight * k_CompileCommit))
+            {
+                LH_LOG(Shaders, error, "Slang: out of commit memory, {} MB needed for {} compiles in flight - not compiling",
+                              (out.InFlight * k_CompileCommit) >> 20, out.InFlight);
+                return false;
+            }
+            if (SLANG_FAILED(slang::createGlobalSession(out.Ptr.writeRef())) || !out.Ptr)
             {
                 LH_LOG(Shaders, error, "Slang: createGlobalSession failed - prebuilt DLLs missing or core module not found");
                 return false;
@@ -148,7 +191,7 @@ namespace Luth
         // nullptr on failure (already logged). Keeps the three public entry points from triplicating it.
         // outGlobal is created here and must outlive outSession (the caller keeps both alive).
         slang::IModule* PrepareModule(const fs::path& src,
-                                      Slang::ComPtr<slang::IGlobalSession>& outGlobal,
+                                      GlobalSession& outGlobal,
                                       Slang::ComPtr<slang::ISession>& outSession,
                                       bool projectModules = true)
         {
@@ -161,7 +204,7 @@ namespace Luth
                 LH_LOG(Shaders, error, "SlangCompiler: cannot read source '{}'", src.string());
                 return nullptr;
             }
-            if (!MakeSession(outGlobal.get(), src.parent_path(), projectModules, outSession))
+            if (!MakeSession(outGlobal.Ptr.get(), src.parent_path(), projectModules, outSession))
             {
                 LH_LOG(Shaders, error, "SlangCompiler: createSession failed for '{}'", src.string());
                 return nullptr;
@@ -178,14 +221,14 @@ namespace Luth
 
     bool SlangCompiler::Available()
     {
-        Slang::ComPtr<slang::IGlobalSession> g;
+        GlobalSession g;
         return CreateGlobal(g);
     }
 
     std::vector<u32> SlangCompiler::Compile(const fs::path& sourcePath, const char* entryPoint, ShaderStage stage)
     {
         LH_PROFILE_FUNCTION();
-        Slang::ComPtr<slang::IGlobalSession> global;   // must outlive `session` below
+        GlobalSession global;   // must outlive `session` below
         Slang::ComPtr<slang::ISession> session;
         slang::IModule* module = PrepareModule(sourcePath, global, session);
         if (!module) return {};
@@ -244,7 +287,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         CompileOutput out;
 
-        Slang::ComPtr<slang::IGlobalSession> global;   // must outlive `session` below
+        GlobalSession global;   // must outlive `session` below
         Slang::ComPtr<slang::ISession> session;
         slang::IModule* module = PrepareModule(sourcePath, global, session, projectModules);
         if (!module) return out;
@@ -296,7 +339,7 @@ namespace Luth
         std::vector<std::vector<u32>> result;
         if (entries.empty()) return result;
 
-        Slang::ComPtr<slang::IGlobalSession> global;   // must outlive `session` below
+        GlobalSession global;   // must outlive `session` below
         Slang::ComPtr<slang::ISession> session;
         slang::IModule* module = PrepareModule(sourcePath, global, session);
         if (!module) return result;
@@ -361,7 +404,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         StructLayout out;
 
-        Slang::ComPtr<slang::IGlobalSession> global;   // must outlive `session` below
+        GlobalSession global;   // must outlive `session` below
         Slang::ComPtr<slang::ISession> session;
         slang::IModule* module = PrepareModule(sourcePath, global, session);
         if (!module) return out;

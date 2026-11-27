@@ -75,7 +75,7 @@ public SurfaceBRDF MakeSurfaceBRDF(float3 N, float3 T, float3 B, bool hasTangent
 {
     SurfaceBRDF s;
     s.N = N; s.albedo = albedo; s.metallic = metallic; s.roughness = roughness;
-    s.dielectricF0 = specular * DielectricF0FromIor(ior);   // 0.04 at the ior=1.5 / specular=1 default
+    s.dielectricF0 = min(specular * DielectricF0FromIor(ior), 1.0);   // 0.04 at the ior=1.5 / specular=1 default
     s.clearcoat = clearcoat; s.clearcoatRoughness = clamp(clearcoatRoughness, 0.04, 1.0);
     s.transmission = transmission;
     s.relEta = frontFace ? (1.0 / max(ior, 1.0)) : max(ior, 1.0);   // enter: 1/ior, exit: ior

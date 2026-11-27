@@ -426,8 +426,8 @@ namespace Luth
             if (UI::BeginProperties("BaseScalars"))
             {
                 float spec = material.GetSpecular();
-                if (UI::Property("Specular", spec, 0.005f, 0.0f, 1.0f)) { material.SetSpecular(spec); material.MarkDirty(); }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dielectric specular F0 weight. 1 = physical; scales the IOR-derived base reflectance. Metals ignore it.");
+                if (UI::Property("Specular", spec, 0.005f, 0.0f, 25.0f)) { material.SetSpecular(spec); material.MarkDirty(); }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dielectric specular F0 weight. 1 = physical; scales the IOR-derived base reflectance, which stops at 1 (25 at IOR 1.5). Metals ignore it.");
                 float ior = material.GetIor();
                 if (UI::Property("IOR", ior, 0.005f, 1.0f, 3.0f)) { material.SetIor(ior); material.MarkDirty(); }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Index of refraction. Drives dielectric F0 for every surface and refraction for transmissive ones (1.5 = common dielectric).");

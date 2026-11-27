@@ -11,7 +11,7 @@ public struct GPUMaterialData
     public uint   diffuseIndex, normalIndex, metalRoughIndex, occlusionIndex;
     public uint   emissiveIndex, subsurfaceIndex, heightIndex, thicknessIndex;  // subsurface = SSS scatter mask; height feeds parallax; thickness scales the factor
     public float  metalness, roughness, alphaCutoff;
-    public uint   flags;          // bits 0-7 = HAS_* per map; bits 16-23 = per-map UV index (2 bits each)
+    public uint   flags;          // bits 0-7 = HAS_* per map; bits 16-23 and 26-27 = per-map UV index (2 bits each)
     public float4 emissive;       // rgb = factor (linear), a = HDR strength
     public uint   decalIndex;     // decal RGBA (rgb color, a coverage); sampled by GraphDecal
     public float  clearcoat, clearcoatRoughness;    // coat weight [0,1]; coat roughness (decode clamps [0.04,1])
@@ -20,7 +20,7 @@ public struct GPUMaterialData
     public float4 attenuation;                       // rgb = attenuationColor (linear), a = attenuationDistance (0 = off)
     public float4 sheen;                             // rgb = sheenColor (linear, 0 = no sheen), a = sheenRoughness (perceptual)
     public float4 subsurface;                        // rgb = subsurfaceColor (linear diffusion albedo A, 0 = no SSS), a = subsurfaceRadius (mfp, world units)
-    public float4 surfaceExt;                        // x = specular (dielectric F0 weight [0,1]); y = subsurfaceThickness (SSS thin-shell depth [0,1]); z = normalScale; w = occlusionStrength
+    public float4 surfaceExt;                        // x = specular (dielectric F0 weight, >= 0); y = subsurfaceThickness (SSS thin-shell depth [0,1]); z = normalScale; w = occlusionStrength
 }
 
 public static const uint FLAG_HAS_NORMAL     = (1u << 0);
@@ -38,6 +38,7 @@ public static const uint UV_SHIFT_DIFFUSE    = 16u;
 public static const uint UV_SHIFT_NORMAL     = 18u;
 public static const uint UV_SHIFT_METALROUGH = 20u;
 public static const uint UV_SHIFT_OCCLUSION  = 22u;
+public static const uint UV_SHIFT_EMISSIVE   = 26u;
 
 public float2 SelectUV(uint flags, uint shift, float2 uv0, float2 uv1)
 {
@@ -65,7 +66,7 @@ public struct MaterialInputs
     public float3 normal;      // tangent-space normal, [-1,1], identity (0,0,1); caller applies the TBN + facing
     public float  metallic;
     public float  roughness;   // clamped [0.04, 1]; zero roughness -> NaN in GGX
-    public float  specular;    // dielectric F0 weight [0,1] (scales the IOR-derived base reflectance; metals unaffected)
+    public float  specular;    // dielectric F0 weight, >= 0 (scales the IOR-derived base reflectance up to 1; metals unaffected)
     public float  occlusion;   // baked AO map term (screen-space AO is the caller's business)
     public float3 emissive;
     public float  clearcoat, clearcoatRoughness;   // coat weight [0,1]; coat roughness clamped [0.04,1]
@@ -115,11 +116,11 @@ public MaterialInputs EvalMaterialChannels<F : ITexFetch>(GPUMaterialData m, flo
     if ((m.flags & FLAG_HAS_DIFFUSE) != 0u)
         mi.baseColor *= fetch.Sample(m.diffuseIndex, SelectUV(m.flags, UV_SHIFT_DIFFUSE, uv0, uv1));
 
-    // CONTRACT: emissive radiance = factor(linear) x strength, modulated by the emissive texture (UV0,
-    // emissive has no UV-set bit). Identical on both tiers. see arch/rendering-pipeline.md
+    // CONTRACT: emissive radiance = factor(linear) x strength, modulated by the emissive texture.
+    // Identical on both tiers. see arch/rendering-pipeline.md
     mi.emissive = m.emissive.rgb * m.emissive.a;
     if ((m.flags & FLAG_HAS_EMISSIVE) != 0u)
-        mi.emissive *= fetch.Sample(m.emissiveIndex, uv0).rgb;
+        mi.emissive *= fetch.Sample(m.emissiveIndex, SelectUV(m.flags, UV_SHIFT_EMISSIVE, uv0, uv1)).rgb;
 
     // CONTRACT: glTF factor x texel (G = roughness, B = metallic); legacy .mat files that relied on the texel
     // replacing the factor migrate their factors to 1 at load (Material.cpp). see arch/rendering-pipeline.md
@@ -132,7 +133,7 @@ public MaterialInputs EvalMaterialChannels<F : ITexFetch>(GPUMaterialData m, flo
         mi.metallic  *= mr.b;
     }
     mi.roughness = clamp(mi.roughness, 0.04, 1.0);
-    mi.specular  = clamp(m.surfaceExt.x, 0.0, 1.0);   // dielectric F0 weight; the F0 lerp targets albedo at metallic=1, so metals ignore it
+    mi.specular  = max(m.surfaceExt.x, 0.0);   // dielectric F0 weight (above 1 lifts F0, capped in SurfaceF0); the F0 lerp targets albedo at metallic=1, so metals ignore it
 
     // glTF occlusion strength: 1 + strength x (texel - 1), so strength 0 disables the map.
     mi.occlusion = 1.0;
@@ -155,7 +156,7 @@ public MaterialInputs EvalMaterialChannels<F : ITexFetch>(GPUMaterialData m, flo
     mi.subsurfaceThickness = max(m.surfaceExt.y, 0.0);     // SSS thin-shell depth; separate quantity, but shares the thickness map below
     if ((m.flags & FLAG_HAS_THICKNESS) != 0u)
     {
-        float tMap = fetch.Sample(m.thicknessIndex, uv0).r;   // UV0, like emissive (no UV-set bit); one map scales both thicknesses
+        float tMap = fetch.Sample(m.thicknessIndex, uv0).r;   // UV0 (no UV-set bit); one map scales both thicknesses
         mi.thickness           *= tMap;
         mi.subsurfaceThickness *= tMap;
     }
@@ -168,7 +169,7 @@ public MaterialInputs EvalMaterialChannels<F : ITexFetch>(GPUMaterialData m, flo
     mi.sheenRoughness  = clamp(m.sheen.a, 0.04, 1.0);
 
     // Subsurface: diffusion surface albedo A + scatter radius (mfp), the color modulated by the scatter
-    // mask (UV0, like emissive) BEFORE the fold. Folding (1-metallic)(1-transmission) hard-disables SSS on
+    // mask (UV0) BEFORE the fold. Folding (1-metallic)(1-transmission) hard-disables SSS on
     // metals + glass identically in every consumer (raster==RT); 0 = BRDF fast path. see arch/rendering-pipeline.md
     mi.subsurfaceColor = clamp(m.subsurface.rgb, 0.0, 1.0);
     if ((m.flags & FLAG_HAS_SUBSURFACE) != 0u)
@@ -189,7 +190,7 @@ public MaterialInputs SanitizeMaterialInputs(MaterialInputs mi)
     mi.baseColor           = max(mi.baseColor, 0.0);
     mi.metallic            = saturate(mi.metallic);
     mi.roughness           = clamp(mi.roughness, 0.04, 1.0);
-    mi.specular            = saturate(mi.specular);
+    mi.specular            = max(mi.specular, 0.0);
     mi.occlusion           = saturate(mi.occlusion);
     mi.emissive            = max(mi.emissive, 0.0);
     mi.clearcoat           = saturate(mi.clearcoat);
@@ -255,7 +256,7 @@ public float3 FinishShadingNormal<F : ITexFetch>(MaterialInputs mi, GPUMaterialD
 public float3 SurfaceF0(MaterialInputs mi)
 {
     float dm = mi.ior - 1.0, dp = mi.ior + 1.0;
-    return lerp(float3(mi.specular * (dm * dm) / (dp * dp)), mi.baseColor.rgb, mi.metallic);
+    return lerp(float3(min(mi.specular * (dm * dm) / (dp * dp), 1.0)), mi.baseColor.rgb, mi.metallic);
 }
 
 // Affine remap with (inMin, inMax, outMin, outMax) packed in p: a Remap graph node lowers to this over a
@@ -318,7 +319,7 @@ public struct HitSurface
     public float3 baseColor;
     public float3 emission;
     public float  metalness, roughness, ao;
-    public float  specular;   // dielectric F0 weight [0,1] (base reflectance; the F0 lerp targets albedo at metallic=1)
+    public float  specular;   // dielectric F0 weight, >= 0 (base reflectance; the F0 lerp targets albedo at metallic=1)
     public float3 T;          // world tangent, Gram-Schmidt vs pre-perturb ns (valid iff hasTangent)
     public float  tSign;      // bitangent handedness
     public bool   hasTangent;

@@ -6,6 +6,7 @@
     #define WIN32_LEAN_AND_MEAN
     #include <Windows.h>
     #include <crtdbg.h>
+    #include <psapi.h>
     #include <werapi.h>
 
     #pragma comment(lib, "wer.lib")
@@ -33,6 +34,19 @@ namespace Luth::CrashHandler
             WriteFile(h, text, (DWORD)strlen(text), &written, nullptr);
         }
 
+        // Third-party code that ignores a failed allocation faults at a random address: only these numbers show why.
+        void LogMemory()
+        {
+            MEMORYSTATUSEX sys{};
+            sys.dwLength = sizeof(sys);
+            PROCESS_MEMORY_COUNTERS_EX proc{};
+            if (!GlobalMemoryStatusEx(&sys) ||
+                !K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&proc), sizeof(proc)))
+                return;
+            LH_CORE_CRITICAL("Commit memory: {} MB free of {} MB, this process uses {} MB", sys.ullAvailPageFile >> 20,
+                             sys.ullTotalPageFile >> 20, proc.PrivateUsage >> 20);
+        }
+
         // The first fatal thread reports; a recursive fatal on it (a crash inside the flush) terminates at
         // once, and a concurrent fatal on another thread parks so the first report is not cut short.
         [[noreturn]] void Die(const char* what, bool withTrace)
@@ -49,6 +63,7 @@ namespace Luth::CrashHandler
             WriteStderr(what);
             WriteStderr("\n");
             LH_CORE_CRITICAL("Fatal: {}", what);
+            LogMemory();
             if (withTrace) StackTrace::LogStackTrace(2, 24);
             if (s_Flush) s_Flush();
             TerminateProcess(GetCurrentProcess(), FatalExitCode);

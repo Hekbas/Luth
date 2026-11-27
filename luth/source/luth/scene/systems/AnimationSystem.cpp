@@ -329,12 +329,10 @@ namespace Luth
             if (const auto* parent = registry.try_get<Parent>(entity); parent && registry.valid(parent->Value))
                 local = Math::Inverse(registry.get<WorldTransform>(parent->Value).Matrix) * finalMatrix;
 
-            // Math::Decompose, not DecomposeTransform (which conjugates): the TRS must rebuild this matrix when the
-            // presentation pose lapses.
-            Vec3 pos, scl, skew;
-            Vec4 perspective;
+            // The TRS must rebuild this matrix when the presentation pose lapses.
+            Vec3 pos, scl;
             Quat rot;
-            Math::Decompose(local, scl, rot, pos, skew, perspective);
+            DecomposeTransform(local, pos, rot, scl);
             transform.Position = pos;
             transform.Rotation = Math::Degrees(Math::EulerAngles(rot));
             transform.Scale = scl;
