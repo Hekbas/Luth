@@ -1031,6 +1031,12 @@ if ($Suites -contains 'materials') {
         $r = (Lum $s[0]) / [math]::Max((Lum $s[1]), 1e-9)
         Add-Row 'materials' "specular factor 0 (SpecularTest, $mode)" 'factor 0/factor 1 lum' ([math]::Round($r, 3)) '<0.05' (Status-For $p.Code ($r -lt 0.05)) '1 = specularFactor 0 dropped by the importer'
 
+        # Specular colours above 1 lift F0: 25 x 0.04 = 1, so the black tile mirrors the whole furnace.
+        $s = Rgb $p.File @('0.917,0.857,0.015', '0.828,0.857,0.015')
+        $r = Lum $s[0]; $r2 = Lum $s[1]
+        Add-Row 'materials' "specular colour 25 (SpecularTest, $mode)" 'tile/furnace lum' ([math]::Round($r, 3)) '1+/-0.05' (Status-For $p.Code ([math]::Abs($r - 1) -le 0.05)) '0.04 = the colour was clamped to 1'
+        Add-Row 'materials' "specular colour 13.3 (SpecularTest, $mode)" 'tile/furnace lum' ([math]::Round($r2, 3)) '0.531+/-0.05' (Status-For $p.Code ([math]::Abs($r2 - 0.531) -le 0.05)) '13.276 x 0.04'
+
         # Glass: passive spheres never exceed the radiance of a unit furnace, and an IOR 1 volume is invisible.
         $g = $fx['TransmissionThinwallTestGrid']
         $s = Rgb $g.File @('0.527,0.496,0.06', '0.633,0.496,0.06', '0.740,0.496,0.06', '0.848,0.496,0.06', '0.420,0.638,0.04', '0.420,0.496,0.04')
@@ -1053,6 +1059,14 @@ if ($Suites -contains 'materials') {
         Add-Row 'materials' "volume attenuation (AttenuationTest, $mode)" 'worst |block - sample| / peak' ([math]::Round($d, 3)) "<$dMax" (Status-For $a.Code ($d -lt $dMax)) 'attenuationColor ^ (distance / attenuationDistance)'
         $r = (Lum $s[2]) / [math]::Max((Lum $s[1]), 1e-9)
         Add-Row 'materials' "volume node scale (AttenuationTest, $mode)" 'scaled/modelled lum' ([math]::Round($r, 3)) '1+/-0.1' (Status-For $a.Code ([math]::Abs($r - 1) -le 0.1)) 'thickness follows the node scale'
+    }
+
+    # Emissive map through the second UV set (make_uv_set_fixture.py): the probe glows like the control.
+    foreach ($mode in 'raster', 'pt') {
+        $b = Shot-Mat "uvset_$mode" 'qa_uv_set' (@('--set', 'harness.sky=0', '--set', 'harness.sun=0') + $bt[$mode])
+        $s = Rgb $b.File @('0.294,0.5,0.1', '0.706,0.5,0.1')
+        $r = (Lum $s[1]) / [math]::Max((Lum $s[0]), 1e-9)
+        Add-Row 'materials' "emissive map on UV1 ($mode)" 'probe/control lum' ([math]::Round($r, 3)) '1+/-0.02' (Status-For $b.Code ([math]::Abs($r - 1) -le 0.02)) '0 = the emissive decode ignores the UV set'
     }
 
     # Blend coverage, closed form: a black blended panel passes (1 - alpha) of an emissive backdrop in both tiers.

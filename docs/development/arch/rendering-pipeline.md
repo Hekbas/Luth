@@ -139,7 +139,7 @@
 >
 > **Surface terminology.** Canonical names, defined by what the BRDF actually computes:
 > - **Dielectric F0 / `specular`** — non-metal normal-incidence reflectance `((ior-1)/(ior+1))^2` scaled by the
->   `specular` weight [0,1] (glTF `KHR_materials_specular` / Filament `reflectance`), computed once in `MakeSurfaceBRDF`
+>   `specular` weight (0 and up; F0 stops at 1) (glTF `KHR_materials_specular` / Filament `reflectance`), computed once in `MakeSurfaceBRDF`
 >   as `SurfaceBRDF.dielectricF0`. `ior=1.5, specular=1` reproduces the historical 0.04 bit-for-bit; the clear-coat keeps
 >   its own fixed 0.04 (IOR-1.5 lacquer), never the base `ior`.
 > - **Transmission vs translucency vs subsurface** are three distinct concepts: *transmission* = refraction through solid
