@@ -27,21 +27,19 @@ namespace Luth
         static_assert(sizeof(GPUGIReservoir) == 64, "GPUGIReservoir must match restir_gi_common.glsl GIReservoir (64 B)");
 
         struct GiPC {
-            Mat4 invViewProj;
             u32  frameSeed;
             f32  secondaryAlbedo;
             f32  maxIndirect;
             i32  gbufferScale;   // 1 = full-res; 2 = half-res GI (G-buffer reads remap to full)
             i32  dispatchW;      // GI working (dispatch) resolution
             i32  dispatchH;
-            u64  geomTableBDA;   // geometry-table BDA; stays 8-aligned at offset 88
-            f32  confidenceNorm; // SVGF confidence normalizer at offset 96; read only by the shade pass
+            u64  geomTableBDA;   // geometry-table BDA; stays 8-aligned at offset 24
+            f32  confidenceNorm; // SVGF confidence normalizer at offset 32; read only by the shade pass
         };
-        static_assert(sizeof(GiPC) == 104, "GiPC must match restir_gi_shade.slang push_constant (initial reads the 96 B prefix)");
+        static_assert(sizeof(GiPC) == 40, "GiPC must match restir_gi_shade.slang push_constant (initial reads the 32 B prefix)");
 
-        // Temporal-pass push constants inside the shared fixed pcRange (104 B of 128); mCap + maxReservoirAge packed.
+        // Temporal-pass push constants inside the shared fixed pcRange (40 B of 128); mCap + maxReservoirAge packed.
         struct GiTemporalPC {
-            Mat4 invViewProj;
             u32  mCapMaxAge;        // mCap (low 16) | maxReservoirAge (high 16)
             u32  frameSeed;
             f32  depthThreshold;
@@ -52,12 +50,11 @@ namespace Luth
             u32  historyValid;      // 0: the view reset this render (ViewHistory); no temporal merge
             u64  geomTableBDA;      // visibility rays' alpha test
         };
-        static_assert(sizeof(GiTemporalPC) == 104, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
+        static_assert(sizeof(GiTemporalPC) == 40, "GiTemporalPC must match restir_gi_temporal.slang push_constant");
 
         // Spatial-pass push constants (shared pcRange). neighbours+radius bit-packed; geomTableBDA
         // feeds the visibility rays' alpha test.
         struct GiSpatialPC {
-            Mat4 invViewProj;
             u32  neighboursRadius;   // neighbours (low 16) | radius (high 16)
             u32  frameSeed;
             f32  depthThreshold;
@@ -65,10 +62,10 @@ namespace Luth
             i32  gbufferScale;
             i32  dispatchW;
             i32  dispatchH;
-            f32  boilingStrength;    // boiling-filter kill knob, 0 disables (fills the ex-pad; geomTable stays at 96)
+            f32  boilingStrength;    // boiling-filter kill knob, 0 disables (fills the ex-pad; geomTable stays at 32)
             u64  geomTableBDA;
         };
-        static_assert(sizeof(GiSpatialPC) == 104, "GiSpatialPC must match restir_gi_spatial.slang push_constant");
+        static_assert(sizeof(GiSpatialPC) == 40, "GiSpatialPC must match restir_gi_spatial.slang push_constant");
 
         struct GiUpscalePC {
             i32 fullW;
@@ -81,7 +78,7 @@ namespace Luth
         static_assert(sizeof(GiUpscalePC) == 24, "GiUpscalePC must match gi_upscale.comp push_constant");
 
         // Fixed push-constant range shared by the four GI pipelines; 128 B (Vulkan min) leaves headroom
-        // for the largest struct (spatial 104 B) plus later growth, mirroring the DI k_RestirPCSize.
+        // for the largest struct (spatial 40 B) plus later growth, mirroring the DI k_RestirPCSize.
         constexpr u32 k_RestirGiPCSize = 128;
     }
 
@@ -517,9 +514,8 @@ namespace Luth
         const Memory::GPUSubRegion scratchRes = preflightVr->restirGiReservoir;
         const Memory::GPUSubRegion spatialRes = preflightVr->restirGiSpatial;
 
-        // Build invViewProj + frameSeed once; initial/shade share GiPC, temporal + spatial each use
+        // Initial/shade share GiPC, temporal + spatial each use
         // their own PC (all inside the shared fixed pcRange, different fields).
-        const Mat4 invVP = Math::Inverse(m_Pipeline->GetGlobal().GetCachedViewProj());
         // GI working resolution (half when RestirGiSettings::halfResolution): derive from restirGiDI's
         // extent (the alloc-time sizing source of truth). G-buffer reads remap to full res in-shader.
         auto giTex0 = std::static_pointer_cast<VKTexture>(preflightVr->restirGiDI);
@@ -528,7 +524,6 @@ namespace Luth
         const i32 giScale = ((u32)giW2 == preflightVr->width && (u32)giH2 == preflightVr->height) ? 1 : 2;
 
         GiPC pc{};
-        pc.invViewProj     = invVP;
         pc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         pc.secondaryAlbedo = settings.secondaryAlbedo;
         pc.maxIndirect     = settings.maxIndirect;
@@ -542,7 +537,6 @@ namespace Luth
         pc.geomTableBDA    = m_Pipeline->GetRt().GetGeometryTableBDA();
 
         GiTemporalPC tpc{};
-        tpc.invViewProj     = invVP;
         tpc.mCapMaxAge      = (settings.temporalMCap & 0xFFFFu) | ((settings.maxReservoirAge & 0xFFFFu) << 16);
         tpc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         tpc.depthThreshold  = settings.temporalDepthThreshold;
@@ -555,7 +549,6 @@ namespace Luth
         preflightVr->history.Written(HistoryChannel::RestirGi);
 
         GiSpatialPC spc{};
-        spc.invViewProj      = invVP;
         spc.neighboursRadius = (settings.spatialNeighbours & 0xFFFFu) | ((settings.spatialRadius & 0xFFFFu) << 16);
         spc.frameSeed        = Renderer::GetFrameData()->GetSeedFrameIndex();
         spc.depthThreshold   = settings.spatialDepthThreshold;

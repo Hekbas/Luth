@@ -21,7 +21,6 @@ import material;             // GtGeomEntry
 
 struct PC
 {
-    float4x4 invViewProj;
     uint     neighboursRadius;   // neighbours (low 16) | radius px (high 16)
     uint     frameSeed;
     float    depthThreshold;     // relative linear-depth tolerance
@@ -30,7 +29,7 @@ struct PC
     int      dispatchW;
     int      dispatchH;
     float    boilingStrength;    // boiling-filter kill knob, 0 disables (fills the pre-pointer pad)
-    GtGeomEntry* geomTable;      // visibility rays' alpha test; stays 8-aligned at offset 96
+    GtGeomEntry* geomTable;      // visibility rays' alpha test; stays 8-aligned at offset 32
 };
 [[vk::push_constant]] PC pc;
 
@@ -104,9 +103,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
         float3 N        = OctDecode(octN);
         float2 uv       = (float2(pixel) + 0.5) / float2(size);
         float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
-        float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-        worldPos        = worldH.xyz / worldH.w;
-        surfPos         = TexelSurfacePoint(pc.invViewProj, GiGuide(pixel), depth);
+        worldPos        = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
+        surfPos         = TexelSurfacePoint(GiGuide(pixel), depth);
         float  linDepth = LinearizeDepth(depth);
 
         const uint  neighbours = min(pc.neighboursRadius & 0xFFFFu, GI_MAX_NEIGHBOURS);
@@ -147,9 +145,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
 
             float2 qUv  = (float2(q) + 0.5) / float2(size);
             float2 qUvR = DejitterReconUV(qUv, ubo.taaParams.zw);   // match the canonical de-jitter
-            float4 qWh  = mul(pc.invViewProj, float4(qUvR * 2.0 - 1.0, qDepth, 1.0));
-            domFlat[domCount] = qFlat; domPos[domCount] = qWh.xyz / qWh.w; domN[domCount] = qN;
-            domSurf[domCount] = TexelSurfacePoint(pc.invViewProj, GiGuide(q), qDepth);
+            domFlat[domCount] = qFlat; domPos[domCount] = ClipToWorld(float3(qUvR * 2.0 - 1.0, qDepth)); domN[domCount] = qN;
+            domSurf[domCount] = TexelSurfacePoint(GiGuide(q), qDepth);
             mNeighbours += qM;
             domCount += 1u;
         }

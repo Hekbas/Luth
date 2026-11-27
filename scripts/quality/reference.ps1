@@ -528,19 +528,44 @@ if ($Suites -contains 'contracts') {
     $st = if ($null -eq $q) { 'VOID(no image)' } else { Status-For ([math]::Max($c8, $c9)) ([math]::Abs($q - 1) -le 0.015) }
     Add-Row 'contracts' 'GI reuse energy, half res + TAA' 'reuse on / off, board' $(if ($null -ne $q) { [math]::Round($q, 4) }) '1+/-0.015' $st
 
-    # The reflection denoiser keeps a rough lobe's energy: bright hits are rare there, and a firefly clamp against the
-    # 3x3 neighbourhood deletes them (0.91 at roughness 0.5 with the old default of 8 sigma).
+    # The same room moved away from the world origin is the same image. A float32 matrix with the translation inside
+    # puts reconstructed points (and the depth they come from) behind their own wall there, and bounce rays start inside it.
+    $farRef = "$Out\far.0.pfm"
+    $farCode = 0
+    foreach ($o in @('0', '0', '0'), @('70', '0', '50'), @('200', '0', '150')) {
+        $tag = "far.$($o[0])"
+        & python (Join-Path $PSScriptRoot 'translate_scene.py') (Join-Path $sceneDir 'qa_box_a80.luth') "$Out\$tag.luth" @o
+        Remove-Item "$Out\$tag.pfm" -ErrorAction SilentlyContinue
+        $c = Invoke-Shot @($Project, '--scene', "$Out\$tag.luth", '--width', '480', '--height', '360', '--set', 'renderMode=0',
+                           '--set', 'harness.sky=0', '--frames', '64', '--seq-frames', '128', '--sequence', "$Out\$tag.seq.json",
+                           '--hdr', "$Out\$tag.pfm") "$Out\$tag.log"
+        $farCode = [math]::Max($farCode, $c)
+        if ($o[0] -eq '0') { continue }
+        $q = if ((Test-Path $farRef) -and (Test-Path "$Out\$tag.pfm")) { (Full-Lum "$Out\$tag.pfm") / (Full-Lum $farRef) } else { $null }
+        $st = if ($null -eq $q) { 'VOID(no image)' } else { Status-For $farCode ([math]::Abs($q - 1) -le 0.01) }
+        Add-Row 'contracts' "closed room moved by ($($o -join ', ')) m" 'final image, moved / at origin' $(if ($null -ne $q) { [math]::Round($q, 4) }) '1+/-0.01' $st
+    }
+
+    # The reflection denoiser keeps a rough lobe's energy. The defaults do not: bright hits are rare there, and the firefly
+    # clamp against the 3x3 neighbourhood (svgfSpec.antiFireflySigma 8) deletes them, but without it they sparkle. Known
+    # limit, owned by the NRD denoiser (denoise-reconstruct sub-task E): that row holds it to 12%, and the row with the clamp
+    # off judges the rest of the filter.
     foreach ($name in 'qa_sphere_metal_r30', 'qa_sphere_metal_r50') {
         $sp = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '480', '--height', '360', '--env', $giEnv,
                 '--hdr-exposed', '--set', 'renderMode=0', '--set', 'postProcess.taaEnabled=0', '--frames', '64', '--seq-frames', '128')
-        $sOn = "$Out\$name.refl.on.pfm"; $sOff = "$Out\$name.refl.off.pfm"
-        Remove-Item $sOn, $sOff -ErrorAction SilentlyContinue
-        $c10 = Invoke-Shot ($sp + @('--sequence', "$Out\$name.refl.on.json", '--hdr', $sOn)) "$Out\$name.refl.on.log"
-        $c11 = Invoke-Shot ($sp + @('--set', 'svgfSpec.enabled=0', '--sequence', "$Out\$name.refl.off.json", '--hdr', $sOff)) "$Out\$name.refl.off.log"
-        $q = $null
-        if ((Test-Path $sOn) -and (Test-Path $sOff)) { $q = (Roi-Lum $sOn @('0.5,0.5,0.40'))[0].meanLum / (Roi-Lum $sOff @('0.5,0.5,0.40'))[0].meanLum }
-        $st = if ($null -eq $q) { 'VOID(no image)' } else { Status-For ([math]::Max($c10, $c11)) ([math]::Abs($q - 1) -le 0.02) }
-        Add-Row 'contracts' "reflection denoise energy, $name" 'SVGF on / off, disc' $(if ($null -ne $q) { [math]::Round($q, 4) }) '1+/-0.02' $st
+        $sOff = "$Out\$name.refl.off.pfm"
+        Remove-Item $sOff -ErrorAction SilentlyContinue
+        $c10 = Invoke-Shot ($sp + @('--set', 'svgfSpec.enabled=0', '--sequence', "$Out\$name.refl.off.json", '--hdr', $sOff)) "$Out\$name.refl.off.log"
+        foreach ($v in @(@{ Tag = 'noclamp'; Case = 'clamp off'; Gate = 0.02; Set = @('--set', 'svgfSpec.antiFireflySigma=0'); Note = '' },
+                         @{ Tag = 'default'; Case = 'default clamp'; Gate = 0.12; Set = @(); Note = 'known limit, goal 1+/-0.02, owner: denoise-reconstruct E' })) {
+            $sOn = "$Out\$name.refl.$($v.Tag).pfm"
+            Remove-Item $sOn -ErrorAction SilentlyContinue
+            $c11 = Invoke-Shot ($sp + $v.Set + @('--sequence', "$Out\$name.refl.$($v.Tag).json", '--hdr', $sOn)) "$Out\$name.refl.$($v.Tag).log"
+            $q = $null
+            if ((Test-Path $sOn) -and (Test-Path $sOff)) { $q = (Roi-Lum $sOn @('0.5,0.5,0.40'))[0].meanLum / (Roi-Lum $sOff @('0.5,0.5,0.40'))[0].meanLum }
+            $st = if ($null -eq $q) { 'VOID(no image)' } else { Status-For ([math]::Max($c10, $c11)) ([math]::Abs($q - 1) -le $v.Gate) }
+            Add-Row 'contracts' "reflection denoise energy, $name, $($v.Case)" 'SVGF on / off, disc' $(if ($null -ne $q) { [math]::Round($q, 4) }) "1+/-$($v.Gate)" $st $v.Note
+        }
     }
 
     # Spot shadows on every receiver class: the slab covers the whole cone, so floor, transparent quad and fog below

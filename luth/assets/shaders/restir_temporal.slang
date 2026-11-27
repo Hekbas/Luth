@@ -22,7 +22,6 @@ import visibility;           // bias-correction rays
 
 struct PC
 {
-    float4x4 invViewProj;
     uint     mCap;             // history clamp multiplier: prev.M <= mCap * curr.M (Bitterli ~20)
     uint     frameSeed;
     float    depthThreshold;   // relative linear-depth tolerance for history validation
@@ -67,8 +66,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 N        = OctDecode(octN);
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
-    float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
+    float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
     float3 V        = normalize(ubo.cameraPos - worldPos);
     float  rough    = u_SlimRoughness.Load(int3(GbufCoord(pixel), 0)).r;
 
@@ -119,8 +117,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         float2 pUv = (float2(pPix) + 0.5) / float2(size);
         float2 pUvR = DejitterReconUV(pUv, ubo.prevJitter.xy);   // prev-frame jitter for the prev surface
         prevN   = OctDecode(UnpackOctN(pr.histOctN));
-        float4 pWh = mul(ubo.prevInvViewProjection, float4(pUvR * 2.0 - 1.0, pr.histDepth, 1.0));
-        prevPos = pWh.xyz / pWh.w;
+        prevPos = PrevClipToWorld(float3(pUvR * 2.0 - 1.0, pr.histDepth));
         prevV   = normalize(ubo.prevCameraPos.xyz - prevPos);
         Mprev   = min(pr.M, pc.mCap * max(r.M, 1u));   // Bitterli relative history clamp
 

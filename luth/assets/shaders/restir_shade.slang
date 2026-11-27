@@ -28,7 +28,6 @@ import brdf;                 // D_GGX / V_SmithGGXCorrelated + the albedo table 
 
 struct PC
 {
-    float4x4 invViewProj;
     uint     candidateCount;
     uint     frameSeed;
     int      gbufferScale;
@@ -64,8 +63,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         float2 uv       = (float2(pixel) + 0.5) / float2(size);
         float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // match reservoir recon; see globals
-        float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-        float3 worldPos = worldH.xyz / worldH.w;
+        float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
         float3 N        = OctDecode(u_SlimNormal.Load(int3(GbufCoord(pixel), 0)).rg);
 
         LightSample sl = ReSampleLight(g_Lights, r.lightIndex, r.uvPacked, worldPos);

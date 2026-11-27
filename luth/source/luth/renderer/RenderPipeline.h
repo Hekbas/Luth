@@ -244,16 +244,16 @@ namespace Luth
             struct Readout { u32 draws[3] = {}; u32 triangles[3] = {}; u32 items = 0; bool valid = false; } latest;
         } cull;
 
-        // Per-view previous-frame view-projection; feeds ubo.prevViewProjection for motion vectors.
+        // Per-view previous-frame view-projection; feeds ubo.prevViewProjRel for motion vectors.
         // GlobalSubsystem::m_CachedViewProj is shared across views, so multi-view rendering (Scene +
         // Game panel) cross-contaminates the prev-VP. Per-view storage keeps each view's prev-VP
         // independent. A history reset (ViewHistory) snaps it to the current frame, so the first render of a view has
         // zero camera motion.
-        Mat4 prevViewProj{ 1.0f };
+        Mat4 prevViewProjRel{ 1.0f };
         // Per-view previous-frame camera position; feeds ubo.prevCameraPos for DI temporal BASIC's
-        // view-dependent spec target. Per-view for the same multi-view reason as prevViewProj.
+        // view-dependent spec target. Per-view for the same multi-view reason as prevViewProjRel.
         Vec3 prevCameraPos{ 0.0f };
-        // Un-jittered twin of prevViewProj; pairs into GlobalSubsystem's cached sky reprojection
+        // Un-jittered absolute twin of prevViewProjRel; pairs into GlobalSubsystem's cached sky reprojection
         // (prevVP * inv(currVP)) for the TAA resolve's depth==1 fallback (sky rasterizes no motion).
         Mat4 prevViewProjNoJitter{ 1.0f };
 

@@ -27,14 +27,14 @@ namespace Luth
         // std140 mirror; a reordered/inserted field silently desyncs every shader that reads the UBO.
         #define LH_GU(f) MaterialLayoutGuard::CppField{ #f, offsetof(GlobalUniforms, f) }
         static constexpr MaterialLayoutGuard::CppField kGuFields[] = {
-            LH_GU(viewProjection), LH_GU(prevViewProjection), LH_GU(view), LH_GU(projection),
+            LH_GU(viewProjRel), LH_GU(prevViewProjRel), LH_GU(view), LH_GU(projection),
             LH_GU(cameraPos), LH_GU(time), LH_GU(iblIntensity), LH_GU(skyboxIntensity), LH_GU(viewportSize),
             LH_GU(nearZ), LH_GU(farZ), LH_GU(fogMedium), LH_GU(fogAlbedoG), LH_GU(fogGrid), LH_GU(prevFogGrid),
             LH_GU(fogFrame),
             LH_GU(volNoiseParams), LH_GU(volNoiseWind), LH_GU(fogScatter), LH_GU(fogBounds), LH_GU(fogSun), LH_GU(specAaParams),
             LH_GU(taaParams), LH_GU(prevJitter), LH_GU(rtShadowParams), LH_GU(restirParams),
-            LH_GU(pathTraceParams), LH_GU(reflParams), LH_GU(invViewProjection),
-            LH_GU(prevInvViewProjection), LH_GU(prevCameraPos), LH_GU(exposureParams),
+            LH_GU(pathTraceParams), LH_GU(reflParams), LH_GU(invViewProjRel),
+            LH_GU(prevInvViewProjRel), LH_GU(prevCameraPos), LH_GU(exposureParams),
             LH_GU(skyParams), LH_GU(sunDisk), LH_GU(sunToward),
             MaterialLayoutGuard::CppField{ "geomTable", offsetof(GlobalUniforms, geomTableLo) },
             MaterialLayoutGuard::CppField{ "cacheTable", offsetof(GlobalUniforms, cacheKeysLo) },
@@ -56,7 +56,7 @@ namespace Luth
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         bindings[0].descriptorCount = 1;
         // COMPUTE added so VolumetricSubsystem's inject pass + rt_sun_shadows.comp can sample
-        // camera/CSM uniforms (viewProjection / rtShadowParams) via rayQuery-in-compute.
+        // camera uniforms (the *Rel matrices, rtShadowParams) via rayQuery-in-compute.
         bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                                | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -186,7 +186,7 @@ namespace Luth
         if (vr) vr->exposure = es;
         ubo.exposureParams = Vec4(es.preExposure, es.preExposure / es.prevPreExposure, es.exposure, es.ev100);
 
-        // TAA jitter: Halton(2,3) sub-pixel offset on the projection matrix BEFORE viewProjection
+        // TAA jitter: Halton(2,3) sub-pixel offset on the projection matrix BEFORE the view-projection
         // compute. All rendered passes (DepthPrepass, SlimGBuffer, Geometry, Shadow, Skybox) use the
         // jittered projection; motion vectors naturally absorb the jitter delta (standard Karis recipe).
         // Disabled when TAA is off so users don't see pure shimmer with no resolve pass to integrate it.
@@ -204,21 +204,26 @@ namespace Luth
             thisFrameJitter    = phases > 0 ? TAA::SampleHaltonN(seedFrame, phases) : TAA::SampleHalton(seedFrame);
             ubo.projection     = TAA::ApplyJitter(ubo.projection, thisFrameJitter, vr->width, vr->height);
         }
-        ubo.viewProjection    = ubo.projection * ubo.view;
-        ubo.invViewProjection = Math::Inverse(ubo.viewProjection);
+        // Shader matrices take camera-relative positions (WorldToClip in globals.slang): with the translation inside, a
+        // float32 matrix loses |camera| / near in depth, and surfaces far from the origin reconstruct behind themselves.
+        // Doubles for the product and the inverse: the near plane makes both ill-conditioned.
+        const DMat4 vpRel  = DMat4(ubo.projection) * DMat4(Mat3(ubo.view));
+        ubo.viewProjRel    = Mat4(vpRel);
+        ubo.invViewProjRel = Mat4(Math::Inverse(vpRel));
+        const Mat4 viewProj = ubo.projection * ubo.view;
 
         if (vr && historyReset)
         {
             // Reset: the previous camera does not continue into this render, so reprojection must not use it.
             // Snapping every prev term to the current frame gives zero camera motion and a rescale of 1.
-            vr->prevViewProj         = ubo.viewProjection;
+            vr->prevViewProjRel      = ubo.viewProjRel;
             vr->prevViewProjNoJitter = projNoJitter * ubo.view;
             vr->prevCameraPos        = camera.position;
             vr->currentJitter        = thisFrameJitter;
         }
         if (vr) {
-            ubo.prevViewProjection = vr->prevViewProj;
-            vr->prevViewProj       = ubo.viewProjection;
+            ubo.prevViewProjRel    = vr->prevViewProjRel;
+            vr->prevViewProjRel    = ubo.viewProjRel;
             // Sky reprojection for the TAA resolve: un-jittered pair so a static camera maps sky to
             // itself exactly (matches the de-jittered raster motion convention). Per-view cached.
             const Mat4 vpNoJitter    = projNoJitter * ubo.view;
@@ -227,7 +232,7 @@ namespace Luth
             m_CachedSkyReproj        = Mat4(DMat4(vr->prevViewProjNoJitter) * Math::Inverse(DMat4(vpNoJitter)));
             vr->prevViewProjNoJitter = vpNoJitter;
             // Prev inverse-VP + camera pos for DI temporal BASIC (reproject the previous surface).
-            ubo.prevInvViewProjection = Math::Inverse(ubo.prevViewProjection);
+            ubo.prevInvViewProjRel    = Mat4(Math::Inverse(DMat4(ubo.prevViewProjRel)));
             ubo.prevCameraPos         = Vec4(vr->prevCameraPos, 0.0f);
             vr->prevCameraPos         = camera.position;
             ubo.viewportSize       = Vec2(static_cast<float>(vr->width), static_cast<float>(vr->height));
@@ -237,8 +242,8 @@ namespace Luth
             vr->currentJitter = thisFrameJitter;
             ubo.prevJitter    = iso.jitterMvControl ? Vec4(0.0f) : Vec4(vr->prevJitter, 0.0f, 0.0f);
         } else {
-            ubo.prevViewProjection = ubo.viewProjection;  // no view yet -> zero motion
-            ubo.prevInvViewProjection = ubo.invViewProjection;
+            ubo.prevViewProjRel    = ubo.viewProjRel;  // no view yet -> zero motion
+            ubo.prevInvViewProjRel = ubo.invViewProjRel;
             m_CachedSkyReproj      = Mat4(1.0f);
             ubo.prevCameraPos      = Vec4(camera.position, 0.0f);
             ubo.viewportSize       = Vec2(0.0f);
@@ -382,7 +387,7 @@ namespace Luth
 
         // m_CachedViewProj is read this frame by cull-compute (frustum) and the frame debugger.
         // Per-view; gets overwritten on each view's UpdateUBO and consumed by the same view's Execute.
-        m_CachedViewProj = ubo.viewProjection;
+        m_CachedViewProj = viewProj;
 
         // Cache GPU-true bytes for the frame debugger's per-view UBO snapshot.
         // FinalizeCapture pulls these out via GetLastUboBytes for replay.

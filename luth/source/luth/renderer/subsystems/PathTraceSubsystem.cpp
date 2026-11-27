@@ -27,7 +27,6 @@ namespace Luth
         // this struct never touches the pipeline layout (geomTableBDA + bounce params land in the
         // reserved tail).
         struct PtPC {
-            Mat4  invViewProj;
             u32   frameSeed;
             u32   sampleCount;       // paths accumulated BEFORE this frame (running-mean weight)
             u32   samplesPerFrame;
@@ -40,7 +39,7 @@ namespace Luth
             u32   nee;               // 1 = next-event estimation (debug off: BSDF sampling only)
             u64   geomTableBDA;      // secondary-hit material fetch (paired with the bound TLAS)
         };
-        static_assert(sizeof(PtPC) == 112, "PtPC must match path_trace.comp push_constant");
+        static_assert(sizeof(PtPC) == 48, "PtPC must match path_trace.comp push_constant");
         constexpr u32 k_PtPCSize = 128;  // fixed range: leaves tail headroom for future fields
     }
 
@@ -258,7 +257,6 @@ namespace Luth
         }
 
         PtPC pc{};
-        pc.invViewProj     = Math::Inverse(m_Pipeline->GetGlobal().GetCachedViewProj());
         // Accumulating, a sample's seed is the accumulation's base plus the paths already in the mean, so a
         // reference is the same image however many frames passed before its accumulation (re)started.
         pc.frameSeed       = accumulate ? vr->ptSeedBase + vr->ptSampleCount : Renderer::GetFrameData()->GetSeedFrameIndex();

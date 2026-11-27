@@ -51,6 +51,6 @@ VOut main(VSIn vin, uint baseInstance : SV_StartInstanceLocation)
     o.shadeMode     = obj.shadeMode;
     o.entityID      = obj.entityID;
 
-    o.clipPos = mul(ubo.viewProjection, worldPos);
+    o.clipPos = WorldToClip(worldPos.xyz);
     return o;
 }

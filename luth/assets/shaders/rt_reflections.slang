@@ -26,7 +26,6 @@ import radiance_cache;
 
 struct PC
 {
-    float4x4     invViewProj;
     uint         frameSeed;
     float        roughnessCutoff;   // skip the trace above this (rough -> prefiltered-env IBL fallback)
     float        maxRayDistance;
@@ -75,7 +74,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (rough > pc.roughnessCutoff && !cacheRough) { u_Refl[uint2(pixel)] = float4(0.0); return; }
 
     float3 N        = OctDecode(u_SlimNormal.Load(int3(gp, 0)).rg);
-    float3 worldPos = TexelSurfacePoint(pc.invViewProj, gp, depth);
+    float3 worldPos = TexelSurfacePoint(gp, depth);
     float3 V        = normalize(ubo.cameraPos - worldPos);
 
     uint seed = PassSeed(uint(pixel.y) * uint(size.x) + uint(pixel.x), pc.frameSeed, 6u);

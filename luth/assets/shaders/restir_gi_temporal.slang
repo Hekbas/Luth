@@ -21,7 +21,6 @@ import material;             // GtGeomEntry
 
 struct PC
 {
-    float4x4 invViewProj;
     uint     mCapMaxAge;       // mCap in low 16 bits, maxReservoirAge in high 16 bits
     uint     frameSeed;
     float    depthThreshold;   // disocclusion tolerance: fraction of view distance
@@ -42,7 +41,7 @@ int2 GiGuide(int2 p)
 float3 TexelPoint(int2 t)
 {
     const int2 q = GbufferTexel(t, 1, int2(ubo.viewportSize));   // full-resolution texel: clamps only
-    return TexelSurfacePoint(pc.invViewProj, q, u_CurrDepth.Load(int3(q, 0)).r);
+    return TexelSurfacePoint(q, u_CurrDepth.Load(int3(q, 0)).r);
 }
 
 // Geometric normal of the rasterized surface from the nearer neighbour on each axis, facing the camera; 0 if degenerate.
@@ -65,12 +64,10 @@ float3 FaceNormal(int2 t, float3 p)
 // surface claims samples it never saw, which darkens the edge.
 float3 PrevRayPoint(float3 visPos, int2 pPix, float3 surfPos, float3 ng)
 {
-    const float4 h   = mul(ubo.prevViewProjection, float4(visPos, 1.0));
+    const float4 h   = PrevWorldToClip(visPos);
     const float3 ndc = h.xyz / h.w;
     const float2 uv  = (float2(GiGuide(pPix)) + 0.5) / ubo.viewportSize;
-    const float4 a   = mul(ubo.prevInvViewProjection, float4(uv * 2.0 - 1.0, ndc.z, 1.0));
-    const float4 b   = mul(ubo.prevInvViewProjection, float4(ndc, 1.0));
-    const float3 p   = visPos + (a.xyz / a.w - b.xyz / b.w);
+    const float3 p   = visPos + (PrevClipToWorld(float3(uv * 2.0 - 1.0, ndc.z)) - PrevClipToWorld(ndc));
     const float lift = dot(surfPos - p, ng);
     return (lift > 0.0 && lift < ubo.rtShadowParams.z) ? p + ng * lift : p;
 }
@@ -92,9 +89,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 N        = OctDecode(octN);
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
-    float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
-    const float3 surfPos = TexelSurfacePoint(pc.invViewProj, GiGuide(pixel), depth);
+    float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
+    const float3 surfPos = TexelSurfacePoint(GiGuide(pixel), depth);
 
     const uint mCap   = pc.mCapMaxAge & 0xFFFFu;
     const uint maxAge = pc.mCapMaxAge >> 16;
@@ -107,6 +103,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Jacobian other than 1 on a static receiver, and it compounds every frame. see arch/rendering-pipeline.md
     GIReservoir c = r;
     c.wSum = 0.0;
+    bool fresh = true;   // the winner is this frame's candidate
 
     // Reproject (TAA convention: motion is NDC delta; UV offset = motion * 0.5).
     GIReservoir pr; GIReservoirReset(pr);
@@ -167,13 +164,15 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             c.samplePos = pr.samplePos; c.sampleRadiance = pr.sampleRadiance;
             c.sampleNormalOct = pr.sampleNormalOct; c.age = pr.age + 1u;
+            fresh = false;
         }
     }
 
     // invariant: what leaves this pass is in sight of its own receiver. Spatial prices a neighbour's domain with the same
-    // ray and relies on it. M is kept: occlusion is information, not invalidation.
+    // ray and relies on it. M is kept: occlusion is information, not invalidation. The fresh candidate's own bounce ray
+    // just travelled that segment, so only a history winner is tested.
     const float selTgt = (c.wSum > 0.0) ? GiTargetFunction(c.samplePos, c.sampleRadiance, worldPos, N) : 0.0;
-    c.W = (selTgt > 0.0 && GiDomainSees(pc.geomTable, surfPos, N, c.samplePos)) ? FiniteW(c.wSum / selTgt) : 0.0;
+    c.W = (selTgt > 0.0 && (fresh || GiDomainSees(pc.geomTable, surfPos, N, c.samplePos))) ? FiniteW(c.wSum / selTgt) : 0.0;
 
     c.visPos          = worldPos;
     c.visNormalPacked = f32tof16(octN.x) | (f32tof16(octN.y) << 16u);
