@@ -1076,8 +1076,9 @@ if ($Suites -contains 'materials') {
         Add-Row 'materials' "volume glass tint (TransmissionRoughnessTest, $mode)" 'tile B/R over board B/R' ([math]::Round($r, 3)) '>1.4' (Status-For $t2.Code ($r -gt 1.4)) '1 = base colour ignored by closed glass (0.9/0.5 = 1.8)'
 
         # Beer-Lambert: a 2 m block shows its sample quad (base colour = attenuationColor ^ 2), and a node-scaled 1 m
-        # block equals the modelled 2 m one. The two quads are lit differently, so the path tracer itself reads 0.089;
-        # raster gets 0.03 over that.
+        # block equals the modelled 2 m one. The two quads are lit differently, so the path tracer itself reads 0.089.
+        # Raster gets 0.03 over that: a GI bounce ray that hits glass loses the light the glass transmits
+        # (HitIndirectLighting), so the board next to the blue blocks reads 0.78 of the path tracer in blue.
         $dMax = if ($mode -eq 'pt') { 0.1 } else { 0.12 }
         $a = $fx['AttenuationTest']; $s = Rgb $a.File @('0.703,0.240,0.030', '0.703,0.385,0.030', '0.697,0.652,0.030')
         $d = Worst-Channel $s[1] $s[0]
