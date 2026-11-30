@@ -1,16 +1,32 @@
-// PPLL node layout + packing; twin of oit_common.glsl. Single source for the 16 B node (C++ sizes the
-// pool as 16 + W*H*budget*16). see arch/rendering-pipeline.md
+// PPLL node layout + packing. The pool is a 16 B header { count, pad[3] } and then the nodes; C++ sizes it with
+// k_OitNodeBytes (TransparencySubsystem.h), which must equal OIT_NODE_BYTES. see arch/rendering-pipeline.md
 
 public static const uint OIT_EMPTY = 0xFFFFFFFFu;
+
+public static const uint OIT_NODE_BYTES = 20u;
 
 // depthAlpha = (depth24 << 8) | alpha8: one u32 sort key (ascending = nearest-first; alpha bits break
 // exact-depth ties). entityID keeps its full 32 bits (entt version bits; never truncate).
 public struct OITNode
 {
-    public uint colorRGB9E5;   // shaded + fogged radiance (RGB9E5 shared-exponent HDR)
+    public uint color;         // shaded + fogged radiance x alpha (RGB9E5 shared-exponent HDR)
+    public uint through;       // share of everything behind that still shows, per channel (R11G11B10 unorm)
     public uint depthAlpha;    // (fixed24(fragCoord.z) << 8) | alpha8
     public uint entityID;
     public uint next;          // previous head index; OIT_EMPTY terminates
+}
+
+public uint OitNodeOffset(uint index) { return 16u + index * OIT_NODE_BYTES; }
+
+// Coloured because stacked sheets of tinted glass multiply per channel; both ends of the range are exact.
+public uint OitPackThrough(float3 t)
+{
+    uint3 q = uint3(saturate(t) * float3(2047.0, 2047.0, 1023.0) + 0.5);
+    return q.r | (q.g << 11) | (q.b << 22);
+}
+public float3 OitUnpackThrough(uint p)
+{
+    return float3(float(p & 0x7FFu), float((p >> 11) & 0x7FFu), float(p >> 22)) / float3(2047.0, 2047.0, 1023.0);
 }
 
 public uint OitPackDepthAlpha(float depth01, float alpha)
@@ -19,7 +35,6 @@ public uint OitPackDepthAlpha(float depth01, float alpha)
     uint a8  = uint(clamp(alpha, 0.0, 1.0) * 255.0 + 0.5);
     return (d24 << 8) | a8;
 }
-public float OitUnpackAlpha(uint depthAlpha) { return float(depthAlpha & 0xFFu) * (1.0 / 255.0); }
 
 // RGB9E5 shared-exponent pack (Khronos layout: 9-bit mantissas, 5-bit exponent, bias 15).
 public uint OitPackRGB9E5(float3 c)

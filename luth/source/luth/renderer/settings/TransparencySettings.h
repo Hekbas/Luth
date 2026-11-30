@@ -10,7 +10,7 @@ namespace Luth
     enum class TransparencyMode : i32 { Sorted = 0, OIT = 1 };
 
     // Read each frame by TransparencySubsystem. avgLayersBudget sizes the per-view OIT node pool
-    // (W x H x budget x 16 B; a VRAM knob, overflow drops fragments); maxResolveK caps how many
+    // (W x H x budget x 20 B; a VRAM knob, overflow drops fragments); maxResolveK caps how many
     // nearest fragments the resolve exact-sorts per pixel (extras tail-merge into the farthest slot).
     struct TransparencySettings
     {

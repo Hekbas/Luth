@@ -128,7 +128,7 @@ namespace Luth
         template<typename J> void Visit(J& j, ReflectionsSettings& s)
         {
             F(enabled); F(halfResolution); F(roughnessFadeStart); F(roughnessFadeEnd);
-            F(maxRayDistance); F(minLobeAlpha); F(fireflyClamp); F(denoise);
+            F(maxRayDistance); F(minLobeAlpha); F(fireflyClamp);
         }
 
         template<typename J> void Visit(J& j, GeometrySettings& s)

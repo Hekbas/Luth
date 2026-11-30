@@ -1,10 +1,11 @@
 // PPLL resolve: walk each pixel's node list, exact-sort the K nearest, order-independently merge the
-// tail, under-composite front-to-back. Output (C, T) pairs with blend src=ONE dst=SRC_ALPHA.
+// tail, under-composite front-to-back. Pixel = C + background * T with a coloured T. The blend (src=ONE
+// dst=SRC_ALPHA) passes one grey share; the rest of T reads the pre-transparent scene copy, which is that background.
 import oit_common;
 
 [[vk::binding(0, 0)]] [[vk::image_format("r32ui")]] RWTexture2D<uint> oitHeads;
-// OITNodeBuffer = header { uint count; uint3 _pad } (16 B) then OITNode[] (16 B each) at offset 16.
 [[vk::binding(1, 0)]] ByteAddressBuffer g_Nodes;
+[[vk::binding(2, 0)]] Sampler2D u_Backdrop;
 
 struct PC { uint maxK; };
 [[vk::push_constant]] PC pc;
@@ -19,9 +20,10 @@ struct FOut
 
 OITNode LoadNode(uint it)
 {
-    uint4 n = g_Nodes.Load4(16u + it * 16u);
+    const uint base = OitNodeOffset(it);
+    const uint4 n = g_Nodes.Load4(base);
     OITNode o;
-    o.colorRGB9E5 = n.x; o.depthAlpha = n.y; o.entityID = n.z; o.next = n.w;
+    o.color = n.x; o.through = n.y; o.depthAlpha = n.z; o.entityID = n.w; o.next = g_Nodes.Load(base + 16u);
     return o;
 }
 
@@ -35,10 +37,11 @@ FOut main(float4 fragCoord : SV_Position)
 
     uint  keys  [OIT_MAX_K];
     uint  colors[OIT_MAX_K];
+    uint  passes[OIT_MAX_K];
     uint  nearestEntity = 0u;
     uint  kept = 0u;
     float3 tailColor = float3(0.0);
-    float  tailTrans = 1.0;
+    float3 tailTrans = float3(1.0);
 
     const uint K = min(pc.maxK, OIT_MAX_K);
 
@@ -52,47 +55,46 @@ FOut main(float4 fragCoord : SV_Position)
             uint i = kept;
             while (i > 0u && keys[i - 1u] > n.depthAlpha)
             {
-                keys[i] = keys[i - 1u]; colors[i] = colors[i - 1u];
+                keys[i] = keys[i - 1u]; colors[i] = colors[i - 1u]; passes[i] = passes[i - 1u];
                 --i;
             }
-            keys[i] = n.depthAlpha; colors[i] = n.colorRGB9E5;
+            keys[i] = n.depthAlpha; colors[i] = n.color; passes[i] = n.through;
             if (i == 0u) nearestEntity = n.entityID;
             ++kept;
         }
         else if (n.depthAlpha < keys[K - 1u])
         {
-            float ea = OitUnpackAlpha(keys[K - 1u]);
-            tailColor += OitUnpackRGB9E5(colors[K - 1u]) * ea;
-            tailTrans *= (1.0 - ea);
+            tailColor += OitUnpackRGB9E5(colors[K - 1u]);
+            tailTrans *= OitUnpackThrough(passes[K - 1u]);
             uint i = K - 1u;
             while (i > 0u && keys[i - 1u] > n.depthAlpha)
             {
-                keys[i] = keys[i - 1u]; colors[i] = colors[i - 1u];
+                keys[i] = keys[i - 1u]; colors[i] = colors[i - 1u]; passes[i] = passes[i - 1u];
                 --i;
             }
-            keys[i] = n.depthAlpha; colors[i] = n.colorRGB9E5;
+            keys[i] = n.depthAlpha; colors[i] = n.color; passes[i] = n.through;
             if (i == 0u) nearestEntity = n.entityID;
         }
         else
         {
-            float a = OitUnpackAlpha(n.depthAlpha);
-            tailColor += OitUnpackRGB9E5(n.colorRGB9E5) * a;
-            tailTrans *= (1.0 - a);
+            tailColor += OitUnpackRGB9E5(n.color);
+            tailTrans *= OitUnpackThrough(n.through);
         }
     }
 
     float3 C = float3(0.0);
-    float  T = 1.0;
+    float3 T = float3(1.0);
     for (uint i = 0u; i < kept; ++i)
     {
-        float a = OitUnpackAlpha(keys[i]);
-        C += T * a * OitUnpackRGB9E5(colors[i]);
-        T *= (1.0 - a);
+        C += T * OitUnpackRGB9E5(colors[i]);
+        T *= OitUnpackThrough(passes[i]);
     }
     C += T * tailColor;
     T *= tailTrans;
 
-    o.color    = float4(C, T);
+    const float grey = min(T.r, min(T.g, T.b));
+    if (any(T != grey.xxx)) C += u_Backdrop.Load(int3(px, 0)).rgb * (T - grey);
+    o.color    = float4(C, grey);
     o.entityID = nearestEntity;
     return o;
 }

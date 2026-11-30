@@ -196,6 +196,9 @@ exceeds 1e7 nits: an exploding reservoir weight puts 99.99% into the clamp, a he
 build, and passed every single-capture gate. Not in the default suite list: a Debug build is CPU-bound and
 would pass without testing anything, so any other config reports VOID.
 
+The `cache` suite's cost rows read `n/a` in Debug for the same reason: the starved GPU clocks down and the passes measure
+2.4 to 2.6 ms instead of 0.73 (Bistro, 1080p).
+
 ### Lost runs
 
 A run that dies (device loss, crash) writes no image and no metrics. Its rows must read VOID: image statistics come back
