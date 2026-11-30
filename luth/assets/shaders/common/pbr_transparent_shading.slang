@@ -57,7 +57,7 @@ uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
     {
         GPUMaterialData m = GetMaterial(g.materialSlot);   // stock decode: an emissive graph is not evaluated here
         float3 Le = m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
-        if ((m.flags & FLAG_HAS_EMISSIVE) != 0u) Le *= alpha.TexelLod0(m.emissiveIndex, g.uv0).rgb;
+        if ((m.flags & FLAG_HAS_EMISSIVE) != 0u) Le *= alpha.TexelLod0(m.emissiveIndex, SelectUV(m.flags, UV_SHIFT_EMISSIVE, g.uv0, g.uv1)).rgb;
         L += Le;
     }
     return known ? RAY_CACHED : RAY_UNKNOWN;
