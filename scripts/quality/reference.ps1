@@ -1177,9 +1177,11 @@ if ($Suites -contains 'glass') {
     foreach ($name in 'qa_glass_view_pane', 'qa_glass_view_block', 'qa_glass_view_block_tint', 'qa_glass_view_block_fog') {
         $fogged = $name -like '*_fog'; $tol = if ($fogged) { 0.04 } else { 0.02 }
         $exp = [double[]]$gfx.expected.$name; $roi = $gfx.rois.$name; $cv = 0
-        foreach ($mode in 'raster', 'pt') {
+        # One sheet is exact in the sorted mode too.
+        $modes = if ($name -eq 'qa_glass_view_pane') { 'raster', 'sorted', 'pt' } else { 'raster', 'pt' }
+        foreach ($mode in $modes) {
             $f = "$Out\$name.$mode.pfm"
-            $args_ = if ($mode -eq 'raster') { $raster } else { $vpt }
+            $args_ = if ($mode -eq 'raster') { $raster } elseif ($mode -eq 'sorted') { $raster + @('--set', 'transparency.mode=0') } else { $vpt }
             if ($fogged) { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[0,0,0]') }
             $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$($name -replace '_fog$', '').luth")) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
             $cv = [math]::Max($cv, $c)
@@ -1201,6 +1203,38 @@ if ($Suites -contains 'glass') {
         }
         $j = Hdr-Compare "$Out\$name.raster.pfm" "$Out\$name.pt.pfm"
         Add-Row 'glass' "${name}: raster vs PT" 'relMSE (record)' ([math]::Round($j.relMSE, 5)) 'record' (Status-For $cv $true) ("lumRatio {0:N4}" -f $j.lumRatio)
+    }
+
+    # Glass behind glass: a pane in front of a second pane and in front of the closed block, each the product of two closed
+    # forms. Both transparency modes: the sorted blend passes one grey share and reads the opaque copy for the rest, so the
+    # tint of a second pane is only approximate there (record).
+    $sroi = $gfx.rois.qa_glass_stack
+    foreach ($v in @(@{ Mode = 'raster'; Set = $raster }, @{ Mode = 'sorted'; Set = $raster + @('--set', 'transparency.mode=0') },
+                     @{ Mode = 'pt'; Set = $vpt })) {
+        $mode = $v.Mode; $f = "$Out\qa_glass_stack.$mode.pfm"
+        $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir 'qa_glass_stack.luth')) + $v.Set + @('--hdr', $f)) "$Out\qa_glass_stack.$mode.log"
+        foreach ($g in 'panes', 'block') {
+            $exp = [double[]]$gfx.expected."qa_glass_stack_$g"; $r = Glass-Ratio $f $sroi $g
+            $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $exp[$_] - 1) } | Measure-Object -Maximum).Maximum
+            $note = "rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2]
+            if ($mode -eq 'sorted') { Add-Row 'glass' "qa_glass_stack.$g.$mode" 'worst channel error (record)' ([math]::Round($worst, 4)) 'record' (Status-For $c $true) $note }
+            else { Add-Row 'glass' "qa_glass_stack.$g.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For $c ($worst -le 0.02)) $note }
+        }
+    }
+
+    # Light a pane scatters from an emitter outside the view. The emitter's own light may not depend on its cache entry:
+    # minSamples above any count leaves every entry untrusted.
+    $lroi = ($gfx.rois.qa_glass_lamp.pane) -join ','
+    $lamp = @($Project, '--scene', (Join-Path $sceneDir 'qa_glass_lamp.luth'))
+    $fp = "$Out\qa_glass_lamp.pt.pfm"
+    $cp = Invoke-Shot ($lamp + $vpt + @('--spp', '1024', '--hdr', $fp)) "$Out\qa_glass_lamp.pt.log"
+    $ref = (Roi-Lum $fp @($lroi))[0].meanRgb
+    foreach ($v in @(@{ Mode = 'raster'; Set = @() }, @{ Mode = 'untrusted'; Set = @('--set', 'radianceCache.minSamples=65535') })) {
+        $mode = $v.Mode; $f = "$Out\qa_glass_lamp.$mode.pfm"
+        $c = Invoke-Shot ($lamp + $raster + $v.Set + @('--hdr', $f)) "$Out\qa_glass_lamp.$mode.log"
+        $r = (Roi-Lum $f @($lroi))[0].meanRgb
+        $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $ref[$_] - 1) } | Measure-Object -Maximum).Maximum
+        Add-Row 'glass' "qa_glass_lamp.$mode" 'raster / PT, worst channel error' ([math]::Round($worst, 4)) '<=0.05' (Status-For ([math]::Max($c, $cp)) ($worst -le 0.05)) ("rgb {0:N4} {1:N4} {2:N4} vs {3:N4} {4:N4} {5:N4}" -f $r[0], $r[1], $r[2], $ref[0], $ref[1], $ref[2])
     }
 
     # Seen through glass in a mirror: the reflection ray goes on behind the glass, where a sky tap would be black here.
@@ -1239,15 +1273,16 @@ if ($Suites -contains 'glass') {
     # gates every sphere, raster its worst one, also in a lossless fog (albedo 1), which vanishes under that sky too.
     foreach ($name in 'qa_glass_furnace_closed', 'qa_glass_furnace_thin') {
         $keys = @($gfx.rois.$name.PSObject.Properties.Name)
-        foreach ($mode in 'pt', 'raster', 'raster_fog') {
+        foreach ($mode in 'pt', 'raster', 'sorted', 'raster_fog') {
             $f = "$Out\$name.$mode.pfm"
             $args_ = if ($mode -ne 'pt') { @('--set', 'renderMode=0', '--frames', '64') } else { @('--reference', '--frames', '4', '--spp', "$Spp") }
+            if ($mode -eq 'sorted') { $args_ += @('--set', 'transparency.mode=0') }
             if ($mode -eq 'raster_fog') { $args_ += $fogSet + @('--set', 'scene:environment.fog.albedo=[1,1,1]', '--set', 'scene:environment.fog.anisotropy=0') }
             $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "$name.luth"), '--width', '320', '--height', '240',
                                 '--env', $uniformEnv) + $args_ + @('--hdr', $f)) "$Out\$name.$mode.log"
             $l = @(Roi-Lum $f @($keys | ForEach-Object { $gfx.rois.$name.$_ -join ',' }))
             if ($mode -ne 'pt') {
-                $tol = if ($mode -eq 'raster') { 0.01 } else { 0.05 }
+                $tol = if ($mode -eq 'raster_fog') { 0.05 } else { 0.01 }
                 $w = ($l | ForEach-Object { [math]::Abs($_.meanLum - 1) } | Measure-Object -Maximum).Maximum
                 Add-Row 'glass' "$name.$mode" 'worst |sphere / sky - 1|' ([math]::Round($w, 4)) "<=$tol" (Status-For $c ($w -le $tol)) (($l | ForEach-Object { '{0:N3}' -f $_.meanLum }) -join ' ')
                 continue
@@ -1665,8 +1700,12 @@ if ($Suites -contains 'cache') {
         }
     }
 
-    # Cost on the test scenes: GPU span with and without the cache (build per -Config; record) and the cache's own passes.
-    if (Test-Path $TestProject) {
+    # Cost on the test scenes: GPU span with and without the cache (record) and the cache's own passes. Not in Debug: its
+    # CPU takes over a second per Bistro frame, the idle GPU clocks down and the same passes read three times as long.
+    if ($Config -eq 'Debug') {
+        Add-Row 'cache' 'Sponza, Bistro 1080p' 'update + resolve GPU ms' 'n/a' '<=1.0' 'n/a' 'timed with -Config Release only'
+    }
+    elseif (Test-Path $TestProject) {
         $tScenes = Join-Path (Split-Path -Parent $TestProject) 'assets\scenes'
         foreach ($sc in 'Sponza.luth', 'Bistro.luth') {
             $nm = [IO.Path]::GetFileNameWithoutExtension($sc)

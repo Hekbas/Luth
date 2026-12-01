@@ -25,6 +25,11 @@ beside it, per channel):
                             thickness: T = (1-F)^2 C; an opaque-mode route or the authored thickness both fail.
                             Its frame (ROI 'tir') shows the backdrop by total reflection off the side wall: same T.
 
+  qa_glass_stack            the thin pane in front of a second one, and in front of the closed block: the product of the
+                            two closed forms. A layer drawn over the one behind it, not through it, shows only its own.
+  qa_glass_lamp             a pane that also scatters (transmission 0.5) under an emissive panel outside the view. No
+                            closed form: raster against the path tracer, also with every radiance-cache entry untrusted.
+
 Base colour of closed glass, TINT on lossless or absorbing volumes: light takes it once per passage, so a missing tint,
 one per interface and one per internal reflection all miss the closed form:
 
@@ -96,7 +101,7 @@ def material(name, n, color, emissive=0.0, glass=None, metal=False):
         mat.update({"roughness": 0.05, "specular": 1.0, "transmission": 1.0, "ior": IOR,
                     "thickness": glass['thickness'], "attenuation": glass['attenuation'],
                     "thinWalled": glass['thin']})
-        mat.update({k: glass[k] for k in ('ior', 'roughness') if k in glass})
+        mat.update({k: glass[k] for k in ('ior', 'roughness', 'transmission') if k in glass})
     if metal:
         mat.update({"metalness": 1.0, "roughness": 0.04})
     write(os.path.join(ASSETS, 'materials', name + '.mat'), mat)
@@ -433,6 +438,33 @@ for tag, x in GLASS_M.items():
     y = math.radians(YAW_M)
     ci = abs(x * math.sin(y) + 6.0 * math.cos(y)) / math.hypot(x, 6.0)
     expect['qa_glass_mirror_' + tag] = pane_T(ci) if tag == 'pane' else slab_T(ci)
+
+# Layers behind a pane, and a pane lit by an emitter. Ids in their own range: the counters above must not shift.
+CAM_V = [0.0, 1.0, 4.5]
+view_cam = lambda n: entity(n, 'Camera', CAM_V, [PITCH_V, 0.0, 0.0], [1.0, 1.0, 1.0], 'camera',
+                            {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
+                             "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV_V})
+STACK = {'panes': -0.9, 'block': 0.9}
+pane_at = lambda n, x, z: mesh(n, 'Pane', PLANE, mats['pane'], [x, 1.0, z], [0.0, 0.0, 0.0], [0.6, 0.6, 1.0])
+scene('qa_glass_stack', 0x50,
+      [view_cam(0x500), pane_at(0x501, STACK['panes'], 0.0), pane_at(0x502, STACK['panes'], -1.0),
+       pane_at(0x503, STACK['block'], 1.0),
+       mesh(0x504, 'Block', CUBE, mats['block'], [STACK['block'], 1.0, 0.0], [0.0, 0.0, 0.0], [0.7, 0.9, 0.3]),
+       mesh(0x505, 'Backdrop', PLANE, backdrop, [0.0, 1.0, -2.0], [0.0, 0.0, 0.0], [3.0, 2.0, 1.0])])
+rois['qa_glass_stack'] = {"open": view_project([0.0, 1.0, -2.0]) + [R]}
+for tag, x in STACK.items():
+    rois['qa_glass_stack'][tag] = view_project([x, 1.0, 0.0]) + [R]
+    ci = view_cos([x, 1.0, 0.0])
+    F = fresnel(ci, 1.0 / IOR)
+    second = pane_T(ci) if tag == 'panes' else [(1.0 - F) ** 2 * c ** (1.0 / cos_t(ci)) for c in C_BLOCK]
+    expect['qa_glass_stack_' + tag] = [a * b for a, b in zip(pane_T(ci), second)]
+
+frost = material('qa_glass_frost', 80, [0.9, 0.7, 0.4],
+                 glass={"thickness": D_PANE, "attenuation": [1.0, 1.0, 1.0, 0.0], "thin": True, "transmission": 0.5})
+scene('qa_glass_lamp', 0x51,
+      [view_cam(0x510), mesh(0x511, 'Pane', PLANE, frost, [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+       mesh(0x512, 'Panel', PLANE, mats['panel'], [0.0, 4.2, 2.5], [130.0, 0.0, 0.0], [4.0, 2.0, 1.0])])
+rois['qa_glass_lamp'] = {"pane": view_project([0.0, 1.0, 0.0]) + [0.27]}
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')
