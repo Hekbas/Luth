@@ -40,10 +40,12 @@ struct PC
 // isBackdrop: the camera ray's own sky (backdrop weight and sun disk); deeper misses take the lighting weight.
 float3 SampleEnv(float3 dir, bool isBackdrop) { return isBackdrop ? SkyBackdrop(dir) : SkyRadiance(dir); }
 
-// Solid-angle pdf with which local-light NEE would have generated a hit on this emitter, seen from
-// `dist` away at incidence `cosLight`. power_i = 2*pi*area_i*Lum(Le_i) and pmf_i = power_i/total give
-// pdf_area = pmf/area = 2*pi*Lum(Le)/total, so the AREA CANCELS and the pdf follows from the hit's own
-// emission plus the stored total, needing no hit->light-index reverse lookup. see LightTypes.h
+// MIS density of light sampling at a point of an emitter that radiates Le, seen from `dist` away at incidence
+// `cosLight`. power_i = 2*pi*area_i*Lum(Le_i) and pmf_i = power_i/total give pdf_area = 2*pi*Lum(Le)/total: the AREA
+// CANCELS, so no hit->light-index reverse lookup is needed. see LightTypes.h
+// invariant: both strategies price a point by the emission AT that point (the hit, and EmitterRadianceAt for a light
+// sample). On a textured emitter this differs from the true density, which follows the triangle's mean; the weights
+// still sum to 1, which is all MIS needs to stay unbiased.
 //
 // Returns 0 when no alias table exists, which is also the correct answer for an emitter NEE cannot
 // reach: the gatherer drops skinned/deformable meshes and anything under minPowerLum, and BSDF sampling
@@ -54,6 +56,40 @@ float EmitterNeePdfSolid(float3 Le, float dist, float cosLight)
     if (total <= 0.0 || cosLight <= 1.0e-6) return 0.0;
     float pdfArea = 2.0 * GI_PI * Luminance(Le) / total;
     return pdfArea * (dist * dist) / cosLight;
+}
+
+// The emission a BSDF ray would read at a triangle-light sample (point x + L dist): texel, graph and coverage, where the
+// light record only holds the triangle's mean. A short ray through the point finds the surface; when none is there (a
+// coarser LOD in the TLAS, a sample on the very edge) the mean stands in.
+float3 EmitterRadianceAt(float3 x, float3 L, float dist, float3 meanLe)
+{
+    const float h = max(1.0e-3 * dist, 1.0e-3);
+    RayDesc ray; ray.Origin = x + L * (dist - h); ray.TMin = 0.0; ray.Direction = L; ray.TMax = 2.0 * h;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_NON_OPAQUE, GT_VIS_ALL, ray);
+    float best = 1.0e30; uint inst = 0u, prim = 0u; float2 bary = float2(0.0); float3x4 o2w = (float3x4)0.0; float tHit = 0.0;
+    while (q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE || !GtIsEmissiveLight(pc.geomTable[q.CandidateInstanceID()])) continue;
+        const float off = abs(q.CandidateTriangleRayT() - h);
+        if (off >= best) continue;
+        best = off; tHit = q.CandidateTriangleRayT();
+        inst = q.CandidateInstanceID(); prim = q.CandidatePrimitiveIndex();
+        bary = q.CandidateTriangleBarycentrics(); o2w = q.CandidateObjectToWorld3x4();
+    }
+    if (best > 1.0e29) return meanLe;
+    if (!CandidatePasses(pc.geomTable, inst, prim, bary, o2w, ray.Origin, L, tHit)) return float3(0.0);
+    return FetchHitSurface(pc.geomTable, inst, prim, bary, o2w, L, ray.Origin + L * tHit).emission;
+}
+
+// ReSampleLight's incident radiance for a triangle sample with the exact emission in place of the mean; also returns
+// that emission and the cosine at the light for the MIS weight.
+float3 TriSampleRadiance(float3 x, LightSample ls, uint lightIndex, out float3 Le, out float cosL)
+{
+    const TriLightData t = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
+    cosL = abs(dot(normalize(cross(t.e1, t.e2)), ls.L));
+    Le   = EmitterRadianceAt(x, ls.L, ls.dist, t.avgLe);
+    return Le * (cosL / (ls.dist * ls.dist));
 }
 
 // invariant: an emitter behind a blended surface or closed glass is NEE's alone (weight 1) and the BSDF side gives it
@@ -94,14 +130,14 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
         if (invSourcePdf > 0.0 && any(ls.Li > 0.0) && any(Tg > 0.0))
         {
             const float ph = PhaseHG(dot(ls.L, v), g);
+            float3 Le = float3(0.0); float cosL = 0.0;
+            const bool isTri = (lightIndex & LIGHT_TYPE_TRI) != 0u;
+            if (isTri) ls.Li = TriSampleRadiance(x, ls, lightIndex, Le, cosL);
             float3 contrib = ls.Li * Tg * SegmentTransmittance(x, x + ls.L * ls.dist) * ph * invSourcePdf;
-            if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
+            if (isTri)
             {
-                TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
-                float3       nL = normalize(cross(t.e1, t.e2));
-                float      cosL = abs(dot(nL, ls.L));
                 if (cosL > 1.0e-6 && !CrossesNonShadowingFrom(x, ls.L, ShadowTMaxFromHit(true, ls.dist)))
-                    contrib *= MisPowerWeight((ls.dist * ls.dist) / (invSourcePdf * cosL), ph);
+                    contrib *= MisPowerWeight(EmitterNeePdfSolid(Le, ls.dist, cosL), ph);
             }
             Lo += contrib;
         }
@@ -137,18 +173,17 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
                         : float3(1.0);
         if (lit && any(Tg > 0.0))
         {
+            float3 Le = float3(0.0); float cosL = 0.0;
+            const bool isTri = (lightIndex & LIGHT_TYPE_TRI) != 0u;
+            if (isTri) ls.Li = TriSampleRadiance(x, ls, lightIndex, Le, cosL);
             float3 Li = ls.Li * Tg;
             if (MediumActive()) Li *= SegmentTransmittance(x, x + ls.L * ls.dist);   // guarded: fog-off stays bit-exact
             float3 contrib = EvalSurfBRDFTimesNdotL(ls.L, Li, V, surf) * invSourcePdf;
-            if ((lightIndex & LIGHT_TYPE_TRI) != 0u)
+            if (isTri)
             {
-                // Solid-angle density of this area-measure draw: d^2 / (invSourcePdf cos_light).
-                TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
-                float3       nL = normalize(cross(t.e1, t.e2));
-                float      cosL = abs(dot(nL, ls.L));
                 if (cosL > 1.0e-6 && !CrossesNonShadowing(x, s.ng, ls.L, ShadowTMaxFromHit(true, ls.dist)))
                 {
-                    float pdfLight = (ls.dist * ls.dist) / (invSourcePdf * cosL);
+                    float pdfLight = EmitterNeePdfSolid(Le, ls.dist, cosL);
                     float pdfBsdf  = BsdfPdfReflect(V, ls.L, s, surf, lp);
                     contrib *= MisPowerWeight(pdfLight, pdfBsdf);
                 }

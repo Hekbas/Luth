@@ -1277,6 +1277,29 @@ if ($Suites -contains 'area') {
         if ($j) { Add-Row 'area' 'qa_area_glossy' $m[1] ([math]::Round($j.meanLumRatio, 4)) ("1+/-{0}" -f $m[2]) (Status-For ([math]::Max($c1, $m[3])) ([math]::Abs($j.meanLumRatio - 1) -le $m[2])) ("relMSE {0:N5}" -f $j.relMSE) }
         else    { Add-Row 'area' 'qa_area_glossy' $m[1] $null ("1+/-{0}" -f $m[2]) 'VOID(no metrics)' }
     }
+
+    # Textured emitters (make_emitter_fixtures.py): a panel whose emissive map is half black. Light sampling must agree
+    # with what a ray hit reads: the path tracer with and without light sampling, each against the closed form. ReSTIR DI
+    # carries one mean per triangle, exact on the grid; on the two-triangle quad it is an approximation and recorded only.
+    $efx = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_emitter_rois.json') -Raw | ConvertFrom-Json
+    $ept = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=2',
+             '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '4096')
+    foreach ($name in 'qa_emitter_quad', 'qa_emitter_grid') {
+        $base = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"))
+        $fn = "$Out\$name.nee.pfm"; $fb = "$Out\$name.bsdf.pfm"; $fe = "$Out\$name.est.pfm"
+        $cn = Invoke-Shot ($base + $ept + @('--hdr', $fn)) "$Out\$name.nee.log"
+        $cb = Invoke-Shot ($base + $ept + @('--set', 'pathTrace.nee=0', '--hdr', $fb)) "$Out\$name.bsdf.log"
+        $ce = Invoke-Shot ($base + $aest + @('--set', 'restirDi.spatialNeighbours=0', '--sequence', "$Out\$name.seq.json", '--hdr', $fe)) "$Out\$name.est.log"
+        foreach ($k in $efx.rois.$name.PSObject.Properties.Name) {
+            $roi = ($efx.rois.$name.$k) -join ','
+            $n = (Roi-Lum $fn @($roi))[0].meanLum; $b = (Roi-Lum $fb @($roi))[0].meanLum; $e = (Roi-Lum $fe @($roi))[0].meanLum
+            $x = $efx.expected.$name.$k
+            Add-Row 'area' "$name.$k" 'PT, light sampling / BSDF only' ([math]::Round($n / $b, 4)) '1+/-0.02' (Status-For ([math]::Max($cn, $cb)) ([math]::Abs($n / $b - 1) -le 0.02))
+            Add-Row 'area' "$name.$k" 'PT / closed form' ([math]::Round($n / $x, 4)) '1+/-0.025' (Status-For $cn ([math]::Abs($n / $x - 1) -le 0.025))
+            $st = if ($name -eq 'qa_emitter_grid') { Status-For ([math]::Max($cb, $ce)) ([math]::Abs($e / $b - 1) -le 0.02) } else { 'INFO' }
+            Add-Row 'area' "$name.$k" 'ReSTIR DI, no spatial reuse / PT BSDF only' ([math]::Round($e / $b, 4)) '1+/-0.02' $st
+        }
+    }
 }
 
 if ($Suites -contains 'fog') {
