@@ -40,6 +40,7 @@ namespace Luth
         virtual std::string GetFormatString() const override;
 
         virtual TextureWrapMode GetWrapMode() const override { return m_WrapMode; }
+        virtual TextureWrapMode GetWrapModeV() const override { return m_WrapModeV; }
         virtual void SetWrapMode(TextureWrapMode mode) override;
 
         virtual std::pair<TextureFilterMode, TextureFilterMode> GetFilterMode() const override { return { m_MinFilter, m_MagFilter }; }

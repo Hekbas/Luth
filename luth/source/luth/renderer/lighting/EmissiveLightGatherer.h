@@ -21,7 +21,7 @@ namespace Luth
         void Gather(const RenderSnapshot& snapshot, GatheredLights& lights,
                     const EmissiveLightSettings& settings, bool diEnabled);
 
-        // Emissive-texture averages still being computed off-thread. Captures wait for zero so an emitter
+        // Emissive maps whose per-triangle means are still being computed off-thread. Captures wait for zero so an emitter
         // is never measured at its untextured placeholder power.
         static u32 PendingTextureAverages();
 

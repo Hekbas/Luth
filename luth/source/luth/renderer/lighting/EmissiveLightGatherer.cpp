@@ -3,108 +3,22 @@
 #include "luth/renderer/lighting/EmissiveLightGatherer.h"
 #include "luth/renderer/PhotometricUnits.h"
 #include "luth/renderer/lighting/EmissiveLight.h"
+#include "luth/renderer/lighting/EmissiveTriangleMeans.h"
 #include "luth/renderer/settings/EmissiveLightSettings.h"
 #include "luth/renderer/material/Material.h"
 #include "luth/renderer/resources/Model.h"
-#include "luth/renderer/resources/Texture.h"
 #include "luth/resources/AssetManager.h"
-#include "luth/resources/AssetDatabase.h"
 #include "luth/resources/Image.h"
-#include "luth/jobs/IOThread.h"
-#include "luth/jobs/SpinLock.h"
 #include "luth/core/RenderSnapshot.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstring>
-#include <unordered_map>
-#include <chrono>
 
 namespace Luth
 {
     namespace
     {
         inline f32 LumOf(const Vec3& c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
-
-        // Mean texel of each emissive texture, decoded from its source image once, off the stages. The
-        // triangle list emits factor * strength * mean instead of a flat factor, so a mostly black emissive
-        // map no longer lights like a white panel. Decoded as the GPU samples the texture (MeanTexelRgb); per-texel
-        // radiance across the triangle is a later step.
-        // An average and the texture generation (Asset::Generation) and decode it was read for: a reloaded or
-        // re-roled texture reads its source again.
-        struct TextureAverage { Vec3 value = Vec3(1.0f); u32 generation = 0; bool srgb = true; };
-        struct TextureRequest { std::chrono::steady_clock::time_point issued; u32 generation = 0; bool srgb = true; };
-
-        struct TextureAverages
-        {
-            SpinLock                                             lock;
-            std::unordered_map<UUID, TextureAverage, UUIDHash>   done;
-            std::unordered_map<UUID, TextureRequest, UUIDHash>   requested;   // the read in flight, if any
-            std::atomic<u32>                                     pending{ 0 };   // == requested.size()
-        };
-        TextureAverages& Averages() { static TextureAverages a; return a; }
-
-        // True with `out` once an average is known; the first call (and the first after the texture reloaded)
-        // queues the source read on the IOThread, and a reloaded texture keeps its previous average until the new
-        // one lands. The IOThread drops a read when its callback slots are all busy, so an unanswered request is
-        // re-issued after a timeout; a late duplicate answer just rewrites the same value.
-        bool EmissiveTextureAverage(const UUID& tex, Vec3& out)
-        {
-            constexpr auto k_Retry = std::chrono::seconds(3);
-            TextureAverages& a = Averages();
-            const auto resident = AssetManager::GetAsset<Texture>(tex);
-            const u32 gen = resident ? resident->Generation() : 0u;
-            // Not resident yet: assume Color, the usual emissive role; a data-role texture reads again once it is.
-            const bool srgb = !resident || IsSrgbFormat(resident->GetFormat());
-            const auto now = std::chrono::steady_clock::now();
-            bool known = false;
-            {
-                SpinLockGuard g(a.lock);
-                if (auto it = a.done.find(tex); it != a.done.end())
-                {
-                    out = it->second.value;
-                    if (it->second.generation == gen && it->second.srgb == srgb) return true;
-                    known = true;
-                }
-                auto [req, first] = a.requested.try_emplace(tex, TextureRequest{ now, gen, srgb });
-                if (first) a.pending.fetch_add(1, std::memory_order_relaxed);
-                else
-                {
-                    if (req->second.generation == gen && req->second.srgb == srgb && now - req->second.issued < k_Retry)
-                        return known;
-                    req->second = { now, gen, srgb };
-                }
-            }
-            const std::filesystem::path path = AssetDatabase::Exists(tex) ? AssetDatabase::GetMetadata(tex).Path
-                                                                          : std::filesystem::path{};
-            std::error_code ec;
-            if (path.empty() || !std::filesystem::exists(path, ec))
-            {
-                SpinLockGuard g(a.lock);
-                a.done[tex] = { Vec3(1.0f), gen, srgb };   // unknown source: keep the untextured power rather than none
-                out = Vec3(1.0f);
-                if (a.requested.erase(tex)) a.pending.fetch_sub(1, std::memory_order_release);
-                return true;
-            }
-            IOThread::ReadFile(path.string(), [tex, gen, srgb](std::vector<u8> bytes) {
-                Vec3 avg(1.0f);
-                const Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
-                if (img.valid && img.width > 0 && img.height > 0)
-                    avg = MeanTexelRgb(img.pixels.data(), size_t(img.width) * img.height, srgb);
-                TextureAverages& av = Averages();
-                SpinLockGuard g(av.lock);
-                // Only the answer to the read in flight lands; a late one for another generation is stale. (Generations
-                // are not monotonic here: an evicted or reopened texture starts again at 0.)
-                if (auto req = av.requested.find(tex);
-                    req != av.requested.end() && req->second.generation == gen && req->second.srgb == srgb)
-                {
-                    av.done[tex] = { avg, gen, srgb };
-                    av.requested.erase(req);
-                    av.pending.fetch_sub(1, std::memory_order_release);
-                }
-            });
-            return known;
-        }
 
         // The material's emissive map, if it samples one.
         const MapInfo* EmissiveMap(const Material& mat)
@@ -178,14 +92,15 @@ namespace Luth
             return;
         }
 
-        // Per-instance radiance: factor * strength * emissive-texture mean (placeholder 1 while the mean is
-        // still being computed, so a fresh scene starts at the old untextured power, never at zero).
+        // Radiance of an instance before its emissive map: factor * strength. The map contributes one mean per triangle
+        // (1 while it is still being read, so a fresh scene starts at the untextured power, never at zero).
         auto instanceLe = [](const Material& mat) {
-            Vec3 texAvg(1.0f);
-            if (const MapInfo* em = EmissiveMap(mat))
-                if (!EmissiveTextureAverage(em->Uuid, texAvg)) texAvg = Vec3(1.0f);
-            return mat.GetEmissiveColor() * mat.GetEmissiveStrength() * texAvg * HarnessRenderSettings::Get().emissive
+            return mat.GetEmissiveColor() * mat.GetEmissiveStrength() * HarnessRenderSettings::Get().emissive
                  * HarnessRenderSettings::Get().scale;
+        };
+        auto mapMeans = [](const Material& mat, const MeshDrawSnapshot& row, const std::shared_ptr<Model>& model) {
+            const MapInfo* em = EmissiveMap(mat);
+            return em ? EmissiveMeans::Get(*em, row.modelUUID, model, row.meshIndex) : EmissiveMeans::Result{};
         };
 
         // Triangle-list hash (transforms, radiance, residency, cutoff).
@@ -206,6 +121,7 @@ namespace Luth
             for (int i = 0; i < 16; ++i) mixF(wm[i]);
             const Vec3 le = instanceLe(*mat);
             mixF(le.x); mixF(le.y); mixF(le.z);
+            mix(mapMeans(*mat, m, model).serial);
         }
         mixF(settings.minPowerLum);
         // The power floor is judged in exposed units, so the same triangles survive at any EV and emitter scale.
@@ -220,6 +136,7 @@ namespace Luth
         ++lights.triEpoch;   // triangle indices move: ReSTIR drops history that names a triangle
 
         // Rebuild the world-space emissive triangle list.
+        EmissiveMeans::Prune();
         lights.tris.clear();
         lights.emitterEntities.clear();
         for (const auto& m : snapshot.meshes)
@@ -233,9 +150,9 @@ namespace Luth
             const MeshData& md = meshes[m.meshIndex];
             if (md.Vertices.empty() || md.Indices.empty()) continue;   // skinned mesh keeps verts in SkinnedVertices
 
-            const Vec3 avgLe = instanceLe(*mat);
-            const f32  leLum = LumOf(avgLe);
-            if (leLum <= 0.0f) continue;
+            const Vec3 le = instanceLe(*mat);
+            if (LumOf(le) <= 0.0f) continue;
+            const EmissiveMeans::Result map = mapMeans(*mat, m, model);
             const size_t trisBefore = lights.tris.size();
 
             const Mat4& W = m.worldMatrix;
@@ -244,6 +161,9 @@ namespace Luth
             const u32   vn = static_cast<u32>(V.size());
             for (size_t t = 0; t + 2 < I.size(); t += 3)
             {
+                const Vec3 avgLe = map.means ? le * (*map.means)[t / 3] : le;
+                const f32  leLum = LumOf(avgLe);
+                if (leLum <= 0.0f) continue;                          // an unlit part of the map
                 const u32 i0 = I[t + 0], i1 = I[t + 1], i2 = I[t + 2];
                 if (i0 >= vn || i1 >= vn || i2 >= vn) continue;
                 const Vec3 p0 = Vec3(W * Vec4(V[i0].Position, 1.0f));
@@ -327,8 +247,5 @@ namespace Luth
         BuildAliasTable(power, lights.alias, lights.totalPower);
     }
 
-    u32 EmissiveLightGatherer::PendingTextureAverages()
-    {
-        return Averages().pending.load(std::memory_order_acquire);
-    }
+    u32 EmissiveLightGatherer::PendingTextureAverages() { return EmissiveMeans::Pending(); }
 }
