@@ -806,8 +806,9 @@ Code: `lighting/LightGatherer.{h,cpp}`, `lighting/LightSlotTable.h`, `lighting/E
   `tris[]` is rebuilt; ReSTIR DI drops its history on a change.
 - A textured emitter's `avgLe` is the mean of its map over that triangle's own UV footprint (`EmissiveTriangleMeans`:
   the material's UV set, the texture's wrap modes and transfer function, coarser mips for triangles above 128 texels).
-  `EmissiveMeans::Get` computes the means of a (map, model mesh, UV set) once, off the stages; the source image is
-  decoded once for all meshes that use it and dropped. Until they land the map counts as white. Power, alias table and
+  `EmissiveMeans::Get` computes the means of a (map, model mesh, UV set) once, in a background job; the source image is
+  decoded once for all meshes that use it and dropped. Until they land the map's last known mean stands in (white before
+  the first read). Graph materials keep the whole map's mean: a graph may move or ignore the map. Power, alias table and
   every raster consumer use this one value. invariant: it equals what a ray hit reads only on average, so a large
   triangle the map varies across (a two-triangle screen) lights its surroundings as if blurred.
 - The path tracer does not settle for the mean: its light samples read the emission at the sampled point

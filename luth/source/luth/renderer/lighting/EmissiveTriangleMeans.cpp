@@ -7,7 +7,9 @@
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/Image.h"
 #include "luth/jobs/IOThread.h"
+#include "luth/jobs/JobSystem.h"
 #include "luth/jobs/SpinLock.h"
+#include "luth/memory/Memory.h"
 
 #include <algorithm>
 #include <atomic>
@@ -154,7 +156,7 @@ namespace Luth
                 { return generation == o.generation && srgb == o.srgb && wrapU == o.wrapU && wrapV == o.wrapV; }
             };
             struct Entry { Source source; Result result; Clock::time_point used; };
-            struct Job   { Key key; Source source; };
+            struct Job   { u64 id = 0; Key key; Source source; };
             struct Read  { u64 id = 0; u32 generation = 0; bool srgb = true; std::vector<Job> jobs; };
 
             struct State
@@ -162,63 +164,82 @@ namespace Luth
                 SpinLock                                 lock;
                 std::unordered_map<Key, Entry, KeyHash>  entries;
                 std::unordered_map<UUID, Read, UUIDHash> reads;     // one per map being read; its meshes share the decode
-                u64                                      serial = 0;
-                u64                                      readId = 0;
+                std::unordered_map<UUID, Vec3, UUIDHash> mapMeans;   // last known mean of each whole map
+                u64                                      nextId = 0;   // reads, jobs and result serials
                 std::atomic<u32>                         pending{ 0 };   // == reads.size()
             };
             State& S() { static State s; return s; }
 
-            void Publish(State& s, const Job& job, std::shared_ptr<const TriangleMeans> means)   // lock held
-            {
-                Entry& e = s.entries[job.key];
-                e.source = job.source;
-                e.result = { std::move(means), ++s.serial };
-                e.used   = Clock::now();
-            }
+            struct Decode { UUID map; u64 id = 0; std::vector<u8> bytes; };
 
             // The source file of one map: decode once, then serve every mesh that asked, also those that ask meanwhile.
-            void OnRead(const UUID& map, u64 id, std::vector<u8> bytes)
+            void Run(const Decode& in)
             {
+                LH_PROFILE_FUNCTION();
                 State& s = S();
                 bool srgb = true;
                 {
                     SpinLockGuard g(s.lock);
-                    auto it = s.reads.find(map);
-                    if (it == s.reads.end() || it->second.id != id) return;   // superseded by a reload
+                    auto it = s.reads.find(in.map);
+                    if (it == s.reads.end() || it->second.id != in.id) return;   // superseded by a reload
                     srgb = it->second.srgb;
                 }
-                Image::LoadResult8 img = Image::LoadFromMemory(bytes.data(), bytes.size());
-                bytes = {};
+                Image::LoadResult8 img = Image::LoadFromMemory(in.bytes.data(), in.bytes.size());
                 std::unique_ptr<EmissiveTexels> texels;
                 if (img.valid && img.width > 0 && img.height > 0)
                     texels = std::make_unique<EmissiveTexels>(std::move(img.pixels), img.width, img.height, srgb);
+                const Vec3 mapMean = texels ? texels->Mean() : Vec3(1.0f);
 
+                std::vector<Job> jobs;
+                std::vector<std::shared_ptr<const TriangleMeans>> means;
                 for (;;)
                 {
-                    Job job;
                     {
+                        // Results land together: each landing rebuilds the light list and drops ReSTIR DI history.
                         SpinLockGuard g(s.lock);
-                        auto it = s.reads.find(map);
-                        if (it == s.reads.end() || it->second.id != id) return;
-                        if (it->second.jobs.empty())
+                        auto it = s.reads.find(in.map);
+                        if (it == s.reads.end() || it->second.id != in.id) return;
+                        auto& listed = it->second.jobs;
+                        s.mapMeans[in.map] = mapMean;
+                        const u64 serial = ++s.nextId;
+                        for (size_t i = 0; i < jobs.size(); ++i)
+                        {
+                            // A job that was replaced meanwhile (its model reloaded) is no longer listed.
+                            if (std::erase_if(listed, [&](const Job& j) { return j.id == jobs[i].id; }) == 0) continue;
+                            s.entries[jobs[i].key] = { jobs[i].source, { std::move(means[i]), mapMean, serial }, Clock::now() };
+                        }
+                        if (listed.empty())
                         {
                             s.reads.erase(it);
                             s.pending.fetch_sub(1, std::memory_order_release);
                             return;
                         }
-                        job = it->second.jobs.back();
+                        jobs = listed;   // they stay listed while they run, so Get does not queue them again
                     }
-                    std::shared_ptr<const TriangleMeans> means;
-                    if (const auto model = job.source.model.lock(); model && texels)
-                        means = std::make_shared<const TriangleMeans>(ComputeTriangleMeans(
-                            model->GetMeshesData()[job.key.mesh], *texels, job.key.uvIndex, job.source.wrapU, job.source.wrapV));
-                    SpinLockGuard g(s.lock);
-                    Publish(s, job, std::move(means));
-                    // The job stayed listed while it ran, so Get did not queue it again.
-                    if (auto it = s.reads.find(map); it != s.reads.end() && it->second.id == id)
-                        std::erase_if(it->second.jobs, [&](const Job& j) { return j.key == job.key && j.source.SameMap(job.source)
-                            && !j.source.model.owner_before(job.source.model) && !job.source.model.owner_before(j.source.model); });
+                    means.assign(jobs.size(), nullptr);
+                    for (size_t i = 0; i < jobs.size() && !JobSystem::IsQuiescing(); ++i)
+                        if (const auto model = jobs[i].source.model.lock(); model && texels)
+                            means[i] = std::make_shared<const TriangleMeans>(ComputeTriangleMeans(
+                                model->GetMeshesData()[jobs[i].key.mesh], *texels, jobs[i].key.uvIndex,
+                                jobs[i].source.wrapU, jobs[i].source.wrapV));
+                    if (JobSystem::IsQuiescing())   // a project switch waits for this job: give up, a later Get asks again
+                    {
+                        SpinLockGuard g(s.lock);
+                        if (auto it = s.reads.find(in.map); it != s.reads.end() && it->second.id == in.id)
+                        {
+                            s.reads.erase(it);
+                            s.pending.fetch_sub(1, std::memory_order_release);
+                        }
+                        return;
+                    }
                 }
+            }
+
+            void RunJob(JobSystem::JobArgs args)
+            {
+                Decode* in = static_cast<Decode*>(args.data);
+                Run(*in);
+                LH_DELETE(Memory::Category::Rendering, in);
             }
         }
 
@@ -242,6 +263,7 @@ namespace Luth
             u64 readId = 0;
             {
                 SpinLockGuard g(s.lock);
+                if (auto it = s.mapMeans.find(map.Uuid); it != s.mapMeans.end()) known.mapMean = it->second;
                 if (auto it = s.entries.find(key); it != s.entries.end() && it->second.source.SameModel(model))
                 {
                     it->second.used = Clock::now();
@@ -253,23 +275,31 @@ namespace Luth
                 if (first) s.pending.fetch_add(1, std::memory_order_relaxed);
                 if (first || read.generation != src.generation || read.srgb != src.srgb)
                 {
-                    read = { ++s.readId, src.generation, src.srgb, {} };
+                    read = { ++s.nextId, src.generation, src.srgb, {} };
                     readId = read.id;
                 }
                 auto job = std::find_if(read.jobs.begin(), read.jobs.end(), [&](const Job& j) {
                     return j.key == key && j.source.SameMap(src) && j.source.SameModel(model); });
-                if (job == read.jobs.end()) read.jobs.push_back({ key, src });
+                if (job == read.jobs.end())
+                {
+                    std::erase_if(read.jobs, [&](const Job& j) { return j.key == key; });   // for an older model or map
+                    read.jobs.push_back({ ++s.nextId, key, src });
+                }
             }
             if (readId == 0) return known;   // in flight
 
-            // An unreadable source ends in OnRead with no bytes, which publishes "unknown": the untextured power.
+            // Decoding and integrating can take a while: never ahead of a frame stage. A source that cannot be read has no
+            // bytes and publishes "unknown", the untextured power.
             const std::filesystem::path path = AssetDatabase::Exists(map.Uuid) ? AssetDatabase::GetMetadata(map.Uuid).Path
                                                                                : std::filesystem::path{};
+            auto run = [id = map.Uuid, readId](std::vector<u8> bytes) {
+                Decode* in = LH_NEW(Memory::Category::Rendering, Decode);
+                *in = { id, readId, std::move(bytes) };
+                JobSystem::Execute(RunJob, in, nullptr, "EmissiveMeans", JobSystem::Priority::Low);
+            };
             std::error_code ec;
-            if (path.empty() || !std::filesystem::exists(path, ec))
-                OnRead(map.Uuid, readId, {});
-            else
-                IOThread::ReadFile(path.string(), [id = map.Uuid, readId](std::vector<u8> bytes) { OnRead(id, readId, std::move(bytes)); });
+            if (path.empty() || !std::filesystem::exists(path, ec)) run({});
+            else                                                    IOThread::ReadFile(path.string(), run);
             return known;
         }
 

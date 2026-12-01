@@ -93,14 +93,17 @@ namespace Luth
         }
 
         // Radiance of an instance before its emissive map: factor * strength. The map contributes one mean per triangle
-        // (1 while it is still being read, so a fresh scene starts at the untextured power, never at zero).
+        // (white while it is still being read, so a fresh scene starts at the untextured power, never at zero).
         auto instanceLe = [](const Material& mat) {
             return mat.GetEmissiveColor() * mat.GetEmissiveStrength() * HarnessRenderSettings::Get().emissive
                  * HarnessRenderSettings::Get().scale;
         };
         auto mapMeans = [](const Material& mat, const MeshDrawSnapshot& row, const std::shared_ptr<Model>& model) {
             const MapInfo* em = EmissiveMap(mat);
-            return em ? EmissiveMeans::Get(*em, row.modelUUID, model, row.meshIndex) : EmissiveMeans::Result{};
+            EmissiveMeans::Result r = em ? EmissiveMeans::Get(*em, row.modelUUID, model, row.meshIndex) : EmissiveMeans::Result{};
+            // A graph may move, tile or ignore the map: a triangle that is dark in the mesh's own UVs can still glow.
+            if (mat.HasGraph()) r.means.reset();
+            return r;
         };
 
         // Triangle-list hash (transforms, radiance, residency, cutoff).
@@ -121,7 +124,8 @@ namespace Luth
             for (int i = 0; i < 16; ++i) mixF(wm[i]);
             const Vec3 le = instanceLe(*mat);
             mixF(le.x); mixF(le.y); mixF(le.z);
-            mix(mapMeans(*mat, m, model).serial);
+            const EmissiveMeans::Result map = mapMeans(*mat, m, model);
+            mix(map.serial); mixF(map.mapMean.x); mixF(map.mapMean.y); mixF(map.mapMean.z);
         }
         mixF(settings.minPowerLum);
         // The power floor is judged in exposed units, so the same triangles survive at any EV and emitter scale.
@@ -161,7 +165,7 @@ namespace Luth
             const u32   vn = static_cast<u32>(V.size());
             for (size_t t = 0; t + 2 < I.size(); t += 3)
             {
-                const Vec3 avgLe = map.means ? le * (*map.means)[t / 3] : le;
+                const Vec3 avgLe = le * (map.means ? (*map.means)[t / 3] : map.mapMean);
                 const f32  leLum = LumOf(avgLe);
                 if (leLum <= 0.0f) continue;                          // an unlit part of the map
                 const u32 i0 = I[t + 0], i1 = I[t + 1], i2 = I[t + 2];
