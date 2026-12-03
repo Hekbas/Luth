@@ -169,15 +169,15 @@ namespace Luth
 
         if (!BuildCamera(out)) {
             // Expected while assets are still streaming; only a scene that never resolves is an error.
-            if (++m_WaitFrames > k_MaxWaitFrames) {
+            if (m_CameraWait.Expired(AssetManager::AnyLoading())) {
                 if (m_Spec.WantsBenchmark() && !m_Spec.WantsCapture()) {
                     if (!m_Resolved)
                         LH_CORE_INFO("ScreenshotHarness: empty scene; benchmarking with the default camera");
                     DefaultCamera(out);
                 }
                 else {
-                    LH_CORE_ERROR("ScreenshotHarness: no Camera entity and no drawable geometry after {} frames",
-                                  k_MaxWaitFrames);
+                    LH_CORE_ERROR("ScreenshotHarness: no Camera entity and no drawable geometry after {} frames with nothing loading",
+                                  CameraWait::k_MaxFrames);
                     m_Failed = true;
                     return false;
                 }

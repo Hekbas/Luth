@@ -37,6 +37,7 @@ namespace Luth
             SpinLockGuard guard(m_Lock);
             entries.swap(m_Entries);
         }
+        if (path.empty()) return true;
 
         nlohmann::json arr = nlohmann::json::array();
         for (const LogEntry& e : entries)

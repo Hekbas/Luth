@@ -3,6 +3,7 @@
   python make_link_fixtures.py <project dir>           write the project
   python make_link_fixtures.py --refresh <project dir> ask the next import to rewrite the model's materials
   python make_link_fixtures.py --broken <project dir>  add the truncated .mat (every later run logs its import error)
+  python make_link_fixtures.py --bad-shader <project dir>  add a shader that does not compile
   python make_link_fixtures.py --state <project dir>   one hash over every file under assets/ (path, time, bytes)
 
 Scenes: glow (a 180k-triangle emissive ball, every link alive), dead_material, dead_model, dead_texture (an emissive
@@ -22,6 +23,7 @@ GLOW, DARK = 'aaaaaaaa-0000-4000-9000-000000000002', 'aaaaaaaa-0000-4000-9000-00
 GONE = 'dddddddd-0000-4000-9000-00000000dead'
 NONE = '00000000-0000-0000-0000-000000000000'
 BROKEN = 'aaaaaaaa-0000-4000-9000-000000000004'
+BAD_SHADER = 'aaaaaaaa-0000-4000-9000-000000000005'
 
 
 def extracted_id(owner, name):
@@ -111,6 +113,12 @@ def main():
         with open(f'{sys.argv[2]}/assets/materials/broken.mat', 'w') as f:
             f.write('{ "version": 3, "sha')
         meta(sys.argv[2], 'materials/broken.mat', BROKEN)
+        return
+    if sys.argv[1] == '--bad-shader':
+        os.makedirs(f'{sys.argv[2]}/assets/shaders', exist_ok=True)
+        with open(f'{sys.argv[2]}/assets/shaders/bad_frag.slang', 'w', newline='\n') as f:
+            f.write('[shader("fragment")]\nfloat4 main() : SV_Target { return not_declared; }\n')
+        meta(sys.argv[2], 'shaders/bad_frag.slang', BAD_SHADER)
         return
     root = sys.argv[1].replace('\\', '/')
     write(f'{root}/Links.luthproj', {'name': 'Links', 'version': '0'})
