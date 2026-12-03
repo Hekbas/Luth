@@ -329,8 +329,6 @@ namespace Luth
                     UI::Property("Firefly Clamp", rf.fireflyClamp, 1.0f, 0.0f, 256.0f);
                     Tip("The reflection path's one firefly control: luminance cap on each ray's radiance, in\nexposed units (it follows the camera, not the scene).");
                     ClampReadout(m_RS, 2);
-                    UI::Property("Denoise", rf.denoise);
-                    Tip("Run the specular denoiser. Off = raw 1-spp reflection (the A/B compare).");
                     UI::EndProperties();
                 }
                 endSection();
@@ -542,7 +540,7 @@ namespace Luth
 
                     int budget = static_cast<int>(ts.avgLayersBudget);
                     if (UI::Property("OIT Layer Budget (avg)", budget, 1, 16)) ts.avgLayersBudget = static_cast<u32>(budget);
-                    ReallocHint("Node pool = w*h*budget*16 B per view (1080p @ 4 = ~133 MB). Reallocates on change.");
+                    ReallocHint("Node pool = w*h*budget*20 B per view (1080p @ 4 = ~166 MB). Reallocates on change.");
 
                     int resolveK = static_cast<int>(ts.maxResolveK);
                     if (UI::Property("OIT Resolve Layers (K)", resolveK, 1, 16)) ts.maxResolveK = static_cast<u32>(resolveK);

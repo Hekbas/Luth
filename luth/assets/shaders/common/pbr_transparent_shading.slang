@@ -34,9 +34,10 @@ public static const uint TRANSPARENT_FLAG_FOG = 1u;
 
 static const float TRANSPARENT_PI = 3.14159265358979;
 
-// Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus, for
-// an emitter NEE samples, its emission factor (the transparent pass samples no emitter triangles, so every emitter
-// counts here). t is the hit distance (1e30 on a miss). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN (the entry is absent or untrusted).
+// Radiance a ray from a transparent fragment brings back from the solid surface it hits: the cache's entry plus the
+// emission that entry leaves out (emitters NEE samples; the transparent pass samples no emitter triangles itself).
+// t is the hit distance (1e30 on a miss). Returns RAY_MISS, RAY_CACHED or RAY_UNKNOWN: the entry is absent or untrusted,
+// so L holds the emission alone, whoever samples it, and the caller supplies the reflected part.
 static const uint RAY_MISS = 0u, RAY_CACHED = 1u, RAY_UNKNOWN = 2u;
 uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
 {
@@ -50,13 +51,16 @@ uint RadianceAlongRay(float3 x, float3 n, float3 dir, out float3 L, out float t)
     t = rq.CommittedRayT();
     HitGeometry g = GatherHitGeometry(pc.geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                                       rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), dir);
-    if (!CacheQuery(g.pos, g.ng, L)) return RAY_UNKNOWN;
-    if (GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
+    const bool known = CacheQuery(g.pos, g.ng, L);
+    if (!known) L = float3(0.0);
+    if (!known || GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]))
     {
-        GPUMaterialData m = GetMaterial(g.materialSlot);   // factor only: the emissive texture is not decoded here
-        L += m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
+        GPUMaterialData m = GetMaterial(g.materialSlot);   // stock decode: an emissive graph is not evaluated here
+        float3 Le = m.emissive.rgb * (m.emissive.a * ubo.exposureParams.x);
+        if ((m.flags & FLAG_HAS_EMISSIVE) != 0u) Le *= alpha.TexelLod0(m.emissiveIndex, SelectUV(m.flags, UV_SHIFT_EMISSIVE, g.uv0, g.uv1)).rgb;
+        L += Le;
     }
-    return RAY_CACHED;
+    return known ? RAY_CACHED : RAY_UNKNOWN;
 }
 
 // The face a ray inside closed glass leaves through: distance and outward normal. False when none follows.
@@ -105,7 +109,9 @@ float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, floa
             const float3 d = (closed && F < 1.0) ? refract(dir, -n, ior) : dir;
             float3 Lo; float tHit;
             const uint r = RadianceAlongRay(p, n, d, Lo, tHit);
-            if (r != RAY_MISS && (r == RAY_UNKNOWN || !CacheFlag(CACHE_ON) || !CacheFlag(CACHE_TRANSPARENT))) Lo = unknown;
+            // An emitter without a trusted entry still gives its own light.
+            if (r != RAY_MISS && ((r == RAY_UNKNOWN && all(Lo == 0.0)) || !CacheFlag(CACHE_ON) || !CacheFlag(CACHE_TRANSPARENT)))
+                Lo = unknown;
             else
             {
                 if (r == RAY_MISS) Lo = (roughness < 0.1) ? SkyRadiance(d) : PrefilteredSky(d, roughness) * ubo.iblIntensity;
@@ -121,6 +127,24 @@ float3 GlassInternalRadiance(float3 p, float3 dir, float ior, float3 sigma, floa
     return L;
 }
 
+// The 2x2 quad's mean of v. Fragments of a quad belong to one triangle, and helper lanes trace like the others, so every
+// lane holds a sample of the same surface.
+float4 QuadMean(float4 v, uint2 px)
+{
+    v += ddx_fine(v) * ((px.x & 1u) != 0u ? -0.5 : 0.5);
+    return v + ddy_fine(v) * ((px.y & 1u) != 0u ? -0.5 : 0.5);
+}
+
+// Sample k of the quad's R2 sequence (Roberts 2018), shifted by a hash of the quad: the four lanes and the frames after
+// each other fill the square evenly, which is what lets TAA average the ray out.
+float2 QuadSequence(uint2 px, uint frame)
+{
+    const uint2 q = px >> 1u;
+    const uint  h = PcgHash(q.x ^ PcgHash(q.y));
+    const uint  k = frame * 4u + (px.x & 1u) + 2u * (px.y & 1u);
+    return float2(h + k * 3242174889u, PcgHash(h) + k * 2447445414u) * exp2(-32.0);
+}
+
 // Own sun-shadow ray: the screen-space mask is coupled to opaque depth, wrong for glass.
 float3 TraceSunShadow(float3 worldPos, float3 N)
 {
@@ -132,15 +156,19 @@ float3 TraceSunShadow(float3 worldPos, float3 N)
 }
 
 // Full transparent radiance: sun + clustered point lights + IBL + emission, fogged at the fragment's
-// depth. Discards below alphaCutoff (inside the decode). Returns straight alpha.
+// depth. Discards below alphaCutoff (inside the decode). Returns straight alpha; `through` is the share of everything
+// behind the fragment that still shows, per channel: pixel = color.rgb * color.a + behind * through.
+// invariant: a thin sheet passes what lies behind it, so `behind` may be more glass; only closed glass, which bends the
+// view, paints the opaque backdrop into its own colour and hides the transparent layers behind it.
 // A zero-alpha fragment is discarded before lighting: no colour contribution, and not pickable (no EntityID write).
 // alpha8: the caller stores alpha as 8 bits (PPLL node), so zero means rounds to 0; otherwise exactly 0. The two
 // paths therefore differ for alpha in (0, 0.5/255): the sorted path still shades, blends and picks it.
 public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, float2 uv0, float2 uv1,
                                           float3 T, float3 B, float3 N, bool frontFacing,
                                           float3 worldPos, float4 fragCoord, float4 vertexColor, bool alpha8,
-                                          out float reactive)
+                                          out float3 through, out float reactive)
 {
+    through  = float3(0.0);   // the debug views below are opaque
     reactive = 1.0;
     // Decode through the shared variant registry so a node-graph material renders its routing here
     // exactly as the RT hit does (material_bindings_rt twin); variant 0 = stock channel decode.
@@ -156,9 +184,18 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     rf.tangentViewDir = float3(dot(rf.viewDir, T), dot(rf.viewDir, B), dot(rf.viewDir, N));
     MaterialInputs mi = EvalGraphVariant<RasterFetch>(GraphVariant(m.flags), m, uv0, uv1, rf);
     mi.baseColor *= vertexColor;   // per-vertex color modulates albedo (matches the opaque path); white = no-op
-    if (mi.baseColor.a < m.alphaCutoff) discard;
+    // Zero-coverage early out, the same alpha the end of this function returns (glass covers by its transmission).
+    // Sponza's dirt decal spans half the screen and ~7% of its fragments land here.
+    const uint2 px    = uint2(fragCoord.xy);
+    const float cov   = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
+    const bool  cut   = mi.baseColor.a < m.alphaCutoff;
+    const bool  empty = !(mi.transmission > 0.0 && mi.metallic < 1.0)
+                     && (alpha8 ? (saturate(cov) * 255.0 + 0.5 < 1.0) : (cov <= 0.0));
+    // invariant: read before the discards. discard ends its lane, and a quad with an ended lane has no derivatives.
     // Closed glass shades from its entering face only: the volume and the far face are folded into that fragment.
-    if (mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) == 0u && !frontFacing) discard;
+    const bool  farFace   = mi.transmission > 0.0 && (m.flags & FLAG_THIN_WALLED) == 0u && !frontFacing;
+    const bool  wholeQuad = QuadMean(float4((cut || empty || farFace) ? 1.0 : 0.0), px).x == 0.0;
+    if (cut || farFace) discard;
 
     float3 nrm = FinishShadingNormal<RasterFetch>(mi, m, uv0, uv1, T, B, N, true, rf);
     if (!frontFacing) nrm = -nrm;
@@ -176,12 +213,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     if (shadeMode == 14u) return float4(mi.metallic.xxx, 1.0);     // Metallic
     if (shadeMode == 15u) return float4(mi.occlusion.xxx, 1.0);    // Occlusion
 
-    // Zero-coverage early out, the same alpha the end of this function returns (glass covers by its transmission).
-    // Sponza's dirt decal spans half the screen and ~7% of its fragments land here.
-    const float cov = ((m.flags & FLAG_ALPHA_BLEND) != 0u) ? mi.baseColor.a : 1.0;
-    if (!(mi.transmission > 0.0 && mi.metallic < 1.0)
-        && (alpha8 ? (saturate(cov) * 255.0 + 0.5 < 1.0) : (cov <= 0.0)))
-        discard;
+    if (empty) discard;
 
     float3 V  = normalize(ubo.cameraPos - worldPos);
     float3 Lo = float3(0.0);
@@ -208,29 +240,32 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
 
     // The cache replaces the unoccluded sky: diffuse irradiance from one cosine ray, specular from one ray along R
     // (prefiltered sky on a miss). A ray that finds no trusted entry keeps that term's IBL rather than going black.
-    // TAA is the only filter of the ray terms.
+    // Only an emitter's own light is certain there. The diffuse ray is shared by its 2x2 quad, then TAA filters both.
     if (CacheFlag(CACHE_TRANSPARENT) && CacheFlag(CACHE_ON))
     {
         // A lobe with zero weight (the diffuse of a metal) has a zero IBL term too, so either ray outcome adds
-        // exactly nothing: skip its ray. The specular ray draws no random numbers, so the skip moves no sample.
-        uint seed = PcgHash(uint(fragCoord.x) ^ PcgHash(uint(fragCoord.y) ^ (ubo.geomTable.z * 2654435761u)));
+        // exactly nothing: skip its ray.
         const float3 face = frontFacing ? normalize(N) : -normalize(N);
-        float pdf, tHit; float3 L, Ls;
+        float tHit;
         const float3 diffW = surf.albedo * (surf.diffuseW * surf.baseScale * mi.occlusion);
-        if (any(diffW != 0.0))
+        // invariant: the lanes of a whole quad take this branch together, or a derivative reads a lane without a sample.
+        const bool lit = any(diffW != 0.0);
+        if (wholeQuad ? QuadMean(float4(lit ? 1.0 : 0.0), px).x > 0.0 : lit)
         {
-            float3 d = SampleCosHemisphere(face, float2(RandFromSeed(seed), RandFromSeed(seed)), pdf);
+            float pdf; float3 L;
+            const float3 d = SampleCosHemisphere(face, QuadSequence(px, ubo.geomTable.z), pdf);
             const uint dr = RadianceAlongRay(worldPos, face, d, L, tHit);
-            if (dr != RAY_UNKNOWN)
-                color += diffW * (dr == RAY_CACHED ? L : SkyRadiance(d)) - ibl.diffuseIBL;
+            float4 E = float4(dr == RAY_MISS ? SkyRadiance(d) : L, dr != RAY_UNKNOWN ? 1.0 : 0.0);
+            if (wholeQuad) E = max(QuadMean(E, px), 0.0);   // rounding next to a bright lane
+            color += diffW * E.rgb - ibl.diffuseIBL * E.a;   // a = the share of the quad's rays that replaces the IBL
         }
         if (any(ibl.envBRDF != 0.0))
         {
             float3 R = reflect(-V, nrm);
+            float3 Ls;
             const uint sr = RadianceAlongRay(worldPos, face, R, Ls, tHit);
-            if (sr != RAY_UNKNOWN)
-                color += (sr == RAY_CACHED ? Ls : PrefilteredSky(R, mi.roughness) * ubo.iblIntensity) * ibl.envBRDF
-                       - ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
+            color += (sr == RAY_MISS ? PrefilteredSky(R, mi.roughness) * ubo.iblIntensity : Ls) * ibl.envBRDF;
+            if (sr != RAY_UNKNOWN) color -= ibl.specularIBL * (ubo.iblIntensity * mi.occlusion);
         }
     }
 
@@ -252,20 +287,26 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // reference is the PathTrace oracle. see arch/rendering-pipeline.md
     // Base-colour alpha is coverage only in a blended render mode (the ray side's rule); glass routed here from an
     // opaque mode covers fully.
-    float alphaOut = cov;
+    float  alphaOut = cov;
+    float3 sheet    = float3(0.0);
     reactive = cov;   // share of the pixel that the motion vectors behind it do not describe
     if (surf.thinSheet)
     {
-        // Thin sheet: the background is seen straight through (no bend), filtered by the sheet's transmittance
+        // Thin sheet: whatever lies behind is seen straight through (no bend), filtered by the sheet's transmittance
         // and tinted by the base colour, the same sheet the PT and the shadow rays use.
-        float  tw = mi.transmission * (1.0 - mi.metallic);
-        float3 back = max(refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb - fog.rgb, float3(0.0));
-        color      += back * surf.sheetT * (tw * surf.baseScale);
-        alphaOut    = lerp(cov, 1.0, tw);
-        // The view through it moves as the motion vectors say; the light the sheet itself gives off does not.
-        const float3 w = float3(0.2126, 0.7152, 0.0722);
-        const float  own = dot(emission, w) * fog.a / max(dot(color, w), 1.0e-6);
-        reactive    = cov * saturate(max(1.0 - tw, own));
+        const float tw = mi.transmission * (1.0 - mi.metallic);
+        sheet    = surf.sheetT * (tw * surf.baseScale);
+        color   -= fog.rgb * sheet;
+        alphaOut = lerp(cov, 1.0, tw);
+        // The view through it moves as the motion vectors say; the light the sheet itself gives off does not. Its share
+        // is of the whole pixel, so the opaque scene behind counts, though other layers may cover it.
+        reactive = cov * (1.0 - tw);
+        if (any(emission > 0.0))
+        {
+            const float3 w     = float3(0.2126, 0.7152, 0.0722);
+            const float3 whole = color + refractionBackdrop.SampleLevel(fragCoord.xy / ubo.viewportSize, 0.0).rgb * sheet;
+            reactive = cov * saturate(max(1.0 - tw, dot(emission, w) * fog.a / max(dot(whole, w), 1.0e-6)));
+        }
     }
     else if (mi.transmission > 0.0)
     {
@@ -314,5 +355,18 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
         }
     }
 
+    through = float3(1.0 - alphaOut) + sheet * alphaOut;
     return float4(color, alphaOut);
+}
+
+// The same result for one fixed-function blend (src ONE, dst SRC_ALPHA), which passes a single share of what lies behind:
+// the smallest channel. The tint above that share reads the opaque backdrop, exact for a single sheet. Behind a tinted
+// sheet a second layer is too dark itself and filters that backdrop part too little. The node list (pbr_oit_store)
+// carries the colour and has no such limit.
+public float4 SingleShareBlend(float4 c, float3 through, float2 uv)
+{
+    const float share = min(through.r, min(through.g, through.b));
+    float3 C = c.rgb * c.a;
+    if (any(through != share.xxx)) C += refractionBackdrop.SampleLevel(uv, 0.0).rgb * (through - share);
+    return float4(C, share);
 }

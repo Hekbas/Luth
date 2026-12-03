@@ -10,7 +10,7 @@
 | 3 | LightSSBO (`lights.slang` layout: header + `LocalLightData[]` stable slots, with addresses of the shared `TriLightData[]` and alias table; intensities pre-exposed per view) + ClusterGrid SSBO (uvec2 offset+count per cluster) + LightIndex SSBO (flat indices) + b4-b8 per-view images (RT sun mask, denoised DI / GI / reflections / DI specular; b3 unused) | Per frame: cycled across `MAX_FRAMES_IN_FLIGHT` slots; **per-view** (cluster grid + index differ between Scene + Game panel views) |
 | 4 | `BoneMatrixBuffer` SSBO (per-entity skinning blocks) | Per game stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
 | 5 | `GPUObjectData` SSBO — per-draw transforms/IDs for indirect dispatch | Per render stage — cycled across `MAX_FRAMES_IN_FLIGHT` slots |
-| 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO | b0 rewritten per frame to the integrated atlas (UAB); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound; the sorted pipeline never statically uses them) |
+| 6 | Transparent pass-local (`TransparencySubsystem`): b0 fog atlas sampler3D + b1 OIT heads storage image + b2 OIT nodes SSBO + b3 refraction backdrop | b0 rewritten per frame to the integrated atlas (UAB); b1/b2 rewritten on view alloc/resize/budget change (UAB + partially-bound; the sorted pipeline never statically uses them) |
 
 > Sets 2/4/5 and the cull descriptor are rebound per stage to fresh `GPUTaggedPageAllocator` regions. Set 1 bindless slots are written by `UploadContext::DrainPendingBinds` once the texture's upload fence retires; until then the slot is `INVALID_BINDLESS_SLOT` and `BindlessOrNull` keeps shaders on the reserved white slot 0 (`~VKTexture` cancels a pending bind). Set 1 b1 holds 32 samplers, 4 canonical at the front, the rest vended LIFO by `BindSampler` / `UnbindSampler`.
 
@@ -367,10 +367,12 @@ Four RG patterns surfaced during recent renderer work, worth knowing before addi
 > (`TransparencySettings::mode`): **Sorted** (per-view back-to-front over the shared bucket via a
 > LinearAllocator index array — indirect slots are keyed by `gpuObjectIndex`, so sorted ITERATION alone
 > reorders submission) and **PPLL OIT** (default): per-pixel linked list — R32_Uint heads image
-> (per-view, `ViewResources`) + a Garlic `AllocateLargeTaggedDeviceLocal` node pool (16 B nodes
-> `{colorRGB9E5, depth24|alpha8, entityID, next}`, reserved tags `0xFFFFC000+`, freed on
+> (per-view, `ViewResources`) + a Garlic `AllocateLargeTaggedDeviceLocal` node pool (20 B nodes
+> `{color x alpha RGB9E5, through R11G11B10, depth24|alpha8, entityID, next}`, `through` = the share of what lies behind
+> that still shows, per channel; reserved tags `0xFFFFC000+`, freed on
 > resize/budget/release), cleared per frame, resolved by a fullscreen K-nearest insertion sort with
-> order-independent tail merge, composited `src=ONE dst=SRC_ALPHA`. Store cost is fragments x full forward shading
+> order-independent tail merge, composited `src=ONE dst=SRC_ALPHA` with the smallest channel of `through`; the resolve
+> adds the coloured remainder from the pre-transparent scene copy. Store cost is fragments x full forward shading
 > (Sponza's dirt decal: ~1.9M fragments over half the screen at 1440p), so the shared body skips work with no
 > colour contribution: a radiance-cache ray whose lobe weight is 0 (the diffuse ray of a metal), and a fragment whose
 > alpha rounds to 0 in the node's 8 bits. The skipped fragment writes no EntityID, so a fully transparent texel is not
@@ -453,8 +455,13 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   the stock material record (graph-driven transmission and thickness maps are not seen by shadows).
 - **Thin-walled glass.** `Material::thinWalled` (default on, also for files that predate it: every pane authored
   before it is an open quad) makes a transmissive surface a two-sided sheet of `thickness`: shadow rays, the path
-  tracer (straight crossing, never enters a medium) and the transparent pass (straight-through backdrop) share
-  `ThinSlab`. Closed-volume glass opts out and refracts.
+  tracer (straight crossing, never enters a medium) and the transparent pass share `ThinSlab`. Closed-volume glass opts
+  out and refracts.
+  In raster a sheet is a coloured multiply over whatever lies behind it, other glass included (`through` of
+  `EvalTransparentSurfaceColor`), so stacked panes and bottles behind a window show. Closed glass samples the opaque
+  backdrop, so it hides the transparent layers behind it. The sorted mode has one alpha: it passes the smallest channel and
+  takes the rest of the tint from the opaque backdrop, exact for one sheet only. Gates: `qa_glass_stack`, and the
+  `sorted` rows of `qa_glass_view_pane` and the white furnaces.
   A straight sheet that is not blended keeps a path's direction, so the path tracer pairs light and BSDF sampling
   across it (same pdf, distance from the vertex before the sheet). An emitter behind closed glass or a blended surface
   stays light sampling's alone; seen in a near-mirror that converges very slowly, use `pathTrace.nee=0` there.
@@ -578,7 +585,8 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
 - **Reactive mask.** The transparent tier accumulates `1 - prod(1 - r)` in an R8 target (third attachment of the sorted
   pass, the only one of the OIT store: the product does not depend on order). `r` is the share of the pixel that the
   motion vectors behind it do not describe: all of a coated or refracting surface, but of a flat glass sheet only its own
-  coverage and emission, since the view straight through it moves as they say. Where the surface moves or the clip fires,
+  coverage and emission, since the view straight through it moves as they say. The sheet's node holds no
+  background, so the emission share is taken of its colour plus the opaque scene seen through it. Where the surface moves or the clip fires,
   TAAU drops that share of the history (cap 0.9).
 - **Mip bias.** `RasterFetch.Sample` adds `ubo.upscaleParams.x = log2(in / out) + mipOffset`; 0 at Native. Ray-traced
   fetches pick their own LOD and are unaffected.
@@ -789,7 +797,8 @@ Code: `subsystems/ReflectionsSubsystem.cpp`, `rt_reflections.slang`, `svgf_spec_
 - Its own SVGF instance (`DenoiserChannel::Reflections`) reprojects the virtual image `worldPos - V * hitDist`. The
   result binds at Set 3 b7, and the forward pass composites it in place of the split-sum specular.
 - Settings: `halfResolution` (default off, the upscale softens mirrors; adds `ReflUpscale`), `minLobeAlpha` (GGX
-  alpha floor against near-mirror fireflies), `fireflyClamp` (per-ray backstop), `maxRayDistance`, `denoise`.
+  alpha floor against near-mirror fireflies), `fireflyClamp` (per-ray backstop), `maxRayDistance`. The
+  denoiser switch is `svgfSpec.enabled`, as for the other signals.
 
 ### Light gathering and upload
 
@@ -884,7 +893,8 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   panel) neither owns the update nor re-keys the cache.
 - **Emitter partition:** a ray returns emission only from emitters NEE does not sample (`UnsampledEmission`, the
   geometry-table emitter bit); NEE emitters reach hits through the light sample. The transparent pass samples no
-  emitter triangles, so its rays return every emitter.
+  emitter triangles, so its rays return every emission, texture included, whether or not the hit has a cache entry
+  (only the reflected part then falls back to IBL). Gate: `qa_glass_lamp`.
 - **Consumers.** ReSTIR GI's secondary vertex and reflection hits keep full-BSDF direct light and replace the escape
   ray (`HitIndirectLighting`: environment sample + one BSDF ray, sky on a miss, the cache on a hit). A hit closer than
   its voxel or with no trusted entry estimates its irradiance on the spot (direct + one cosine bounce into the cache).
@@ -893,7 +903,9 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   with probability `smoothstep(fadeStart, fadeEnd, rough)` (restir_shade's emitter-specular complement keeps an
   emitter's glossy image counted once), and the composite replaces IBL specular at weight 1. Coat and sheen env lobes
   keep IBL, occluded by traced radiance over the prefiltered sky along R. Transparents take diffuse ambient from one
-  cosine ray and specular from one ray along R, both read from the cache. Fog is not a consumer yet.
+  cosine ray and specular from one ray along R, both read from the cache. The four fragments of a 2x2 quad share their
+  diffuse rays (mean by derivatives) and draw them from one R2 sequence that runs on over frames; a quad that loses a
+  fragment to an alpha discard keeps its own rays, because `discard` ends the lane. Fog is not a consumer yet.
 - **Glass in a reflection** (`rt_reflections.slang`, second leg of the trace loop): the hit's own shading plus a
   straight ray behind the glass, cache-shaded with the emission of what it hits; the sky only where that ray escapes.
   An unoccluded sky tap there lit window recesses by the whole sky. Gate: `qa_glass_mirror`. Closed glass is filtered
@@ -930,7 +942,7 @@ VRAM and multiply by active view count (Scene + Game panels).
 | Volumetric froxel volume | 160×90×128 RGBA16F, 14.7 MB per atlas × 3 (raw/integrated, history A/B) ≈ 44 MB, per view |
 | TAA / TAAU history | RGBA16F A/B + held highlights RG16F A/B at the output extent, per view ≈ 50 MB |
 | Bloom pyramid | 6 RGBA16F mips from half-res (1 + ¼ + …) ≈ 5.5 MB, per view (< old bloomA/B 2-buffer) |
-| OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 133 MB at `avgLayersBudget` 4, per view |
+| OIT (PPLL) | heads R32U 8.3 MB + node pool ≈ 166 MB at `avgLayersBudget` 4, per view |
 | ReSTIR DI/GI reservoirs | device-local Garlic scratch + spatial/history (DI reservoir 36 B/px, GI reservoir 64 B/px), per view |
 | Radiance cache | 40 B x 2^22 entries = 160 MiB, scene-global (shared by every view) |
 | SVGF history | color/moments/geom + à-trous ping-pong RGBA16F, ×4 channels (DI, DI specular, GI, reflections), per view |
