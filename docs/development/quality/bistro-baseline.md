@@ -46,8 +46,8 @@ has the first two changes.
 | Flicker: lantern glass, dark panes, facade windows | 1.08, 0.25, 0.20 | 0.51, 0.17, 0.10 |
 | GPU frame at 1920x1080, 3 pairs: Bistro, Sponza | 44.9, 23.5 | 44.6, 23.1 |
 
-The path tracer needs `pathTrace.nee=0` next to a textured emitter: light sampling takes the whole texture's mean as the
-emission of every triangle, and the glass around a street lamp reads a quarter of its value (opaque parts about half).
+These ratios use `pathTrace.nee=0`: light sampling used to read a quarter of the glass around a street lamp. It no longer
+does (0.98, see [area-lights.md](area-lights.md), "Textured emitters"), so either setting serves as the reference.
 
 ### Shared quad rays under the upscaler (v3.31.0)
 

@@ -1328,10 +1328,11 @@ if ($Suites -contains 'area') {
         foreach ($k in $efx.rois.$name.PSObject.Properties.Name) {
             $roi = ($efx.rois.$name.$k) -join ','
             $n = (Roi-Lum $fn @($roi))[0].meanLum; $b = (Roi-Lum $fb @($roi))[0].meanLum; $e = (Roi-Lum $fe @($roi))[0].meanLum
-            $x = $efx.expected.$name.$k
+            $x = [double]$efx.expected.$name.$k   # a lost run's NaN does not divide by a decimal
             Add-Row 'area' "$name.$k" 'PT, light sampling / BSDF only' ([math]::Round($n / $b, 4)) '1+/-0.02' (Status-For ([math]::Max($cn, $cb)) ([math]::Abs($n / $b - 1) -le 0.02))
             Add-Row 'area' "$name.$k" 'PT / closed form' ([math]::Round($n / $x, 4)) '1+/-0.025' (Status-For $cn ([math]::Abs($n / $x - 1) -le 0.025))
-            $st = if ($name -ne 'qa_emitter_quad') { Status-For ([math]::Max($cb, $ce)) ([math]::Abs($e / $b - 1) -le 0.02) } else { 'INFO' }
+            $st = Status-For ([math]::Max($cb, $ce)) ([math]::Abs($e / $b - 1) -le 0.02)
+            if ($name -eq 'qa_emitter_quad' -and $st -notlike 'VOID*') { $st = 'INFO' }
             Add-Row 'area' "$name.$k" 'ReSTIR DI, no spatial reuse / PT BSDF only' ([math]::Round($e / $b, 4)) '1+/-0.02' $st
         }
     }

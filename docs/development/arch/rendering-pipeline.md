@@ -438,7 +438,9 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   rects and disks by LTC (`common/ltc.slang`, Set 0 b9, fitted to the engine GGX by `fit_ltc.py`, scaled by the
   surface's directional albedos, lookups clamped to roughness 0.2) with one shadow ray to the centre.
 - **Visibility** (`common/visibility.slang`). The only shadow-ray builder: `Visible` from G-buffer points (epsilon
-  recipe, never below half the normal epsilon), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`). A hit's
+  recipe, never below half the normal epsilon), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`). Shadow rays
+  from a hit to a light sample go through `TransmittanceToLight`, which aims from the offset origin: the offset grows with
+  the distance to the world origin (0.5 mm at 25 m) and would pass the 0.1% back-off of a near emitter. A hit's
   rays leave from `HitSurface.pos`, interpolated from the triangle's vertices: `origin + t dir` misses the surface by
   more than the offset at long t.
   Every shadow ray returns a colour (`Transmittance*`): 0 behind anything SOLID, else the product of the glass
