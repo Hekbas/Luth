@@ -1315,11 +1315,11 @@ if ($Suites -contains 'area') {
 
     # Textured emitters (make_emitter_fixtures.py): a panel whose emissive map is half black. Light sampling must agree
     # with what a ray hit reads: the path tracer with and without light sampling, each against the closed form. ReSTIR DI
-    # carries one mean per triangle, exact on the grid; on the two-triangle quad it is an approximation and recorded only.
+    # carries one mean per triangle, exact on the grid (also 200 m from the world origin); on the two-triangle quad it is an approximation and recorded only.
     $efx = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_emitter_rois.json') -Raw | ConvertFrom-Json
     $ept = @('--width', '320', '--height', '240', '--set', 'harness.sky=0', '--set', 'pathTrace.maxBounces=2',
              '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '4096')
-    foreach ($name in 'qa_emitter_quad', 'qa_emitter_grid') {
+    foreach ($name in 'qa_emitter_quad', 'qa_emitter_grid', 'qa_emitter_far') {
         $base = @($Project, '--scene', (Join-Path $sceneDir "$name.luth"))
         $fn = "$Out\$name.nee.pfm"; $fb = "$Out\$name.bsdf.pfm"; $fe = "$Out\$name.est.pfm"
         $cn = Invoke-Shot ($base + $ept + @('--hdr', $fn)) "$Out\$name.nee.log"
@@ -1331,7 +1331,7 @@ if ($Suites -contains 'area') {
             $x = $efx.expected.$name.$k
             Add-Row 'area' "$name.$k" 'PT, light sampling / BSDF only' ([math]::Round($n / $b, 4)) '1+/-0.02' (Status-For ([math]::Max($cn, $cb)) ([math]::Abs($n / $b - 1) -le 0.02))
             Add-Row 'area' "$name.$k" 'PT / closed form' ([math]::Round($n / $x, 4)) '1+/-0.025' (Status-For $cn ([math]::Abs($n / $x - 1) -le 0.025))
-            $st = if ($name -eq 'qa_emitter_grid') { Status-For ([math]::Max($cb, $ce)) ([math]::Abs($e / $b - 1) -le 0.02) } else { 'INFO' }
+            $st = if ($name -ne 'qa_emitter_quad') { Status-For ([math]::Max($cb, $ce)) ([math]::Abs($e / $b - 1) -le 0.02) } else { 'INFO' }
             Add-Row 'area' "$name.$k" 'ReSTIR DI, no spatial reuse / PT BSDF only' ([math]::Round($e / $b, 4)) '1+/-0.02' $st
         }
     }

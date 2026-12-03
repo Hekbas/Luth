@@ -33,6 +33,23 @@
     0.5,
     0.015
    ]
+  },
+  "qa_emitter_far": {
+   "under_lit": [
+    0.666,
+    0.5,
+    0.015
+   ],
+   "under_edge": [
+    0.5,
+    0.5,
+    0.015
+   ],
+   "under_black": [
+    0.334,
+    0.5,
+    0.015
+   ]
   }
  },
  "expected": {
@@ -42,6 +59,11 @@
    "under_black": 0.084205
   },
   "qa_emitter_grid": {
+   "under_lit": 0.166191,
+   "under_edge": 0.143074,
+   "under_black": 0.084205
+  },
+  "qa_emitter_far": {
    "under_lit": 0.166191,
    "under_edge": 0.143074,
    "under_black": 0.084205

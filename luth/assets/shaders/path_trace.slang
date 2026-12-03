@@ -106,9 +106,11 @@ bool CrossesNonShadowingFrom(float3 origin, float3 dir, float tMax)
         if (!IsStraightSheet(pc.geomTable, q.CandidateInstanceID())) q.CommitNonOpaqueTriangleHit();
     return q.CommittedStatus() != COMMITTED_NOTHING;
 }
-bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float tMax)
+bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float dist)
 {
-    return CrossesNonShadowingFrom(HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
+    float3 origin, toLight; float len;
+    HitShadowSegment(x, ng, dir, dist, origin, toLight, len);
+    return CrossesNonShadowingFrom(origin, toLight, ShadowTMaxFromHit(true, len));
 }
 
 // NEE from a point inside the scene medium: one light from the shared distribution plus the sun, through the phase
@@ -168,8 +170,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
         const bool lit = dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0
                       && !(insideGlass && (lightIndex & LIGHT_TYPE_TRI) != 0u);
         const float3 Tg = (lit && LightCastsShadow(g_Lights, lightIndex))
-                        ? TransmittanceFromHit(alpha, x, s.ng, ls.L,
-                                               ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))
+                        ? TransmittanceToLight(alpha, x, s.ng, ls.L, ls.dist, LightSampleIsArea(g_Lights, lightIndex))
                         : float3(1.0);
         if (lit && any(Tg > 0.0))
         {
@@ -181,7 +182,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
             float3 contrib = EvalSurfBRDFTimesNdotL(ls.L, Li, V, surf) * invSourcePdf;
             if (isTri)
             {
-                if (cosL > 1.0e-6 && !CrossesNonShadowing(x, s.ng, ls.L, ShadowTMaxFromHit(true, ls.dist)))
+                if (cosL > 1.0e-6 && !CrossesNonShadowing(x, s.ng, ls.L, ls.dist))
                 {
                     float pdfLight = EmitterNeePdfSolid(Le, ls.dist, cosL);
                     float pdfBsdf  = BsdfPdfReflect(V, ls.L, s, surf, lp);

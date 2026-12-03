@@ -6,6 +6,7 @@ spreads the map's mean over the panel lights the floor under the black half too.
 
   qa_emitter_quad   two triangles, the map's edge cuts both: their means (0.25, 0.75) are not what a hit reads.
   qa_emitter_grid   8 x 8 quads, the map's edge runs along theirs: every triangle's mean is exact, so ReSTIR DI must match.
+  qa_emitter_far    the grid 200 m up, where a hit's ray offset (4 mm) exceeds the shadow ray's back-off at the panel.
 
 Run:  python scripts/quality/make_emitter_fixtures.py
 """
@@ -142,16 +143,16 @@ def project(p, aspect=4.0 / 3.0):
 LIT = [(0, H, -1), (1, H, -1), (1, H, 1), (0, H, 1)]   # the 1 nit half
 POINTS = {"under_lit": (0.6, 0.0, 0.0), "under_edge": (0.0, 0.0, 0.0), "under_black": (-0.6, 0.0, 0.0)}
 rois, expected = {}, {}
-for i, name in enumerate(('qa_emitter_quad', 'qa_emitter_grid')):
+for i, (name, panel_mesh, up) in enumerate((('qa_emitter_quad', 0, 0.0), ('qa_emitter_grid', 1, 0.0), ('qa_emitter_far', 1, 200.0))):
     path = os.path.join(ASSETS, 'scenes', name + '.luth')
     write(path, {"version": 2, "environment": {
         "sky": {"hdri": "00000000-0000-0000-0000-000000000000", "intensity": 0.0, "rotation": 0.0, "sunThreshold": 0.0},
         "exposure": {"ev100": -math.log2(1.2)}}, "entities": [
-            entity(i * 10, 'Camera', CAM, [PITCH, 0.0, 0.0], [1.0] * 3, 'camera',
+            entity(i * 10, 'Camera', (CAM[0], CAM[1] + up, CAM[2]), [PITCH, 0.0, 0.0], [1.0] * 3, 'camera',
                    {"farClip": 1000.0, "nearClip": 0.05, "orthographicFar": 1.0, "orthographicNear": -1.0,
                     "orthographicSize": 10.0, "projection": 0, "verticalFOV": FOV}),
-            entity(i * 10 + 1, 'Floor', (0.0, 0.0, 0.0), [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0], 'meshRenderer', mesh(PLANE, 0, floor)),
-            entity(i * 10 + 2, 'Panel', (0.0, H, 0.0), [90.0, 0.0, 0.0], [1.0] * 3, 'meshRenderer', mesh(uid(0xb, 0), i, glow))]})
+            entity(i * 10 + 1, 'Floor', (0.0, up, 0.0), [-90.0, 0.0, 0.0], [6.0, 6.0, 1.0], 'meshRenderer', mesh(PLANE, 0, floor)),
+            entity(i * 10 + 2, 'Panel', (0.0, H + up, 0.0), [90.0, 0.0, 0.0], [1.0] * 3, 'meshRenderer', mesh(uid(0xb, 0), panel_mesh, glow))]})
     meta(path, uid(0xa, i), {})
     rois[name] = {k: project(p) for k, p in POINTS.items()}
     expected[name] = {k: round(ALBEDO / math.pi * irradiance(p, LIT), 6) for k, p in POINTS.items()}
