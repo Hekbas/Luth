@@ -185,6 +185,7 @@
 | v3.31.2 | `khronos-import` | glTF values Assimp drops are read from the JSON (specular factor 0 and colours above 1, emissive defaults and UV set), tiny, rotated and mirrored node transforms survive, mirrored skinned meshes face outwards, unsupported extensions are reported; models re-import once | 2026-12-13 |
 | v3.31.3 | `glass-layers` | Stacked panes multiply what lies behind them with a coloured transmittance per node, emitters without a cache entry light glass, diffuse glass rays shared by the 2x2 quad, dead reflection denoise setting removed, closed-form stack and lamp gates | 2026-12-13 |
 | v3.31.4 | `gi-reuse-bias` | ReSTIR GI reuse keeps its energy (visibility, shift and pairwise MIS per domain), GI and reflection rays start at the rasterized point, shader matrices are camera-relative so scenes far from the origin light the same, moved-scene and reuse-energy gates | 2026-12-13 |
+| v3.31.5 | `harness-exit-codes` | LuthShot exits 2 on any logged error even without `--log`, captures wait while a model loads instead of giving up after 600 frames | 2026-12-13 |
 
 ---
 
