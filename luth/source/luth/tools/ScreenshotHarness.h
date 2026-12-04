@@ -48,6 +48,22 @@ namespace Luth
         static bool ReadHdrTarget(std::vector<f32>& rgba32f, u32& w, u32& h, f32& preExposure, bool postTaa = false);
         static bool WriteHdrFile(const std::filesystem::path& path, const f32* rgba32f, u32 w, u32 h);   // .pfm or .hdr
 
+        // Limit on frames without a camera or geometry to frame. A frame with a load in flight does not count: a fast
+        // build renders hundreds of frames while a model's first import still runs.
+        struct CameraWait
+        {
+            static constexpr u32 k_MaxFrames = 600;
+            u32 frames = 0;
+
+            // Call once per unresolved frame. Stays true once the limit is passed, so a benchmark that fell back to the
+            // default camera keeps it.
+            bool Expired(bool loading)
+            {
+                if (frames <= k_MaxFrames && !loading) ++frames;
+                return frames > k_MaxFrames;
+            }
+        };
+
     private:
         bool BuildCamera(CameraParams& out);
         bool AutoFrame(CameraParams& out);
@@ -83,7 +99,7 @@ namespace Luth
         // Models stream in on worker fibers, so the scene is empty for the first frames and its bounds
         // keep growing after that. Giving up on frame 0 would capture nothing; instead the warmup counter
         // restarts whenever the bounds move, and only a scene that never resolves is an error.
-        static constexpr u32 k_MaxWaitFrames = 600;
+        CameraWait m_CameraWait;
 
         // Sequence state. Per-pixel luminance moments over the static window (frames before the first
         // event) give temporal noise; per-frame means give the event response.
@@ -124,7 +140,6 @@ namespace Luth
         AABB m_LastBounds;
         bool m_Failed     = false;
         bool m_Resolved   = false;
-        u32  m_WaitFrames = 0;
         u32  m_Rendered   = 0;
     };
 }

@@ -187,7 +187,7 @@ namespace Luth
         // Parsed first so the JSON log sink can attach before any subsystem logs; the WindowSpec it
         // returns is consumed further down, once the renderer is ready for a window.
         WindowSpec ws = ParseCommandLineArgs(argc, argv);
-        if (!m_Harness.logPath.empty())
+        if (m_Harness.CountsErrors())
         {
             m_JsonLog = std::make_unique<JsonLogSink>();
             Log::AddSink(m_JsonLog.get());

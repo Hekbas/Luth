@@ -880,6 +880,15 @@ if ($Suites -contains 'links') {
         Add-Row 'links' $s 'exit / errors logged' "$c / $said" '5 / 1' $(if ($c -eq 5 -and $said -eq 1) { 'PASS' } else { 'FAIL' })
     }
 
+    # Without --log: a shader that does not compile must still end the run with exit 2. It compiles in the background,
+    # so the run renders long enough for the error to land.
+    Remove-Item (Join-Path $lp 'assets\materials\broken.mat*')   # its import error alone would exit 2
+    & python $mk --bad-shader $lp
+    $c = Invoke-Shot @($proj, '--scene', (Join-Path $lp 'assets\scenes\glow.luth'), '--width', '320', '--height', '180',
+                       '--frames', '1500', '--shot', "$Out\links_bad_shader.png") "$Out\links_bad_shader.log"
+    $said = @(Select-String -Path "$Out\links_bad_shader.log" -Pattern 'bad_frag').Count -gt 0
+    Add-Row 'links' 'shader compile error, no --log' 'exit / error logged' "$c / $said" '2 / True' $(if ($c -eq 2 -and $said) { 'PASS' } else { 'FAIL' })
+
     Remove-Item -Recurse -Force $lp
 }
 

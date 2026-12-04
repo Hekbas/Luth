@@ -3,6 +3,8 @@
 #include <doctest/doctest.h>
 
 #include "luth/core/HarnessSpec.h"
+#include "luth/core/diagnostics/JsonLogSink.h"
+#include "luth/tools/ScreenshotHarness.h"
 
 using namespace Luth;
 
@@ -40,4 +42,39 @@ TEST_CASE("HarnessSpec: a launch with no harness output is not an error [tools]"
     // --bench records its own timings, so --timing beside it is redundant, not wrong.
     s.benchPath = "b.json"; s.timingPath = "t.json";
     CHECK(s.RequestError() == nullptr);
+}
+
+TEST_CASE("HarnessSpec: a harness run counts logged errors without --log [tools]")
+{
+    HarnessSpec s;
+    CHECK_FALSE(s.CountsErrors());   // the normal app
+    s.logPath = "l.json";
+    CHECK(s.CountsErrors());
+
+    HarnessSpec shot;
+    shot.scenePath = "a.luth"; shot.shotPath = "a.png";
+    CHECK(shot.CountsErrors());
+}
+
+TEST_CASE("JsonLogSink: errors are counted and flushed without a file [tools]")
+{
+    JsonLogSink sink;
+    Log::AddSink(&sink);
+    LH_CORE_WARN("JsonLogSink test: a warning");
+    CHECK(sink.ErrorCount() == 0);
+    LH_LOG(Shaders, error, "JsonLogSink test: an expected error");
+    CHECK(sink.ErrorCount() == 1);
+    CHECK(sink.Flush({}));
+    LH_LOG(Shaders, error, "JsonLogSink test: after the flush");
+    CHECK(sink.ErrorCount() == 1);
+}
+
+TEST_CASE("ScreenshotHarness: the camera wait counts only frames with nothing loading [tools]")
+{
+    ScreenshotHarness::CameraWait wait;
+    for (int i = 0; i < 5000; ++i) REQUIRE_FALSE(wait.Expired(true));   // a first import outlasting 600 frames
+
+    for (u32 i = 0; i < ScreenshotHarness::CameraWait::k_MaxFrames; ++i) REQUIRE_FALSE(wait.Expired(false));
+    CHECK(wait.Expired(false));
+    CHECK(wait.Expired(true));
 }

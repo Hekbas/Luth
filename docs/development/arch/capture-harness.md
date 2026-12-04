@@ -44,7 +44,7 @@ iteration against a warm editor.
 |---|---|
 | 0 | Clean run |
 | 1 | Capture, benchmark write or scene load failed, a bad `--set` key, or a request refused at startup |
-| 2 | Errors were logged (needs `--log`) |
+| 2 | Errors were logged, with or without `--log` (a shader that does not compile, a failed import) |
 | 3 | Vulkan validation errors (`VulkanContext::ValidationErrorCount`): the run's numbers are void |
 | 4 | Crash: assert, abort or unhandled exception (`CrashHandler::FatalExitCode`). The log also gives the commit memory left: near zero means the machine ran out, not that the faulting code is wrong |
 | 5 | The scene names assets that do not exist or cannot be loaded (see [scene-ecs.md](scene-ecs.md) "Asset links"): void, raster and path tracer miss the same surfaces |
@@ -89,7 +89,7 @@ unknown key in either form is fatal, so a typo in a sweep cannot measure the def
 - **Camera.** `--camera ex,ey,ez,tx,ty,tz,fovDeg` wins, then the scene's active camera
   (`CameraSystem::ResolveView`, the same resolver the runtime and the editor Game panel use), then an auto-frame of
   the scene bounds. The capture aspect overrides the component's. If no camera and no geometry appear within
-  600 frames the run fails; a benchmark-only run falls back to a default camera (empty-scene benchmarks are valid).
+  600 frames with nothing loading the run fails (a first import may outlast 600 frames); a benchmark-only run falls back to a default camera (empty-scene benchmarks are valid).
 - **Warmup.** `--frames N` (default 32) counts only frames rendered at the resolved camera, after streaming has
   settled: warmup holds at zero while any asset is loading, emissive texture averages are pending or bindless binds
   are in flight, plus three settle frames. Growing scene bounds restart it. At warmup start the frame seed sequence
@@ -233,7 +233,7 @@ scene's acceleration structures existed; the warm-up reset removed it, and `harn
 ### Asset-link gates (`-Suites links`)
 
 A generated project (`make_link_fixtures.py`): a dead material, model and texture id and a truncated `.mat` each exit 5
-with one error, a first `--import` run waits for the materials it makes, a capture with a pending reimport leaves every
+with one error, a shader that does not compile exits 2 without `--log`, a first `--import` run waits for the materials it makes, a capture with a pending reimport leaves every
 file under `assets/` untouched and the reimport pending, and 180k static emissive triangles add no
 render-stage time.
 
