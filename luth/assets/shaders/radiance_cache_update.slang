@@ -60,9 +60,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 px  = float2(tid.xy * pc.tile) + float2(RandFromSeed(seed), RandFromSeed(seed)) * float(pc.tile);
     px = min(px, pc.viewSize - 0.5);
     float2 ndc = px / pc.viewSize * 2.0 - 1.0;
-    float4 farH = mul(ubo.invViewProjection, float4(ndc, 1.0, 1.0));
     float3 ro = ubo.cameraPos;
-    float3 rd = normalize(farH.xyz / farH.w - ro);
+    float3 rd = CameraRayDir(ndc);
 
     uint   entry[MAX_VERTICES];
     float3 sum[MAX_VERTICES];      // irradiance estimate of vertex j

@@ -50,8 +50,8 @@ VOut main(VSIn vin, uint baseInstance : SV_StartInstanceLocation)
     o.color         = vin.color;
     o.worldPos      = worldPos.xyz;
 
-    o.currClip = mul(ubo.viewProjection,     worldPos);
-    o.prevClip = mul(ubo.prevViewProjection, mul(obj.prevModel, modelPos));
+    o.currClip = WorldToClip(worldPos.xyz);
+    o.prevClip = PrevWorldToClip(mul(obj.prevModel, modelPos).xyz);
     o.clipPos  = o.currClip;
     return o;
 }

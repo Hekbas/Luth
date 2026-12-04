@@ -26,7 +26,6 @@ import radiance_cache;
 
 struct PC
 {
-    float4x4     invViewProj;
     uint         frameSeed;
     float        roughnessCutoff;   // skip the trace above this (rough -> prefiltered-env IBL fallback)
     float        maxRayDistance;
@@ -75,9 +74,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (rough > pc.roughnessCutoff && !cacheRough) { u_Refl[uint2(pixel)] = float4(0.0); return; }
 
     float3 N        = OctDecode(u_SlimNormal.Load(int3(gp, 0)).rg);
-    float2 uv       = (float2(pixel) + 0.5) / float2(size);
-    float4 worldH   = mul(pc.invViewProj, float4(uv * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
+    float3 worldPos = TexelSurfacePoint(gp, depth);
     float3 V        = normalize(ubo.cameraPos - worldPos);
 
     uint seed = PassSeed(uint(pixel.y) * uint(size.x) + uint(pixel.x), pc.frameSeed, 6u);
@@ -108,7 +105,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     // Trace to the nearest hit; origin offset grows as R grazes (slim normal != geometric -> self-hit guard).
     float  tMin = ubo.rtShadowParams.y;
-    float3 ro   = worldPos + N * (ubo.rtShadowParams.z * (2.0 - dot(N, R))) + R * tMin;
+    float3 ro   = worldPos + N * (TexelRayOffset(worldPos) * (2.0 - dot(N, R))) + R * tMin;
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
 
     // Leg 0 is the reflection ray; leg 1 the straight view through glass it hit, cache-shaded. One loop keeps the cache

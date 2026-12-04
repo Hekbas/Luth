@@ -7,6 +7,7 @@ import gbuffer_texel;
 import clamp_stats;
 import restir_common;
 import restir_gi_common;
+import restir_gi_rays;         // GiRayOrigin
 import material;
 import material_bindings_rt;   // FetchHitSurface + RtAlphaConfirm (Set 3 material, Set 4 bindless)
 import brdf;                   // SurfaceBRDF
@@ -31,7 +32,6 @@ static const float GI_SKY_DIST = 1.0e5;
 
 struct PC
 {
-    float4x4     invViewProj;
     uint         frameSeed;
     float        secondaryAlbedo;   // scaffold constant only
     float        maxIndirect;       // firefly clamp on L_o luminance
@@ -66,8 +66,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 Nv       = OctDecode(octNv);
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
-    float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
+    float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
 
     uint seed = PassSeed(flatIdx, pc.frameSeed, 3u);
 
@@ -80,7 +79,8 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     // Trace the bounce to the closest hit (no terminate flag -> committed = nearest).
     float  tMin   = ubo.rtShadowParams.y;
-    float3 origin = worldPos + Nv * ubo.rtShadowParams.z + d * tMin;
+    const float3 surfPos = TexelSurfacePoint(GiGuide(pixel), depth);
+    float3 origin = GiRayOrigin(surfPos, Nv, d);
     RayDesc ray; ray.Origin = origin; ray.TMin = tMin; ray.Direction = d; ray.TMax = 1.0e30;
     RayQuery<RAY_FLAG_NONE> rq;
     rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_ALL, ray);

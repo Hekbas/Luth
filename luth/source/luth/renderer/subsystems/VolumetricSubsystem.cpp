@@ -338,7 +338,7 @@ namespace Luth
                 LH_LOG(Renderer, error, "VolumetricSubsystem: failed to load volumetric_resolve.slang!");
                 return;
             }
-            // Set 0 = GlobalUniforms (prevViewProjection, fog grids, temporal alpha).
+            // Set 0 = GlobalUniforms (prevViewProjRel, fog grids, temporal alpha).
             m_ResolvePipeline = std::make_unique<VKComputePipeline>(
                 m_ResolveSpv,
                 std::vector<VkDescriptorSetLayout>{

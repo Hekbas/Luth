@@ -172,6 +172,10 @@ namespace Luth
             return nullptr;
         }
 
+        // A harness run exits 2 on a logged error whether or not it writes the log: a caller that forgets --log must not
+        // read a run with a shader that failed to compile as clean.
+        bool CountsErrors() const { return IsActive() || !logPath.empty(); }
+
         // Gates scene load, offscreen window sizing and the harness objects; both jobs need all three.
         bool IsActive() const { return !scenePath.empty() && (WantsCapture() || WantsBenchmark()); }
     };

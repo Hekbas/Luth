@@ -108,10 +108,7 @@ public float GiReconnectionJacobian(float3 receiverNew, float3 receiverOrig, flo
     return (isinf(j) || isnan(j)) ? 0.0 : j;
 }
 
-// Two-stage guard (RTXDI): reject incompatible reuse (J outside [1/10,10]); else clamp to [1/3,3].
-public bool GiValidateJacobian(inout float j)
-{
-    if (j > 10.0 || j < 0.1) return false;
-    j = clamp(j, 1.0 / 3.0, 3.0);
-    return true;
-}
+// Domain of the reconnection shift: a sample moves between two receivers only while J stays in [1/3, 3].
+// invariant: J is never clamped, and a domain whose sample cannot shift here takes no share of the MIS weights.
+// Skipping such a neighbour instead would drop the domain because of its own sample, which biases the estimate.
+public bool GiShiftValid(float j) { return j >= 1.0 / 3.0 && j <= 3.0; }

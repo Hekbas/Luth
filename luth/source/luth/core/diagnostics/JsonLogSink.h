@@ -18,7 +18,7 @@ namespace Luth
     public:
         void OnLogEntry(const LogEntry& entry) override;
 
-        // Writes the captured entries and unregisters. Safe to call once; later calls are no-ops.
+        // Unregisters and writes the captured entries; an empty path writes nothing. Call once.
         bool Flush(const std::filesystem::path& path);
 
         u32 ErrorCount() const { return m_Errors; }

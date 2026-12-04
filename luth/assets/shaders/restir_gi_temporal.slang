@@ -9,6 +9,9 @@ import globals;
 import gbuffer_texel;
 import restir_common;        // OctDecode / PcgHash / RandFromSeed
 import restir_gi_common;     // GIReservoir + merge + GiTargetFunction + Jacobian
+import restir_gi_rays;       // GiDomainSees, GiDomainTarget, GiPairMis
+import visibility;           // TexelSurfacePoint
+import material;             // GtGeomEntry
 
 [[vk::binding(0, 2)]] Sampler2D u_CurrDepth;
 [[vk::binding(1, 2)]] Sampler2D u_CurrNormal;
@@ -18,7 +21,6 @@ import restir_gi_common;     // GIReservoir + merge + GiTargetFunction + Jacobia
 
 struct PC
 {
-    float4x4 invViewProj;
     uint     mCapMaxAge;       // mCap in low 16 bits, maxReservoirAge in high 16 bits
     uint     frameSeed;
     float    depthThreshold;   // disocclusion tolerance: fraction of view distance
@@ -27,12 +29,47 @@ struct PC
     int      dispatchW;
     int      dispatchH;
     uint     historyValid;     // 0: the view reset this render (ViewHistory); no temporal merge
+    GtGeomEntry* geomTable;    // visibility rays' alpha test
 };
 [[vk::push_constant]] PC pc;
 
 int2 GiGuide(int2 p)
 {
     return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
+}
+
+float3 TexelPoint(int2 t)
+{
+    const int2 q = GbufferTexel(t, 1, int2(ubo.viewportSize));   // full-resolution texel: clamps only
+    return TexelSurfacePoint(q, u_CurrDepth.Load(int3(q, 0)).r);
+}
+
+// Geometric normal of the rasterized surface from the nearer neighbour on each axis, facing the camera; 0 if degenerate.
+float3 FaceNormal(int2 t, float3 p)
+{
+    const float3 xl = p - TexelPoint(t - int2(1, 0)), xr = TexelPoint(t + int2(1, 0)) - p;
+    const float3 yu = p - TexelPoint(t - int2(0, 1)), yd = TexelPoint(t + int2(0, 1)) - p;
+    const float3 dx = (dot(xl, xl) < dot(xr, xr)) ? xl : xr;
+    const float3 dy = (dot(yu, yu) < dot(yd, yd)) ? yu : yd;
+    const float3 n  = cross(dx, dy);
+    const float  l  = length(n);
+    return (l > 1.0e-12) ? n * ((dot(n, ubo.cameraPos - p) >= 0.0 ? 1.0 : -1.0) / l) : float3(0.0);
+}
+
+// Where the previous receiver's rays left from: the point its texel rasterized, at the depth of its de-jittered point.
+// Only the difference of two unprojections is used, so the rounding of the projected depth cancels. On an advancing
+// surface that point now lies inside the mesh, where it sees nothing: it is lifted onto the current face plane.
+// invariant: the geometric normal (along the normal-mapped one the lift pushes resting points into their own surface),
+// and a bounded distance: where jitter flips a silhouette texel between two surfaces, lifting one point onto the other
+// surface claims samples it never saw, which darkens the edge.
+float3 PrevRayPoint(float3 visPos, int2 pPix, float3 surfPos, float3 ng)
+{
+    const float4 h   = PrevWorldToClip(visPos);
+    const float3 ndc = h.xyz / h.w;
+    const float2 uv  = (float2(GiGuide(pPix)) + 0.5) / ubo.viewportSize;
+    const float3 p   = visPos + (PrevClipToWorld(float3(uv * 2.0 - 1.0, ndc.z)) - PrevClipToWorld(ndc));
+    const float lift = dot(surfPos - p, ng);
+    return (lift > 0.0 && lift < ubo.rtShadowParams.z) ? p + ng * lift : p;
 }
 
 [shader("compute")]
@@ -52,86 +89,90 @@ void main(uint3 tid : SV_DispatchThreadID)
     float3 N        = OctDecode(octN);
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
-    float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
+    float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
+    const float3 surfPos = TexelSurfacePoint(GiGuide(pixel), depth);
 
     const uint mCap   = pc.mCapMaxAge & 0xFFFFu;
     const uint maxAge = pc.mCapMaxAge >> 16;
 
     uint seed = PcgHash(flatIdx ^ (pc.frameSeed * 2246822519u));
 
-    // RTXDI BASIC over two domains: this receiver (canonical) and the reprojected previous receiver
-    // (pr.visPos, self-carried). Streaming weights fold the reconnection Jacobian; the final W re-evaluates
-    // the winner's SAMPLE at both receivers (no Jacobian in the denominator, matching the GI spatial pass).
-    GIReservoir c; GIReservoirReset(c);
-    int    selDomain = -1;
-    float3 prevPos   = float3(0.0);
-    float3 prevN     = float3(0.0);
-    uint   Mprev     = 0u;
-
-    // Canonical: this frame's candidate at this pixel (identity shift, no Jacobian). Seeds even at w=0
-    // (confident-zero invariant: M>0 => samplePos valid).
-    if (r.M > 0u)
-    {
-        float pHatCurr = GiTargetFunction(r.samplePos, r.sampleRadiance, worldPos, N);
-        c.wSum += pHatCurr * r.W * float(r.M);
-        c.M    += r.M;
-        c.samplePos = r.samplePos; c.sampleRadiance = r.sampleRadiance;
-        c.sampleNormalOct = r.sampleNormalOct; c.age = r.age;
-        selDomain = 0;
-    }
+    // Two domains: this receiver and the reprojected previous one (pr.visPos, self-carried). Each candidate carries its
+    // own MIS weight into the stream.
+    // invariant: visPos is the de-jittered point the stored W is expressed at. Shifting from any other point puts a
+    // Jacobian other than 1 on a static receiver, and it compounds every frame. see arch/rendering-pipeline.md
+    GIReservoir c = r;
+    c.wSum = 0.0;
+    bool fresh = true;   // the winner is this frame's candidate
 
     // Reproject (TAA convention: motion is NDC delta; UV offset = motion * 0.5).
-    float2 prevUV = uv - u_Motion.Load(int3(GiGuide(pixel), 0)).rg * 0.5;
+    GIReservoir pr; GIReservoirReset(pr);
+    uint   Mprev   = 0u;
+    float3 prevN   = float3(0.0);
+    float3 prevRay = float3(0.0);
+    float2 prevUV  = uv - u_Motion.Load(int3(GiGuide(pixel), 0)).rg * 0.5;
     if (all(prevUV >= float2(0.0)) && all(prevUV <= float2(1.0)))
     {
         int2 pPix = clamp(int2(prevUV * float2(size)), int2(0), size - int2(1));
-        GIReservoir pr = prevRes[uint(pPix.y) * uint(size.x) + uint(pPix.x)];
+        pr = prevRes[uint(pPix.y) * uint(size.x) + uint(pPix.x)];
         pr.sampleRadiance *= ubo.exposureParams.y;   // stored pre-exposed; W is scale-free and stays
         pr.W = FiniteW(pr.W);
 
-        float3 pN = OctDecode(float2(f16tof32(pr.visNormalPacked & 0xFFFFu), f16tof32(pr.visNormalPacked >> 16u)));
+        prevN = OctDecode(float2(f16tof32(pr.visNormalPacked & 0xFFFFu), f16tof32(pr.visNormalPacked >> 16u)));
         bool valid = pc.historyValid != 0u && pr.M > 0u
                   && pr.age < maxAge
-                  && dot(pN, N) > pc.normalThreshold
+                  && dot(prevN, N) > pc.normalThreshold
                   && length(pr.visPos - worldPos) < pc.depthThreshold * length(worldPos - ubo.cameraPos);
-
         if (valid)
         {
-            float3 sampleN = OctDecode(pr.sampleNormalOct);
-            float  jac     = GiReconnectionJacobian(worldPos, pr.visPos, pr.samplePos, sampleN);
-            if (GiValidateJacobian(jac))
-            {
-                float pHatPrev = GiTargetFunction(pr.samplePos, pr.sampleRadiance, worldPos, N);
-                Mprev   = min(pr.M, mCap * max(r.M, 1u));
-                prevPos = pr.visPos; prevN = pN;
-                float w = (pHatPrev * jac) * pr.W * float(Mprev);
-                c.wSum += w; c.M += Mprev;
-                // Force-seed if nothing seeded yet (canonical missed, r.M==0): preserves the M>0 => samplePos
-                // valid invariant even when the prev streams w==0 (the visibility layer will trust samplePos).
-                float rnd = RandFromSeed(seed);
-                if (selDomain < 0 || (c.wSum > 0.0 && rnd * c.wSum <= w))
-                {
-                    c.samplePos = pr.samplePos; c.sampleRadiance = pr.sampleRadiance;
-                    c.sampleNormalOct = pr.sampleNormalOct; c.age = pr.age + 1u;
-                    selDomain = 1;
-                }
-            }
+            Mprev   = min(pr.M, mCap * max(r.M, 1u));
+            prevRay = PrevRayPoint(pr.visPos, pPix, surfPos, FaceNormal(GiGuide(pixel), surfPos));
         }
     }
 
-    // BASIC finalize: winner's sample re-evaluated at each receiver (x that domain's M). No Jacobian here
-    // (it rides only the streaming weight). selTgt = winner at the canonical receiver.
-    float selTgt = GiTargetFunction(c.samplePos, c.sampleRadiance, worldPos, N);
-    float piSum  = selTgt * float(r.M);
-    float selPi  = (selDomain == 0) ? selTgt : 0.0;
+    // invariant: the previous domain is priced by the same test for both candidates. Trusting history and testing only
+    // the fresh sample lets both claim full weight where the two disagree, and the error grows every frame.
+    {
+        float pHat = (r.W > 0.0) ? GiTargetFunction(r.samplePos, r.sampleRadiance, worldPos, N) : 0.0;
+        if (pHat > 0.0)
+        {
+            float m = 1.0;
+            if (Mprev > 0u)
+            {
+                float pPrev = GiDomainTarget(pc.geomTable, r, worldPos, pr.visPos, prevRay, prevN, N);
+                m = GiPairMis(pHat * float(r.M), pPrev * float(Mprev));
+            }
+            c.wSum = m * pHat * r.W;
+        }
+    }
     if (Mprev > 0u)
     {
-        float psPrev = GiTargetFunction(c.samplePos, c.sampleRadiance, prevPos, prevN);
-        piSum += psPrev * float(Mprev);
-        if (selDomain == 1) selPi = psPrev;
+        c.M += Mprev;
+        float jac  = GiReconnectionJacobian(worldPos, pr.visPos, pr.samplePos, OctDecode(pr.sampleNormalOct));
+        float pHat = (pr.W > 0.0 && GiShiftValid(jac))
+                   ? GiTargetFunction(pr.samplePos, pr.sampleRadiance, worldPos, N) : 0.0;
+        float w    = 0.0;
+        if (pHat > 0.0)
+        {
+            float pPrev = GiDomainTarget(pc.geomTable, pr, worldPos, pr.visPos, prevRay, prevN, N);
+            w = GiPairMis(pPrev * float(Mprev), pHat * float(r.M)) * pHat * jac * pr.W;
+        }
+        c.wSum += w;
+        // Seeds when the fresh candidate is empty (r.M == 0), so M > 0 still means a valid samplePos.
+        float rnd = RandFromSeed(seed);
+        if (r.M == 0u || (w > 0.0 && rnd * c.wSum <= w))
+        {
+            c.samplePos = pr.samplePos; c.sampleRadiance = pr.sampleRadiance;
+            c.sampleNormalOct = pr.sampleNormalOct; c.age = pr.age + 1u;
+            fresh = false;
+        }
     }
-    c.W = (selTgt > 0.0 && piSum > 0.0 && c.M > 0u && selDomain >= 0) ? BasicW(c.wSum, selPi, selTgt, piSum) : 0.0;
+
+    // invariant: what leaves this pass is in sight of its own receiver. Spatial prices a neighbour's domain with the same
+    // ray and relies on it. M is kept: occlusion is information, not invalidation. The fresh candidate's own bounce ray
+    // just travelled that segment, so only a history winner is tested.
+    const float selTgt = (c.wSum > 0.0) ? GiTargetFunction(c.samplePos, c.sampleRadiance, worldPos, N) : 0.0;
+    c.W = (selTgt > 0.0 && (fresh || GiDomainSees(pc.geomTable, surfPos, N, c.samplePos))) ? FiniteW(c.wSum / selTgt) : 0.0;
 
     c.visPos          = worldPos;
     c.visNormalPacked = f32tof16(octN.x) | (f32tof16(octN.y) << 16u);

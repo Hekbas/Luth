@@ -42,11 +42,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float  depth = u_SceneDepth.SampleLevel(uv, 0.0).r;
     if (depth >= 1.0) { outShadowMask[uint2(pixel)] = float4(1.0); return; }   // skybox / cleared depth
 
-    // ubo.invViewProjection = Inverse(viewProjection) (GlobalSubsystem): depth->world; replaces the GLSL's
-    // per-pixel inverse() Slang lacks. ubo.projection carries the Vulkan Y-flip, so plain uv*2-1 NDC works.
-    float4 ndcPos   = float4(uv * 2.0 - 1.0, depth, 1.0);
-    float4 worldH   = mul(ubo.invViewProjection, ndcPos);
-    float3 worldPos = worldH.xyz / worldH.w;
+    // ubo.projection carries the Vulkan Y-flip, so plain uv*2-1 NDC works.
+    float3 worldPos = ClipToWorld(float3(uv * 2.0 - 1.0, depth));
 
     float3 N = OctDecode(u_SlimNormal.SampleLevel(uv, 0.0).rg);
 

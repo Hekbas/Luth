@@ -3,8 +3,8 @@
 // see arch/rendering-pipeline.md
 public struct GlobalUniforms
 {
-    public float4x4 viewProjection;
-    public float4x4 prevViewProjection;
+    public float4x4 viewProjRel;               // the four *Rel matrices are camera-relative: only WorldToClip & co. below read them
+    public float4x4 prevViewProjRel;
     public float4x4 view;
     public float4x4 projection;
     public float3   cameraPos;
@@ -33,8 +33,8 @@ public struct GlobalUniforms
     public float4   restirParams;              // x = ReSTIR DI enabled, y = ReSTIR GI enabled, z = DI-specular
     public float4   pathTraceParams;           // x = enabled, y = samplesPerFrame, z = maxBounces, w = accumCount
     public float4   reflParams;                // x = RT reflections enabled, y = roughFadeStart, z = roughFadeEnd
-    public float4x4 invViewProjection;         // depth -> world. APPENDED; never insert mid-struct (inline-prefix shaders desync)
-    public float4x4 prevInvViewProjection;     // prev depth -> world; DI temporal BASIC reprojects the previous surface
+    public float4x4 invViewProjRel;            // depth -> camera-relative world. APPENDED; never insert mid-struct (inline-prefix shaders desync)
+    public float4x4 prevInvViewProjRel;        // prev depth -> world relative to prevCameraPos; DI temporal BASIC reprojects the previous surface
     public float4   prevCameraPos;             // xyz = last frame's camera pos; DI temporal domain view vector
     public float4   exposureParams;            // x = preExposure (in every emitter), y = history rescale, z = exposure, w = EV100
     public float4   skyParams;                 // x = cos(yaw), y = sin(yaw), z = cos(sun angular radius), w = env cube bound
@@ -51,6 +51,24 @@ public struct GlobalUniforms
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;
+
+// invariant: every world <-> clip conversion subtracts the camera position first. With the translation inside a float32
+// matrix, depth and unprojection are off by centimetres 75 m from the world origin (the error grows with |camera| / near),
+// and a ray starts behind its own wall. Every raster pass shares WorldToClip because they compare depth.
+// see arch/rendering-pipeline.md
+public float4 WorldToClip(float3 x)     { return mul(ubo.viewProjRel,     float4(x - ubo.cameraPos,         1.0)); }
+public float4 PrevWorldToClip(float3 x) { return mul(ubo.prevViewProjRel, float4(x - ubo.prevCameraPos.xyz, 1.0)); }
+
+public float3 ClipToWorldRel(float4x4 invRel, float3 ndc)
+{
+    const float4 h = mul(invRel, float4(ndc, 1.0));
+    return h.xyz / h.w;
+}
+public float3 ClipToWorld(float3 ndc)     { return ubo.cameraPos         + ClipToWorldRel(ubo.invViewProjRel,     ndc); }
+public float3 PrevClipToWorld(float3 ndc) { return ubo.prevCameraPos.xyz + ClipToWorldRel(ubo.prevInvViewProjRel, ndc); }
+
+// Unit view ray through a screen position (ndc.xy).
+public float3 CameraRayDir(float2 ndc) { return normalize(ClipToWorldRel(ubo.invViewProjRel, float3(ndc, 1.0))); }
 
 // Remove TAA sub-pixel jitter from a world-reconstruction UV: the jittered depth samples a wobbling
 // sub-pixel point each frame, and feeding that wobble into ReSTIR reservoir reuse + ray origins is what

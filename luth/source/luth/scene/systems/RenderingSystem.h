@@ -42,8 +42,9 @@ namespace Luth
 
     // Per-frame global shader inputs (Set 0 UBO). Layout mirrors GLSL binding.
     struct GlobalUniforms {
-        Mat4 viewProjection;
-        Mat4 prevViewProjection;  // frame N reads frame N-1's VP (motion vectors + TAA reprojection)
+        // The *Rel matrices map camera-relative positions (globals.slang WorldToClip / ClipToWorld).
+        Mat4 viewProjRel;
+        Mat4 prevViewProjRel;     // frame N reads frame N-1's VP (motion vectors + TAA reprojection)
         Mat4 view;
         Mat4 projection;
         Vec3 cameraPos;
@@ -91,10 +92,10 @@ namespace Luth
         Vec4 reflParams;
         // depth->world for the RT-reflection denoiser's virtual reprojection. APPENDED at the end; never
         // insert mid-struct: shaders with an inline GlobalUniforms prefix (skybox.frag etc.) would desync.
-        Mat4 invViewProjection;
+        Mat4 invViewProjRel;
         // Prev depth->world + prev camera pos. APPENDED; DI temporal BASIC reprojects the previous
         // surface and evaluates the winner's light there (else BASIC degenerates to biased 1/M).
-        Mat4 prevInvViewProjection;
+        Mat4 prevInvViewProjRel;
         Vec4 prevCameraPos;
         // x = preExposure (already folded into every emitter), y = history rescale (pre / prev pre; 1 when
         // unchanged), z = displayed exposure, w = EV100. APPENDED. see PhotometricUnits.h

@@ -2,7 +2,7 @@
 // reprojection is HIT-DISTANCE-DRIVEN: a reflection's screen motion differs from the surface's, so
 // reproject by the slim motion vector ghosts mirrors. Instead reconstruct the receiver from depth, place
 // the virtual image behind it along the view ray (worldPos - V*hitDist), blend toward the surface as
-// roughness rises, and reproject THAT through prevViewProjection. The 1-spp radiance + hitDist arrive packed in u_SpecIn (rgb, a); hitDist
+// roughness rises, and reproject THAT through PrevWorldToClip. The 1-spp radiance + hitDist arrive packed in u_SpecIn (rgb, a); hitDist
 // rides the geom history's spare channel; roughness loosens the gate. see arch/rendering-pipeline.md
 //
 // invariant: prev/curr history selected by frame parity in C++ (set[p] reads [p^1], writes [p]).
@@ -94,15 +94,14 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     // Hit-distance virtual reprojection.
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
-    float4 worldH   = mul(ubo.invViewProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
+    float3 worldPos = ClipToWorld(float3(uv * 2.0 - 1.0, depth));
     float3 V        = normalize(ubo.cameraPos - worldPos);
     // The reflection appears at the VIRTUAL image, behind the surface along the view ray; projecting the
     // real hit point fetched where the reflected object was seen directly, so history almost never
     // validated. Rough lobes are hitDist-insensitive and follow the surface instead.
     float3 virtualP = worldPos - V * hitDist;
     float3 reprojP  = lerp(virtualP, worldPos, smoothstep(0.2, 0.6, rough));
-    float4 prevClip = mul(ubo.prevViewProjection, float4(reprojP, 1.0));
+    float4 prevClip = PrevWorldToClip(reprojP);
     float2 prevUV   = (prevClip.w > 0.0) ? (prevClip.xy / prevClip.w * 0.5 + 0.5) : float2(-1.0);
 
     float2 prevPixF = prevUV * float2(size) - 0.5;

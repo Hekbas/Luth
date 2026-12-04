@@ -16,8 +16,7 @@ float4 main([[vk::location(0)]] float2 v_TexCoord, float4 fragCoord : SV_Positio
 
     // A point on the far plane (ndc z = 1) sits at view depth farZ: its distance over farZ is the ray length per
     // unit view depth.
-    const float4 farH    = mul(ubo.invViewProjection, float4(v_TexCoord * 2.0 - 1.0, 1.0, 1.0));
-    const float3 toFar   = farH.xyz / farH.w - ubo.cameraPos;
+    const float3 toFar   = ClipToWorldRel(ubo.invViewProjRel, float3(v_TexCoord * 2.0 - 1.0, 1.0));
     const float3 dir     = normalize(toFar);
     const float  rayPerZ = length(toFar) / ubo.farZ;
 
