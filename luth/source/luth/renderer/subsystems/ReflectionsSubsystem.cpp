@@ -20,7 +20,6 @@ namespace Luth
         // Reflection trace push constants. Mirrors rt_reflections.slang's push_constant block; the fixed
         // 128 B range leaves tail headroom so growing this never touches the pipeline layout.
         struct ReflPC {
-            Mat4 invViewProj;
             u32  frameSeed;
             f32  roughnessCutoff;   // skip the trace above this (rough -> prefiltered-env IBL fallback)
             f32  maxRayDistance;
@@ -33,7 +32,7 @@ namespace Luth
             f32  minLobeAlpha;      // rough^2 floor: bounds near-mirror 1-spp variance
             f32  _pad0;             // was neeClamp: one firefly control per path (fireflyClamp)
         };
-        static_assert(sizeof(ReflPC) == 112, "ReflPC must match rt_reflections.comp push_constant");
+        static_assert(sizeof(ReflPC) == 48, "ReflPC must match rt_reflections.comp push_constant");
         constexpr u32 k_ReflPCSize = 128;   // fixed range: tail headroom
 
         // Mirrors bilateral_upscale.slang's push_constant (shared with the GI/DI upscale).
@@ -256,7 +255,6 @@ namespace Luth
 
         const ReflectionsSettings& s = m_Pipeline->GetSystem().GetReflectionsSettings();
         ReflPC pc{};
-        pc.invViewProj     = Math::Inverse(m_Pipeline->GetGlobal().GetCachedViewProj());
         pc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         pc.roughnessCutoff = s.roughnessFadeEnd;   // skip above the fade band; pbr.frag blends within it
         pc.maxRayDistance  = s.maxRayDistance;

@@ -21,7 +21,7 @@ struct PC
 
 struct FIn { [[vk::location(0)]] float2 uv; };
 
-// Slang has no inverse(): cofactor/adjugate 4x4 (the un-jittered VP can't reuse ubo.invViewProjection).
+// Slang has no inverse(): cofactor/adjugate 4x4 (the un-jittered VP can't reuse ubo.invViewProjRel).
 float4x4 Inverse4x4(float4x4 m)
 {
     float a00 = m[0][0], a01 = m[0][1], a02 = m[0][2], a03 = m[0][3];

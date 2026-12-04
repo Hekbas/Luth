@@ -18,7 +18,6 @@ import visibility;
 
 struct PC
 {
-    float4x4     invViewProj;
     uint         candidateCount;   // M
     uint         frameSeed;
     int          gbufferScale;      // 1 = full-res; 2 = half-res DI (G-buffer reads remap to full)
@@ -50,8 +49,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float2 uv       = (float2(pixel) + 0.5) / float2(size);
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
-    float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-    float3 worldPos = worldH.xyz / worldH.w;
+    float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
     float3 N        = OctDecode(u_SlimNormal.Load(int3(GbufCoord(pixel), 0)).rg);
     float3 V        = normalize(ubo.cameraPos - worldPos);
     float  rough    = u_SlimRoughness.Load(int3(GbufCoord(pixel), 0)).r;

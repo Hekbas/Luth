@@ -44,7 +44,7 @@ namespace Luth
         void Init(RenderPipeline& pipeline);
         void Shutdown();
 
-        // Caches shadow params; computes viewProjection; rebinds Set 0 binding 0 + Grid set binding 0 to a fresh
+        // Caches shadow params; computes the view-projections; rebinds Set 0 binding 0 + Grid set binding 0 to a fresh
         // per-frame UBO region.
         void UpdateUBO(const CameraParams& camera, const DirectionalLightShadowParams& shadowParams);
 

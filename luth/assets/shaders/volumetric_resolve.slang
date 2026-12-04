@@ -42,10 +42,10 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float3 vsPos = float3(ndcXY.x * viewZ / ubo.projection[0][0], ndcXY.y * viewZ / ubo.projection[1][1], -viewZ);
         const float3 x     = mul(pc.invView, float4(vsPos, 1.0)).xyz;
 
-        const float4 clip = mul(ubo.prevViewProjection, float4(x, 1.0));
+        const float4 clip = PrevWorldToClip(x);
         if (clip.w > 1.0e-4)
         {
-            // prevViewProjection carries last frame's TAA jitter; the froxel grid does not.
+            // The previous matrix carries last frame's TAA jitter; the froxel grid does not.
             float2 prevUV = (clip.xy / clip.w) * 0.5 + 0.5;
             // ApplyJitter shifts a point's uv by -jitter / size (slim_gbuffer's motion de-jitter adds it back too).
             if (ubo.viewportSize.x > 0.0) prevUV += ubo.prevJitter.xy / ubo.viewportSize;

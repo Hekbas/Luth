@@ -33,22 +33,20 @@ namespace Luth
         static_assert(sizeof(GPUReservoir) == 36, "GPUReservoir must match restir_common.slang Reservoir (36 B)");
 
         struct RestirPC {
-            Mat4 invViewProj;
             u32  candidateCount;
             u32  frameSeed;
             i32  gbufferScale;   // 1 = full-res; 2 = half-res DI (G-buffer reads remap to full)
             i32  dispatchW;      // DI working (dispatch) resolution
             i32  dispatchH;
-            f32  diSpecClamp;    // fills the pre-pointer pad (offset 84); read only by the shade pass
-            u64  geomTableBDA;   // cutout alpha-test material fetch; stays 8-aligned at offset 88
-            f32  confidenceNorm; // SVGF confidence normalizer at offset 96; read only by the shade pass
+            f32  diSpecClamp;    // fills the pre-pointer pad (offset 20); read only by the shade pass
+            u64  geomTableBDA;   // cutout alpha-test material fetch; stays 8-aligned at offset 24
+            f32  confidenceNorm; // SVGF confidence normalizer at offset 32; read only by the shade pass
         };
-        static_assert(sizeof(RestirPC) == 104, "RestirPC must be 104 B (matches restir_shade.slang push_constant)");
+        static_assert(sizeof(RestirPC) == 40, "RestirPC must be 40 B (matches restir_shade.slang push_constant)");
 
-        // Temporal-pass push constants. Same 80 B footprint + COMPUTE range as RestirPC, so the two
+        // Temporal-pass push constants. Same COMPUTE range as RestirPC, so the two
         // share the existing pcRange; the field meanings differ (M-cap + validation thresholds).
         struct RestirTemporalPC {
-            Mat4 invViewProj;
             u32  mCap;
             u32  frameSeed;
             f32  depthThreshold;
@@ -59,12 +57,11 @@ namespace Luth
             u32  historyValid;   // bit 0: history usable; bit 1: its triangle indices still name the same triangles
             u64  geomTableBDA;   // bias-correction visibility rays (cutout alpha test)
         };
-        static_assert(sizeof(RestirTemporalPC) == 104, "RestirTemporalPC must match restir_temporal.slang push_constant");
+        static_assert(sizeof(RestirTemporalPC) == 40, "RestirTemporalPC must match restir_temporal.slang push_constant");
 
         // Spatial-pass push constants. Shares the fixed COMPUTE pcRange with the other three pipelines;
         // only the field meanings differ (neighbour disk + reject + final-visibility geometry table).
         struct RestirSpatialPC {
-            Mat4 invViewProj;
             u32  neighbourCount;
             u32  radius;
             u32  frameSeed;
@@ -74,13 +71,13 @@ namespace Luth
             i32  dispatchH;
             f32  normalThreshold;      // min dot(neighbourN, currN)
             f32  roughnessThreshold;   // max |neighbourRough - rough| (spec reuse gate)
-            f32  boilingStrength;      // boiling-filter kill knob, 0 disables (fills the ex-pad; geomTable stays at 104)
+            f32  boilingStrength;      // boiling-filter kill knob, 0 disables (fills the ex-pad; geomTable stays at 40)
             u64  geomTableBDA;         // final-visibility alpha-test material fetch
         };
-        static_assert(sizeof(RestirSpatialPC) == 112, "RestirSpatialPC must match restir_spatial.slang push_constant");
+        static_assert(sizeof(RestirSpatialPC) == 48, "RestirSpatialPC must match restir_spatial.slang push_constant");
 
         // Fixed push-constant range shared by the four DI pipelines; 128 B (Vulkan min) leaves headroom
-        // for the largest struct (spatial 100 B) plus later growth without touching the pipeline layout.
+        // for the largest struct (spatial 48 B) plus later growth without touching the pipeline layout.
         constexpr u32 k_RestirPCSize = 128;
 
         struct UpscalePC {
@@ -524,9 +521,8 @@ namespace Luth
         const Memory::GPUSubRegion scratchRes = preflightVr->restirReservoir;
         const Memory::GPUSubRegion spatialRes = preflightVr->restirSpatial;
 
-        // Build invViewProj + frameSeed once; initial/shade share RestirPC, temporal + spatial each
+        // Initial/shade share RestirPC, temporal + spatial each
         // use their own PC (all inside the shared fixed pcRange, different field meanings).
-        const Mat4 invVP = Math::Inverse(m_Pipeline->GetGlobal().GetCachedViewProj());
 
         // DI working resolution (half when RestirSettings::halfResolution): derived from restirDI's extent,
         // the sizing source of truth. G-buffer reads remap to full res in-shader.
@@ -536,7 +532,6 @@ namespace Luth
         const i32 diScale = ((u32)diW2 == preflightVr->width && (u32)diH2 == preflightVr->height) ? 1 : 2;
 
         RestirPC pc{};
-        pc.invViewProj    = invVP;
         pc.candidateCount = settings.candidateCount;
         pc.diSpecClamp    = settings.diSpecClamp;
         pc.confidenceNorm = settings.confidenceNorm;
@@ -547,7 +542,6 @@ namespace Luth
         pc.geomTableBDA   = m_Pipeline->GetRt().GetGeometryTableBDA();
 
         RestirTemporalPC tpc{};
-        tpc.invViewProj     = invVP;
         tpc.mCap            = settings.temporalMCap;
         tpc.frameSeed       = Renderer::GetFrameData()->GetSeedFrameIndex();
         tpc.depthThreshold  = settings.temporalDepthThreshold;
@@ -574,7 +568,6 @@ namespace Luth
         }
 
         RestirSpatialPC spc{};
-        spc.invViewProj    = invVP;
         spc.neighbourCount = settings.spatialNeighbours;
         spc.radius         = settings.spatialRadius;
         spc.frameSeed      = Renderer::GetFrameData()->GetSeedFrameIndex();

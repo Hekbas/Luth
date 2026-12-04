@@ -14,5 +14,5 @@ float4 main(uint vid : SV_VertexID, uint baseInstance : SV_StartInstanceLocation
     uint   b    = vid * 18u;
     float3 dPos = float3(obj.deformedBufCurr[b + 0u], obj.deformedBufCurr[b + 1u], obj.deformedBufCurr[b + 2u]);
 
-    return mul(ubo.viewProjection, mul(obj.model, float4(dPos, 1.0)));
+    return WorldToClip(mul(obj.model, float4(dPos, 1.0)).xyz);
 }

@@ -22,7 +22,6 @@ import harness_inject;      // finite-scrub gate input
 
 struct PC
 {
-    float4x4     invViewProj;
     uint         frameSeed;
     uint         sampleCount;       // paths accumulated BEFORE this frame
     uint         samplesPerFrame;
@@ -178,10 +177,8 @@ float3 SamplePath(int2 pixel, int2 size, inout uint seed)
     float jx = RandFromSeed(seed); float jy = RandFromSeed(seed);
     float2 uv  = (float2(pixel) + 0.5 + (float2(jx, jy) - 0.5)) / float2(size);
     float2 ndc = uv * 2.0 - 1.0;
-    float4 farH = mul(pc.invViewProj, float4(ndc, 1.0, 1.0));
-    float3 farP = farH.xyz / farH.w;
     float3 ro   = ubo.cameraPos;
-    float3 rd   = normalize(farP - ro);
+    float3 rd   = CameraRayDir(ndc);
 
     float  tMin       = ubo.rtShadowParams.y;
     float3 radiance   = float3(0.0);

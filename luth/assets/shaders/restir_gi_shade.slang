@@ -19,7 +19,6 @@ import restir_gi_common;     // GIReservoir
 
 struct PC
 {
-    float4x4 invViewProj;
     uint     frameSeed;
     float    secondaryAlbedo;
     float    maxIndirect;
@@ -53,8 +52,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         float2 uv       = (float2(pixel) + 0.5) / float2(size);
         float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // match reservoir recon; see globals
-        float4 worldH   = mul(pc.invViewProj, float4(uvR * 2.0 - 1.0, depth, 1.0));
-        float3 worldPos = worldH.xyz / worldH.w;
+        float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
         float3 Nv       = OctDecode(u_SlimNormal.Load(int3(GiGuide(pixel), 0)).rg);
 
         float3 L  = r.samplePos - worldPos;

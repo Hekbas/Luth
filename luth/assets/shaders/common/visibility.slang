@@ -1,4 +1,4 @@
-// The one visibility entry point: every shadow ray in the engine (sun mask, ReSTIR DI/GI, reflections, transparent,
+// The one visibility entry point: every shadow ray in the engine (sun mask, ReSTIR DI, hit lighting, transparent,
 // fog, path tracer) is built and traced here, so a light is occluded by the same geometry, alpha tests and origin
 // offsets whichever path asks. The alpha confirm is a policy object because raster and RT bind the material
 // tables at different sets. see arch/rendering-pipeline.md
@@ -28,6 +28,25 @@ public float3 SurfaceRayOrigin(float3 x, float3 n, float3 dir)
 {
     float NdotL = abs(dot(n, dir));
     return x + n * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.5)) + dir * ubo.rtShadowParams.y;
+}
+
+// The surface point a G-buffer texel rasterized: its own centre under the jittered matrix its depth was written with.
+public float3 TexelSurfacePoint(int2 texel, float depth)
+{
+    const float2 uv = (float2(texel) + 0.5) / ubo.viewportSize;
+    return ClipToWorld(float3(uv * 2.0 - 1.0, depth));
+}
+
+// Normal offset for a ray that leaves a TexelSurfacePoint: the depth step (z^2 / near x 2^-23) and the
+// float32 step of a world position (it grows with the distance to the world origin) are left to clear.
+// invariant: never for a de-jittered or half-resolution point, which sits up to a texel footprint off the surface. A
+// fixed 5 cm covers that, but starts the ray beyond nearby occluders, and light leaks through every crevice.
+public float TexelRayOffset(float3 x)
+{
+    const float4 axis = ubo.view[2];   // view depth = dot(axis, (x, 1))
+    const float  z    = dot(axis.xyz, x) + axis.w;
+    const float  far  = max(abs(x.x), max(abs(x.y), abs(x.z)));
+    return min(ubo.rtShadowParams.z, z * z / max(ubo.nearZ, 1e-4) * 1.2e-7 + far * 5.0e-7 + ubo.rtShadowParams.y);
 }
 
 // Exact-hit origin, RT Gems ch. 6 offset_ray (no scene-scale epsilon); ng must face the side the ray leaves into.

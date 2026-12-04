@@ -361,7 +361,7 @@ namespace Luth
         // TAA / TAAU history: output-sized RGBA16F HDR, a = accumulated sample count (Jittered kernel). Persistent across
         // frames; ping-pong via frameAbs parity. SAMPLED for the resolve's history read; COLOR
         // attachment for the resolve's write. Frame 0 settles via off-screen UV rejection in
-        // the resolve shader (motion vectors land outside [0,1] when prevViewProj is identity).
+        // the resolve shader (motion vectors land outside [0,1] when prevViewProjRel is identity).
         vr.taaHistoryA = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
         vr.taaHistoryB = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RGBA16F);
         for (auto& h : vr.taaHighlight) h = Texture::Create(vr.outputWidth, vr.outputHeight, TextureFormat::RG16F);

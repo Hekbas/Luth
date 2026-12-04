@@ -8,5 +8,5 @@ struct VSIn { [[vk::location(0)]] float3 position; };
 float4 main(VSIn vin, uint baseInstance : SV_StartInstanceLocation) : SV_Position
 {
     GPUObjectData obj = objects[baseInstance];
-    return mul(ubo.viewProjection, mul(obj.model, float4(vin.position, 1.0)));
+    return WorldToClip(mul(obj.model, float4(vin.position, 1.0)).xyz);
 }

@@ -326,7 +326,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
                 tExit = 1.0 - F_Dielectric(saturate(dot(rRefr, nExit)), mi.ior);
             }
             float3 exitP  = worldPos + rRefr * chord;
-            float4 clip   = mul(ubo.viewProjection, float4(exitP, 1.0));
+            float4 clip   = WorldToClip(exitP);
             float2 refrUV = (clip.w > 1.0e-4) ? (clip.xy / clip.w * float2(0.5, 0.5) + 0.5)
                                               : (fragCoord.xy / ubo.viewportSize);
             const float3 sigma = AttenuationSigma(mi.attenuationColor, mi.attenuationDistance);
