@@ -23,6 +23,7 @@ namespace Luth
     {
         i64 WrapTexel(i64 i, i64 n, TextureWrapMode mode)
         {
+            if (i >= 0 && i < n) return i;   // nearly every lookup: skip the divisions
             if (mode == TextureWrapMode::ClampToEdge) return std::clamp<i64>(i, 0, n - 1);
             if (mode == TextureWrapMode::MirroredRepeat)
             {
