@@ -186,6 +186,7 @@
 | v3.31.3 | `glass-layers` | Stacked panes multiply what lies behind them with a coloured transmittance per node, emitters without a cache entry light glass, diffuse glass rays shared by the 2x2 quad, dead reflection denoise setting removed, closed-form stack and lamp gates | 2026-12-13 |
 | v3.31.4 | `gi-reuse-bias` | ReSTIR GI reuse keeps its energy (visibility, shift and pairwise MIS per domain), GI and reflection rays start at the rasterized point, shader matrices are camera-relative so scenes far from the origin light the same, moved-scene and reuse-energy gates | 2026-12-13 |
 | v3.31.5 | `harness-exit-codes` | LuthShot exits 2 on any logged error even without `--log`, captures wait while a model loads instead of giving up after 600 frames | 2026-12-13 |
+| v3.31.6 | `emitter-mean` | Textured emitters light with a mean per triangle over its own UV footprint, the path tracer reads the exact emission at a light sample, shadow rays from hits aim from their offset origin so near emitters no longer hide themselves, closed-form half-black panel gates | 2026-12-13 |
 
 ---
 
