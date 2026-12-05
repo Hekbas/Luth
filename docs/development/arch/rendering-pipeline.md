@@ -328,7 +328,9 @@ ReSTIR GI: GiInitial -> GiTemporal -> GiSpatial -> GiShade; RT reflections: RtRe
   -> SVGF GI -> SVGF reflections -> GiUpscale / ReflUpscale (halfResolution)
 GTAO: GTAODepthPrefilter -> GTAOMain -> GTAODenoise -> GTAOTemporal (AsyncCompute; gtao.enabled). The temporal pass
   reprojects a per-view (ao, view depth, n) history by surface motion, drops taps of another depth, and blends by
-  sample count (1/n, floor 1/16); gtao.temporal off passes the spatial AO through. History channel Gtao.
+  sample count (1/n, floor 1/16); gtao.temporal off passes the spatial AO through. History channel Gtao. Depth does
+  not see an occluder that moved beside an unchanged surface: there the mean AO change over 5x5 texels stands out from
+  its spread, and the pixel's sample count drops to 2.
 GeometryPass (forward+ opaque and cutout: GTAO, the sun mask and denoised DI / GI / reflections / DI specular at
   Set 3 b4-b8; with DI off, the shadowed cluster loop; rect and disk lights by LTC)
 SelectionMaskPass (view.drawSelectionOutline)

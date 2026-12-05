@@ -9,6 +9,7 @@
 #include "luth/renderer/backend/vulkan/VulkanTexture.h"
 #include "luth/renderer/backend/vulkan/VulkanBuffer.h"
 #include "luth/renderer/settings/GTAOSettings.h"
+#include "luth/renderer/settings/HarnessRenderSettings.h"
 #include "luth/core/FrameData.h"
 #include "luth/jobs/JobSystem.h"
 #include "luth/memory/GPUTaggedPageAllocator.h"
@@ -684,7 +685,7 @@ namespace Luth
         if (!vr || !vr->gtaoHistory[0] || !motion.IsValid()) return spatialAO;
 
         // Graph setup runs on the render stage: the history contract is consulted here, never in the execute lambda.
-        struct TemporalPC { u32 historyValid; f32 maxSamples; f32 depthTolerance; f32 _pad0; };
+        struct TemporalPC { u32 historyValid; f32 maxSamples; f32 depthTolerance; f32 changeSigma; };
         static_assert(sizeof(TemporalPC) == 16, "TemporalPC must match gtao_temporal.slang");
         const bool valid = vr->history.Valid(HistoryChannel::Gtao);
         vr->history.Written(HistoryChannel::Gtao);
@@ -692,6 +693,7 @@ namespace Luth
         pc.historyValid   = (valid && m_Pipeline->GetSystem().GetPostProcessSettings().gtao.temporal) ? 1u : 0u;
         pc.maxSamples     = 16.0f;
         pc.depthTolerance = 0.05f;
+        pc.changeSigma    = HarnessRenderSettings::Get().gtaoNoChange ? 0.0f : 0.5f;
         const u32 parity  = vr->history.Parity();
 
         struct GTAOTemporalData { RG::ResourceHandle spatial, depth, motion, history, finalAO; };

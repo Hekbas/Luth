@@ -777,6 +777,21 @@ if ($Suites -contains 'history') {
     Add-Row 'history' 'GTAO temporal: AO noise, spatial / temporal CoV' 'ratio' $drop '>=2' (Status-For $aoCode ($null -ne $drop -and $drop -ge 2)) ("CoV {0:N4} -> {1:N4}" -f $ao[1].cov, $ao[0].cov)
     Add-Row 'history' 'GTAO temporal: 64-frame mean AO vs spatial only' 'relative error' $meanErr '<=0.01' (Status-For $aoCode ($null -ne $meanErr -and $meanErr -le 0.01))
 
+    # A moved occluder: the Gloss cube jumps, and the AO it left behind and the AO it brings must not lag. Scored on the
+    # surfaces whose AO the jump changed (ao_change.py), against a run that starts with the cube there. Its own history
+    # would hold the old place for a while, so it resets after the jump.
+    $aoPy = Join-Path $PSScriptRoot 'ao_change.py'
+    $aoView = @('--shade', '17', '--set', 'postProcess.taaEnabled=0', '--seq-frames', '40')
+    $mvRef = Run-History 'gtao.move.ref' $sceneA ($aoView + @('--seq-event', "0:warp:$tpPos", '--seq-event', '2:reset-scene'))
+    $mvOld = Run-History 'gtao.move.old' $sceneA $aoView
+    $mvNew = Run-History 'gtao.move'     $sceneA ($aoView + @('--seq-event', "10:warp:$tpPos"))
+    $mvCtl = Run-History 'gtao.move.ctl' $sceneA ($aoView + @('--seq-event', "10:warp:$tpPos", '--set', 'harness.gtaoNoChange=1'))
+    $mvCode = ($mvRef, $mvOld, $mvNew, $mvCtl | ForEach-Object { $_.code } | Measure-Object -Maximum).Maximum
+    $lag  = (& python $aoPy $mvNew.dir $mvRef.dir $mvOld.dir 10) | ConvertFrom-Json
+    $lagC = (& python $aoPy $mvCtl.dir $mvRef.dir $mvOld.dir 10) | ConvertFrom-Json
+    Add-Row 'history' 'GTAO temporal: lag behind a moved occluder' 'frames' $lag.lagFrames '<=3' (Status-For $mvCode ($null -ne $lag.lagFrames -and $lag.lagFrames -le 3)) ("{0} pixels, error {1:N3} on the first frame" -f $lag.pixels, $lag.error[0])
+    Add-Row 'history' 'GTAO temporal: control, the move ignored' 'frames' $lagC.lagFrames '>=8 (fails)' (Status-For $mvCode ($null -ne $lagC.lagFrames -and $lagC.lagFrames -ge 8))
+
     # One control per channel on the relight: that channel alone keeps its history through the reset.
     foreach ($ch in @(@('TAA', 1), @('ReSTIR DI', 4), @('ReSTIR GI', 8), @('SVGF DI', 16), @('SVGF DI specular', 32), @('SVGF GI', 64), @('SVGF reflections', 128))) {
         $tag = 'relight.ignore' + $ch[1]
