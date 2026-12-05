@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | cache | soak | temporal | scenes | geometry | materials | links
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | shadows | cache | soak | temporal | scenes | geometry | materials | links
 #   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
@@ -17,7 +17,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -1395,6 +1395,76 @@ if ($Suites -contains 'area') {
         $j = Read-Json "$Out\qa_area_glossy.$($m[0]).json"
         if ($j) { Add-Row 'area' 'qa_area_glossy' $m[1] ([math]::Round($j.meanLumRatio, 4)) ("1+/-{0}" -f $m[2]) (Status-For ([math]::Max($c1, $m[3])) ([math]::Abs($j.meanLumRatio - 1) -le $m[2])) ("relMSE {0:N5}" -f $j.relMSE) }
         else    { Add-Row 'area' 'qa_area_glossy' $m[1] $null ("1+/-{0}" -f $m[2]) 'VOID(no metrics)' }
+    }
+}
+
+# ---- Shadow ray origins ----
+if ($Suites -contains 'shadows') {
+    # Where a raster shadow ray starts and ends (make_shadow_fixtures.py). DI runs raw: full resolution, no denoiser, no
+    # boiling filter. "loop" is the forward light loop that takes over when ReSTIR DI is off.
+    $sroi = Get-Content (Join-Path $PSScriptRoot 'fixtures\qa_shadow_rois.json') -Raw | ConvertFrom-Json
+    $sbase = @('--width', '480', '--height', '360', '--set', 'renderMode=0', '--set', 'harness.sky=0',
+               '--set', 'restirGi.enabled=0', '--set', 'reflections.enabled=0', '--set', 'postProcess.taaEnabled=0')
+    $sdi   = @('--set', 'restirDi.halfResolution=0', '--set', 'svgfDi.enabled=0', '--set', 'svgfDiSpec.enabled=0',
+               '--set', 'restirDi.boilingStrength=0')
+
+    # A 3 cm shadow behind a 3 cm curb, per light path.
+    $scene = Join-Path $sceneDir 'qa_shadow_contact.luth'
+    foreach ($v in @(@{ Tag = 'sun';        Set = @('--set', 'harness.local=0') },
+                     @{ Tag = 'ReSTIR DI';  Set = @('--set', 'harness.sun=0') + $sdi },
+                     @{ Tag = 'light loop'; Set = @('--set', 'harness.sun=0', '--set', 'restirDi.enabled=0') })) {
+        $f = "$Out\qa_shadow_contact.$($v.Tag -replace ' ', '_').pfm"
+        Remove-Item $f -ErrorAction SilentlyContinue
+        $c = Invoke-Shot (@($Project, '--scene', $scene) + $sbase + $v.Set + @('--frames', '32', '--hdr', $f)) "$f.log"
+        $l = Roi-Lum $f @(($sroi.contact.shadow -join ','), ($sroi.contact.open -join ','))
+        $q = if ($l[1].meanLum -gt 0) { $l[0].meanLum / $l[1].meanLum } else { [double]::NaN }
+        Add-Row 'shadows' "contact shadow of a 3 cm curb: $($v.Tag)" 'shadow / open floor' ([math]::Round($q, 4)) '<=0.02' (Status-For $c ($q -le 0.02))
+    }
+
+    # Area samples that face the receiver, at 45, 68 and 76 degrees from its normal.
+    $scene = Join-Path $sceneDir 'qa_shadow_ceiling.luth'
+    $keys = 'deg45', 'deg68', 'deg76'
+    $list = @($keys | ForEach-Object { $sroi.ceiling.$_ -join ',' })
+    $fp = "$Out\qa_shadow_ceiling.pt.pfm"; $fd = "$Out\qa_shadow_ceiling.di.pfm"
+    Remove-Item $fp, $fd -ErrorAction SilentlyContinue
+    $c1 = Invoke-Shot @($Project, '--scene', $scene, '--width', '480', '--height', '360', '--set', 'harness.sky=0',
+                        '--set', 'pathTrace.maxBounces=1', '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4',
+                        '--spp', "$Spp", '--hdr', $fp) "$fp.log"
+    $c2 = Invoke-Shot (@($Project, '--scene', $scene) + $sbase + $sdi + @('--set', 'restirDi.diSpecClamp=0', '--frames', '16',
+                         '--seq-frames', '64', '--sequence', "$Out\qa_shadow_ceiling.seq.json", '--hdr', $fd)) "$fd.log"
+    $p = Roi-Lum $fp $list; $d = Roi-Lum $fd $list
+    for ($k = 0; $k -lt $keys.Count; $k++) {
+        $q = if ($p[$k].meanLum -gt 0) { $d[$k].meanLum / $p[$k].meanLum } else { [double]::NaN }
+        Add-Row 'shadows' "ceiling emitter, $($keys[$k])" 'ReSTIR DI / PT' ([math]::Round($q, 4)) '1+/-0.05' (Status-For ([math]::Max($c1, $c2)) ([math]::Abs($q - 1) -le 0.05))
+    }
+
+    # Nothing occludes, so no pixel may be dark: at the world origin, 250 m out, and with both ray offsets at zero (the
+    # control, which must hit its own surface).
+    $scene = Join-Path $sceneDir 'qa_shadow_acne.luth'
+    foreach ($v in @(@{ Tag = 'origin'; Offset = @('0', '0', '0'); Control = $false }, @{ Tag = 'far'; Offset = @('200', '0', '150'); Control = $false },
+                     @{ Tag = 'control'; Offset = @('200', '0', '150'); Control = $true })) {
+        $o = $v.Offset
+        $moved = "$Out\qa_shadow_acne.$($v.Tag).luth"
+        & python (Join-Path $PSScriptRoot 'translate_scene.py') $scene $moved @o
+        if ($v.Control) {
+            $j = Get-Content $moved -Raw | ConvertFrom-Json
+            foreach ($e in $j.entities) {
+                if (-not $e.directionalLight) { continue }
+                $e.directionalLight | Add-Member -Force rtNormalEpsilon 0.0
+                $e.directionalLight | Add-Member -Force rtOriginEpsilon 0.0
+            }
+            [System.IO.File]::WriteAllText($moved, ($j | ConvertTo-Json -Depth 12))
+        }
+        $f = "$Out\qa_shadow_acne.$($v.Tag).pfm"
+        Remove-Item $f -ErrorAction SilentlyContinue
+        $c = Invoke-Shot (@($Project, '--scene', $moved) + $sbase + @('--frames', '16', '--hdr', $f)) "$f.log"
+        $worst = 1.0
+        foreach ($r in Roi-Lum $f @(($sroi.acne.floor -join ','), ($sroi.acne.far_floor -join ','), ($sroi.acne.wall -join ','))) {
+            $q = if ($r.meanLum -gt 0) { $r.minLum / $r.meanLum } else { 0.0 }
+            if ($q -lt $worst) { $worst = $q }
+        }
+        if ($v.Control) { Add-Row 'shadows' 'self-shadowing, no ray offset (control)' 'darkest pixel / mean' ([math]::Round($worst, 4)) '<0.8' (Status-For $c ($worst -lt 0.8)) }
+        else { Add-Row 'shadows' "self-shadowing, moved by ($($o -join ', ')) m" 'darkest pixel / mean' ([math]::Round($worst, 4)) '>=0.8' (Status-For $c ($worst -ge 0.8)) }
     }
 }
 

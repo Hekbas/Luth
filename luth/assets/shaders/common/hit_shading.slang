@@ -29,7 +29,7 @@ public float3 HitDirectLighting(ByteAddressBuffer lb, GtGeomEntry* geomTable, fl
         if (invSourcePdf > 0.0 && dot(hs.ns, ls.L) > 0.0)
         {
             float3 T = LightCastsShadow(lb, lightIndex)
-                     ? TransmittanceFromHit(alpha, x, hs.ng, ls.L, ShadowTMaxFromHit(LightSampleIsArea(lb, lightIndex), ls.dist))
+                     ? TransmittanceFromHit(alpha, x, hs.ng, ls.L, ShadowTMax(LightSampleIsArea(lb, lightIndex), ls.dist))
                      : float3(1.0);
             Lo += EvalSurfBRDFTimesNdotL(ls.L, ls.Li * T, V, surf) * invSourcePdf;
         }
@@ -98,7 +98,7 @@ public float3 HitIrradianceDirect(ByteAddressBuffer lb, GtGeomEntry* geomTable, 
         if (invSourcePdf > 0.0 && c > 0.0)
         {
             float3 T = LightCastsShadow(lb, lightIndex)
-                     ? TransmittanceFromHit(alpha, x, n, ls.L, ShadowTMaxFromHit(LightSampleIsArea(lb, lightIndex), ls.dist))
+                     ? TransmittanceFromHit(alpha, x, n, ls.L, ShadowTMax(LightSampleIsArea(lb, lightIndex), ls.dist))
                      : float3(1.0);
             E += ls.Li * T * (c * invSourcePdf);
         }

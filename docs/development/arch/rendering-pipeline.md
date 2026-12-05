@@ -437,8 +437,8 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
   emissive triangles feeds every stochastic consumer (`DrawLight`). The raster light loop and transparents shade
   rects and disks by LTC (`common/ltc.slang`, Set 0 b9, fitted to the engine GGX by `fit_ltc.py`, scaled by the
   surface's directional albedos, lookups clamped to roughness 0.2) with one shadow ray to the centre.
-- **Visibility** (`common/visibility.slang`). The only shadow-ray builder: `Visible` from G-buffer points (epsilon
-  recipe, never below half the normal epsilon), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`). A hit's
+- **Visibility** (`common/visibility.slang`). The only shadow-ray builder: `SeesLight` and `Transmittance*` from
+  rasterized points (see "Ray origins"), `VisibleFromHit` from exact hits (RT Gems ch. 6 `offset_ray`). A hit's
   rays leave from `HitSurface.pos`, interpolated from the triangle's vertices: `origin + t dir` misses the surface by
   more than the offset at long t.
   Every shadow ray returns a colour (`Transmittance*`): 0 behind anything SOLID, else the product of the glass
@@ -550,11 +550,15 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   from the rasterized point puts a Jacobian other than 1 on a static receiver, which compounds (8.7x on Sponza at half
   resolution, hidden by the boiling filter). Gate: `contracts`, "GI reuse energy", at full resolution and at half with
   TAA.
-- **Bounce ray origins.** GI bounce, GI visibility and reflection rays leave the point the texel rasterized (`TexelSurfacePoint`), which needs
+- **Ray origins.** Every ray that starts on a rasterized surface (sun, ReSTIR DI, GI bounce and visibility, forward and
+  transparent shadow rays, reflections) leaves the point its texel or fragment rasterized (`TexelSurfacePoint`), which needs
   only a depth-step offset (`TexelRayOffset`, `common/visibility.slang`). The de-jittered point stays in the targets and
   the shift, where stability matters; it sits up to a texel footprint off the surface, and the fixed 5 cm that covered it
-  let rays start beyond nearby occluders. Visibility rays aim at the sample from the offset origin: a parallel ray ends on
-  the sample's own surface. DI and sun shadow rays still use the scene epsilon (`SurfaceRayOrigin`).
+  let rays start beyond nearby occluders: contact shadows went missing and GI leaked. Rays to a light or GI sample aim at
+  it from the offset origin: a parallel ray ends on the sample's own surface (an emitter facing the receiver read
+  occluded past 60 degrees). A temporal domain's previous point is rebuilt from its stored texel depth and lifted onto the
+  current face plane (`LiftToSurface`), or a surface that advanced would shadow itself. `rtNormalEpsilon` is only the upper
+  bound of the offset and of the lift. Gate: `shadows`.
 - **Camera-relative clip space.** The view-projections in the global UBO (`viewProjRel`, `prevViewProjRel` and their
   inverses, built in doubles) take positions relative to the camera; shaders convert only through `WorldToClip`,
   `ClipToWorld`, `CameraRayDir` and the `Prev` twins (`common/globals.slang`). With the translation inside a float32
@@ -791,8 +795,8 @@ Code: `rt_sun_shadows.slang`, `subsystems/RtSubsystem.cpp`, `common/pbr_shade.sl
   (`ViewResources::sunShadowMask`) that the forward pass samples at Set 3 b4. Back-facing pixels write 0, sky
   pixels 1.
 - **Local lights.** With ReSTIR DI on, its visibility rays shadow local lights. With DI off the forward pass runs
-  `EvalClusteredLights`: one `Transmittance` ray per shadow-casting light in the cluster (rect and disk lights: one
-  ray to the centre, no penumbra).
+  `EvalClusteredLights`: one `TransmittanceToLight` ray per shadow-casting light in the cluster (rect and disk lights:
+  one ray to the centre, no penumbra).
 - **Transparents** trace their own per-fragment sun ray (`TraceSunShadow`): the screen-space mask follows opaque depth.
 - **Cutouts** carve holes through the alpha-confirm policy: `RtAlphaConfirm` in compute (Set 3/4 material bindings)
   or `RasterAlphaConfirm` in fragment shaders.

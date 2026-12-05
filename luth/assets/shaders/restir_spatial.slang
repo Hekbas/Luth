@@ -116,6 +116,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
 
         // Per-domain surface records for the BASIC denominator (index 0 = canonical / this pixel).
         float3 domPos[DI_MAX_DOMAINS];
+        float3 domSurf[DI_MAX_DOMAINS];   // the rasterized point, where the domain's rays leave
         float3 domN[DI_MAX_DOMAINS];
         float  domRough[DI_MAX_DOMAINS];
         uint   domM[DI_MAX_DOMAINS];
@@ -124,6 +125,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
         int selDomain = -1;
 
         // Canonical (this pixel): identity shift, no Jacobian. Records + seeds domain 0.
+        domSurf[0] = TexelSurfacePoint(GbufCoord(pixel), depth);
         domPos[0] = worldPos; domN[0] = N; domRough[0] = rough; domM[0] = canonical.M;
         const float canonTgt = RestirSampleTarget(g_Lights, canonical.lightIndex, canonical.uvPacked, worldPos, N, V, rough);
         if (ReservoirMergeSel(c, canonical.lightIndex, canonical.uvPacked, canonTgt, canonical.W, canonical.M, RandFromSeed(seed)))
@@ -167,6 +169,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
                 LightSample s = ReSampleLight(g_Lights, nr.lightIndex, nr.uvPacked, worldPos);
                 pHat = RestirTargetPdf(N, V, s.L, s.Li, rough);
             }
+            domSurf[domCount] = TexelSurfacePoint(GbufCoord(np), nd);
             domPos[domCount] = nWorldPos; domN[domCount] = nN; domRough[domCount] = nRough; domM[domCount] = nr.M;
             if (ReservoirMergeSel(c, nr.lightIndex, nr.uvPacked, pHat, nr.W, nr.M, RandFromSeed(seed))) selDomain = int(domCount);
             domCount += 1u;
@@ -180,11 +183,10 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
             LightSample ss = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
             float  selTgt  = RestirTargetPdf(N, V, ss.L, ss.Li, rough);
             const bool casts = LightCastsShadow(g_Lights, c.lightIndex);
-            const bool area  = LightSampleIsArea(g_Lights, c.lightIndex);
             RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
             // The canonical domain's visibility, folded into W before this becomes history (M kept). Binary: the
             // glass colour rides in transmit and is applied only at shade, so it never compounds through reuse.
-            const float3 tCanon = casts ? Transmittance(alpha, worldPos, N, ss.L, ShadowTMax(area, ss.dist)) : float3(1.0);
+            const float3 tCanon = casts ? TransmittanceToLight(alpha, domSurf[0], N, worldPos + ss.L * ss.dist) : float3(1.0);
             const float vCanon = any(tCanon > 0.0) ? 1.0 : 0.0;
             c.transmit = PackTransmit(tCanon);
             float  piSum  = selTgt * vCanon * float(domM[0]);   // domain 0 is this pixel: its target and visibility are known
@@ -195,7 +197,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtIdx : SV_GroupIndex)
                 float3 Vd  = normalize(ubo.cameraPos - domPos[d]);
                 float  ps  = RestirTargetPdf(domN[d], Vd, sd.L, sd.Li, domRough[d]);
                 if (ps > 0.0 && casts)
-                    ps *= Visible(alpha, domPos[d], domN[d], sd.L, ShadowTMax(area, sd.dist)) ? 1.0 : 0.0;
+                    ps *= SeesLight(alpha, domSurf[d], domN[d], domPos[d] + sd.L * sd.dist) ? 1.0 : 0.0;
                 piSum += ps * float(domM[d]);
                 if (int(d) == selDomain) selPi = ps;
             }

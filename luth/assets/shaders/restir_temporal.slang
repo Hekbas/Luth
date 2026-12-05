@@ -34,12 +34,13 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
-// A reuse domain's visibility of a sample: part of its MIS target, so a blind domain stops claiming it.
-float DomainVisibility(float3 pos, float3 n, uint lightIndex, LightSample s)
+// A reuse domain's visibility of a sample: part of its MIS target, so a blind domain stops claiming it. s was evaluated at
+// the de-jittered pos; the ray leaves rayPos, the point the domain's texel rasterized.
+float DomainVisibility(float3 pos, float3 rayPos, float3 n, uint lightIndex, LightSample s)
 {
     if (!LightCastsShadow(g_Lights, lightIndex)) return 1.0;
     RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-    return Visible(alpha, pos, n, s.L, ShadowTMax(LightSampleIsArea(g_Lights, lightIndex), s.dist)) ? 1.0 : 0.0;
+    return SeesLight(alpha, rayPos, n, pos + s.L * s.dist) ? 1.0 : 0.0;
 }
 
 int2 GbufCoord(int2 p)
@@ -68,6 +69,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 uvR      = DejitterReconUV(uv, ubo.taaParams.zw);   // un-jittered recon; see globals
     float3 worldPos = ClipToWorld(float3(uvR * 2.0 - 1.0, depth));
     float3 V        = normalize(ubo.cameraPos - worldPos);
+    const float3 surfPos = TexelSurfacePoint(GbufCoord(pixel), depth);
     float  rough    = u_SlimRoughness.Load(int3(GbufCoord(pixel), 0)).r;
 
     // Reproject (TAA convention: motion is NDC delta; UV offset = motion * 0.5).
@@ -107,6 +109,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (ReservoirMergeSel(c, r.lightIndex, r.uvPacked, canonTgt, r.W, r.M, RandFromSeed(seed))) selDomain = 0;
 
     float3 prevPos = float3(0.0);
+    float3 prevRay = float3(0.0);
     float3 prevN   = float3(0.0);
     float3 prevV   = float3(0.0);
     uint   Mprev   = 0u;
@@ -118,6 +121,10 @@ void main(uint3 tid : SV_DispatchThreadID)
         float2 pUvR = DejitterReconUV(pUv, ubo.prevJitter.xy);   // prev-frame jitter for the prev surface
         prevN   = OctDecode(UnpackOctN(pr.histOctN));
         prevPos = PrevClipToWorld(float3(pUvR * 2.0 - 1.0, pr.histDepth));
+        // histDepth is that texel's own depth, so its rasterized point needs no de-jitter.
+        const float2 rUv = (float2(GbufCoord(pPix)) + 0.5) / ubo.viewportSize;
+        prevRay = LiftToSurface(PrevClipToWorld(float3(rUv * 2.0 - 1.0, pr.histDepth)), surfPos,
+                                TexelFaceNormal(u_CurrDepth, GbufCoord(pixel), surfPos));
         prevV   = normalize(ubo.prevCameraPos.xyz - prevPos);
         Mprev   = min(pr.M, pc.mCap * max(r.M, 1u));   // Bitterli relative history clamp
 
@@ -142,14 +149,14 @@ void main(uint3 tid : SV_DispatchThreadID)
         LightSample sc = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, worldPos);
         float  psCurr  = RestirTargetPdf(N, V, sc.L, sc.Li, rough);   // selTgt (winner at canonical, unshadowed)
         // Balance heuristic over target x visibility per domain; the final ray is cast in spatial.
-        float  piCurr  = (psCurr > 0.0) ? psCurr * DomainVisibility(worldPos, N, c.lightIndex, sc) : 0.0;
+        float  piCurr  = (psCurr > 0.0) ? psCurr * DomainVisibility(worldPos, surfPos, N, c.lightIndex, sc) : 0.0;
         float  piSum   = piCurr * float(r.M);
         float  selPi   = (selDomain == 0) ? piCurr : 0.0;
         if (geomValid)
         {
             LightSample sp2 = ReSampleLight(g_Lights, c.lightIndex, c.uvPacked, prevPos);
             float  psPrev   = RestirTargetPdf(prevN, prevV, sp2.L, sp2.Li, rough);   // winner at prev surface
-            float  piPrev   = (psPrev > 0.0) ? psPrev * DomainVisibility(prevPos, prevN, c.lightIndex, sp2) : 0.0;
+            float  piPrev   = (psPrev > 0.0) ? psPrev * DomainVisibility(prevPos, prevRay, prevN, c.lightIndex, sp2) : 0.0;
             piSum += piPrev * float(Mprev);
             if (selDomain == 1) selPi = piPrev;
         }

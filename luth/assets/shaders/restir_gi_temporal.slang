@@ -38,38 +38,15 @@ int2 GiGuide(int2 p)
     return GbufferTexel(p, pc.gbufferScale, int2(ubo.viewportSize));
 }
 
-float3 TexelPoint(int2 t)
-{
-    const int2 q = GbufferTexel(t, 1, int2(ubo.viewportSize));   // full-resolution texel: clamps only
-    return TexelSurfacePoint(q, u_CurrDepth.Load(int3(q, 0)).r);
-}
-
-// Geometric normal of the rasterized surface from the nearer neighbour on each axis, facing the camera; 0 if degenerate.
-float3 FaceNormal(int2 t, float3 p)
-{
-    const float3 xl = p - TexelPoint(t - int2(1, 0)), xr = TexelPoint(t + int2(1, 0)) - p;
-    const float3 yu = p - TexelPoint(t - int2(0, 1)), yd = TexelPoint(t + int2(0, 1)) - p;
-    const float3 dx = (dot(xl, xl) < dot(xr, xr)) ? xl : xr;
-    const float3 dy = (dot(yu, yu) < dot(yd, yd)) ? yu : yd;
-    const float3 n  = cross(dx, dy);
-    const float  l  = length(n);
-    return (l > 1.0e-12) ? n * ((dot(n, ubo.cameraPos - p) >= 0.0 ? 1.0 : -1.0) / l) : float3(0.0);
-}
-
 // Where the previous receiver's rays left from: the point its texel rasterized, at the depth of its de-jittered point.
-// Only the difference of two unprojections is used, so the rounding of the projected depth cancels. On an advancing
-// surface that point now lies inside the mesh, where it sees nothing: it is lifted onto the current face plane.
-// invariant: the geometric normal (along the normal-mapped one the lift pushes resting points into their own surface),
-// and a bounded distance: where jitter flips a silhouette texel between two surfaces, lifting one point onto the other
-// surface claims samples it never saw, which darkens the edge.
+// Only the difference of two unprojections is used, so the rounding of the projected depth cancels.
 float3 PrevRayPoint(float3 visPos, int2 pPix, float3 surfPos, float3 ng)
 {
     const float4 h   = PrevWorldToClip(visPos);
     const float3 ndc = h.xyz / h.w;
     const float2 uv  = (float2(GiGuide(pPix)) + 0.5) / ubo.viewportSize;
     const float3 p   = visPos + (PrevClipToWorld(float3(uv * 2.0 - 1.0, ndc.z)) - PrevClipToWorld(ndc));
-    const float lift = dot(surfPos - p, ng);
-    return (lift > 0.0 && lift < ubo.rtShadowParams.z) ? p + ng * lift : p;
+    return LiftToSurface(p, surfPos, ng);
 }
 
 [shader("compute")]
@@ -126,7 +103,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         if (valid)
         {
             Mprev   = min(pr.M, mCap * max(r.M, 1u));
-            prevRay = PrevRayPoint(pr.visPos, pPix, surfPos, FaceNormal(GiGuide(pixel), surfPos));
+            prevRay = PrevRayPoint(pr.visPos, pPix, surfPos, TexelFaceNormal(u_CurrDepth, GiGuide(pixel), surfPos));
         }
     }
 

@@ -73,7 +73,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         LightSample s = ReSampleLight(g_Lights, r.lightIndex, r.uvPacked, worldPos);
         RtAlphaConfirm alpha; alpha.geomTable = pc.geomTable;
-        if (!Visible(alpha, worldPos, N, s.L, ShadowTMax(LightSampleIsArea(g_Lights, r.lightIndex), s.dist))) r.W = 0.0;
+        const float3 surfPos = TexelSurfacePoint(GbufCoord(pixel), depth);   // rays leave the rasterized point
+        if (!SeesLight(alpha, surfPos, N, worldPos + s.L * s.dist)) r.W = 0.0;
     }
 
     reservoirs[flatIdx] = r;

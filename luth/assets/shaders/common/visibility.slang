@@ -22,14 +22,6 @@ public interface IAlphaConfirm
 // The RT geometry table (device address in the global uniforms), for passes without their own push constant.
 public GtGeomEntry* GlobalGeomTable() { return (GtGeomEntry*)((uint64_t(ubo.geomTable.y) << 32) | uint64_t(ubo.geomTable.x)); }
 
-// invariant: G-buffer reconstruction error dominates (de-jittered centre, jittered depth), so the normal offset
-// never drops below half the epsilon and widens toward grazing. see arch/rendering-pipeline.md
-public float3 SurfaceRayOrigin(float3 x, float3 n, float3 dir)
-{
-    float NdotL = abs(dot(n, dir));
-    return x + n * (ubo.rtShadowParams.z * max(1.0 - NdotL, 0.5)) + dir * ubo.rtShadowParams.y;
-}
-
 // The surface point a G-buffer texel rasterized: its own centre under the jittered matrix its depth was written with.
 public float3 TexelSurfacePoint(int2 texel, float depth)
 {
@@ -37,8 +29,9 @@ public float3 TexelSurfacePoint(int2 texel, float depth)
     return ClipToWorld(float3(uv * 2.0 - 1.0, depth));
 }
 
-// Normal offset for a ray that leaves a TexelSurfacePoint: the depth step (z^2 / near x 2^-23) and the
-// float32 step of a world position (it grows with the distance to the world origin) are left to clear.
+// Normal offset for a ray that leaves a TexelSurfacePoint or an interpolated fragment position: only the depth step
+// (z^2 / near x 2^-23) and the float32 step of a world position (it grows with the distance to the world origin) are
+// left to clear.
 // invariant: never for a de-jittered or half-resolution point, which sits up to a texel footprint off the surface. A
 // fixed 5 cm covers that, but starts the ray beyond nearby occluders, and light leaks through every crevice.
 public float TexelRayOffset(float3 x)
@@ -47,6 +40,42 @@ public float TexelRayOffset(float3 x)
     const float  z    = dot(axis.xyz, x) + axis.w;
     const float  far  = max(abs(x.x), max(abs(x.y), abs(x.z)));
     return min(ubo.rtShadowParams.z, z * z / max(ubo.nearZ, 1e-4) * 1.2e-7 + far * 5.0e-7 + ubo.rtShadowParams.y);
+}
+
+// Origin of every ray that leaves a rasterized point (x as TexelRayOffset wants it, n on the side the ray leaves into).
+public float3 SurfaceRayOrigin(float3 x, float3 n, float3 dir)
+{
+    return x + n * TexelRayOffset(x) + dir * ubo.rtShadowParams.y;
+}
+
+// Geometric normal of the rasterized surface at texel t (p = its point) from the nearer neighbour on each axis, facing the
+// camera; 0 if degenerate.
+public float3 TexelFaceNormal(Sampler2D depthTex, int2 t, float3 p)
+{
+    float3 q[4];
+    const int2 o[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const int2 c = clamp(t + o[i], int2(0), int2(ubo.viewportSize) - int2(1));
+        q[i] = TexelSurfacePoint(c, depthTex.Load(int3(c, 0)).r);
+    }
+    const float3 xl = p - q[0], xr = q[1] - p, yu = p - q[2], yd = q[3] - p;
+    const float3 dx = (dot(xl, xl) < dot(xr, xr)) ? xl : xr;
+    const float3 dy = (dot(yu, yu) < dot(yd, yd)) ? yu : yd;
+    const float3 n  = cross(dx, dy);
+    const float  l  = length(n);
+    return (l > 1.0e-12) ? n * ((dot(n, ubo.cameraPos - p) >= 0.0 ? 1.0 : -1.0) / l) : float3(0.0);
+}
+
+// The previous frame's ray point on a surface that advanced now lies inside the mesh, where it sees nothing: lift it onto
+// the current face plane (through surfPos, normal ng).
+// invariant: the geometric normal (along the normal-mapped one the lift pushes resting points into their own surface),
+// and a bounded distance: where jitter flips a silhouette texel between two surfaces, lifting one point onto the other
+// surface claims samples it never saw, which darkens the edge.
+public float3 LiftToSurface(float3 p, float3 surfPos, float3 ng)
+{
+    const float lift = dot(surfPos - p, ng);
+    return (lift > 0.0 && lift < ubo.rtShadowParams.z) ? p + ng * lift : p;
 }
 
 // Exact-hit origin, RT Gems ch. 6 offset_ray (no scene-scale epsilon); ng must face the side the ray leaves into.
@@ -72,10 +101,25 @@ public bool VisibleFrom<A : IAlphaConfirm>(A alpha, float3 origin, float3 dir, f
     return q.CommittedStatus() == COMMITTED_NOTHING;
 }
 
-// Visibility from a G-buffer point (n = the normal the point was reconstructed with).
-public bool Visible<A : IAlphaConfirm>(A alpha, float3 x, float3 n, float3 dir, float tMax)
+// Ray from a rasterized point (x, n) to a light sample at `target`.
+// invariant: aimed from the offset origin. A ray parallel to the segment from x meets the sample's own surface early and
+// calls it occluded. Every ray backs off from its target, delta lights too: one that lies on a surface ties with it.
+struct LightRay { float3 origin; float3 dir; float tMax; }
+LightRay RayToLight(float3 x, float3 n, float3 target)
 {
-    return VisibleFrom(alpha, SurfaceRayOrigin(x, n, dir), dir, tMax);
+    LightRay r;
+    r.origin = SurfaceRayOrigin(x, n, normalize(target - x));
+    const float3 d    = target - r.origin;
+    const float  dist = max(length(d), 1.0e-5);
+    r.dir  = d / dist;
+    r.tMax = ShadowTMax(true, dist);
+    return r;
+}
+
+public bool SeesLight<A : IAlphaConfirm>(A alpha, float3 x, float3 n, float3 target)
+{
+    const LightRay r = RayToLight(x, n, target);
+    return VisibleFrom(alpha, r.origin, r.dir, r.tMax);
 }
 
 // Visibility from an exact ray hit (ng = geometric normal, either orientation).
@@ -240,20 +284,19 @@ public float3 Transmittance<A : IAlphaConfirm>(A alpha, float3 x, float3 n, floa
     return TransmittanceFrom(alpha, SurfaceRayOrigin(x, n, dir), dir, tMax);
 }
 
+public float3 TransmittanceToLight<A : IAlphaConfirm>(A alpha, float3 x, float3 n, float3 target)
+{
+    const LightRay r = RayToLight(x, n, target);
+    return TransmittanceFrom(alpha, r.origin, r.dir, r.tMax);
+}
+
 public float3 TransmittanceFromHit<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, float3 dir, float tMax)
 {
     return TransmittanceFrom(alpha, HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng), dir, tMax);
 }
 
-// Shadow-ray tMax: stop short of an area sample's own surface and of a delta light's position.
+// Shadow-ray tMax, dist measured from the ray's origin: stop short of an area sample's own surface.
 public float ShadowTMax(bool areaSample, float dist)
-{
-    float extra = areaSample ? ubo.rtShadowParams.z : 0.0;
-    return max(dist - extra - 2.0 * ubo.rtShadowParams.y, ubo.rtShadowParams.y);
-}
-
-// The same from an exact ray hit, whose origin sits ulps off the surface: a relative back-off suffices.
-public float ShadowTMaxFromHit(bool areaSample, float dist)
 {
     return areaSample ? dist * 0.999 : dist;
 }

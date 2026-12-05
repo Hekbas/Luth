@@ -89,7 +89,7 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
         LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, x);
         const bool  isArea = LightSampleIsArea(g_Lights, lightIndex);
         const float3 Tg = (invSourcePdf > 0.0 && any(ls.Li > 0.0) && LightCastsShadow(g_Lights, lightIndex))
-                        ? TransmittanceFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)) : float3(1.0);
+                        ? TransmittanceFrom(alpha, x, ls.L, ShadowTMax(isArea, ls.dist)) : float3(1.0);
         if (invSourcePdf > 0.0 && any(ls.Li > 0.0) && any(Tg > 0.0))
         {
             const float ph = PhaseHG(dot(ls.L, v), g);
@@ -99,7 +99,7 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
                 TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
                 float3       nL = normalize(cross(t.e1, t.e2));
                 float      cosL = abs(dot(nL, ls.L));
-                if (cosL > 1.0e-6 && !CrossesNonShadowingFrom(x, ls.L, ShadowTMaxFromHit(true, ls.dist)))
+                if (cosL > 1.0e-6 && !CrossesNonShadowingFrom(x, ls.L, ShadowTMax(true, ls.dist)))
                     contrib *= MisPowerWeight((ls.dist * ls.dist) / (invSourcePdf * cosL), ph);
             }
             Lo += contrib;
@@ -132,7 +132,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
                       && !(insideGlass && (lightIndex & LIGHT_TYPE_TRI) != 0u);
         const float3 Tg = (lit && LightCastsShadow(g_Lights, lightIndex))
                         ? TransmittanceFromHit(alpha, x, s.ng, ls.L,
-                                               ShadowTMaxFromHit(LightSampleIsArea(g_Lights, lightIndex), ls.dist))
+                                               ShadowTMax(LightSampleIsArea(g_Lights, lightIndex), ls.dist))
                         : float3(1.0);
         if (lit && any(Tg > 0.0))
         {
@@ -145,7 +145,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
                 TriLightData t  = LoadTriLight(g_Lights, lightIndex & LIGHT_INDEX_MASK);
                 float3       nL = normalize(cross(t.e1, t.e2));
                 float      cosL = abs(dot(nL, ls.L));
-                if (cosL > 1.0e-6 && !CrossesNonShadowing(x, s.ng, ls.L, ShadowTMaxFromHit(true, ls.dist)))
+                if (cosL > 1.0e-6 && !CrossesNonShadowing(x, s.ng, ls.L, ShadowTMax(true, ls.dist)))
                 {
                     float pdfLight = (ls.dist * ls.dist) / (invSourcePdf * cosL);
                     float pdfBsdf  = BsdfPdfReflect(V, ls.L, s, surf, lp);

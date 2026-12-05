@@ -7,7 +7,7 @@ import gbuffer_texel;
 import clamp_stats;
 import restir_common;
 import restir_gi_common;
-import restir_gi_rays;         // GiRayOrigin
+import restir_gi_rays;         // GiDomainTarget
 import material;
 import material_bindings_rt;   // FetchHitSurface + RtAlphaConfirm (Set 3 material, Set 4 bindless)
 import brdf;                   // SurfaceBRDF
@@ -80,7 +80,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Trace the bounce to the closest hit (no terminate flag -> committed = nearest).
     float  tMin   = ubo.rtShadowParams.y;
     const float3 surfPos = TexelSurfacePoint(GiGuide(pixel), depth);
-    float3 origin = GiRayOrigin(surfPos, Nv, d);
+    float3 origin = SurfaceRayOrigin(surfPos, Nv, d);
     RayDesc ray; ray.Origin = origin; ray.TMin = tMin; ray.Direction = d; ray.TMax = 1.0e30;
     RayQuery<RAY_FLAG_NONE> rq;
     rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_ALL, ray);
