@@ -91,7 +91,7 @@ unknown key in either form is fatal, so a typo in a sweep cannot measure the def
   the scene bounds. The capture aspect overrides the component's. If no camera and no geometry appear within
   600 frames with nothing loading the run fails (a first import may outlast 600 frames); a benchmark-only run falls back to a default camera (empty-scene benchmarks are valid).
 - **Warmup.** `--frames N` (default 32) counts only frames rendered at the resolved camera, after streaming has
-  settled: warmup holds at zero while any asset is loading, emissive texture averages are pending or bindless binds
+  settled: warmup holds at zero while any asset is loading, emissive map means are pending or bindless binds
   are in flight, plus three settle frames. Growing scene bounds restart it. At warmup start the frame seed sequence
   resets and the path tracer's accumulation epoch bumps, so A/B captures draw identical samples. `--spp N` holds the
   capture until the path-tracer accumulator reaches N samples instead.

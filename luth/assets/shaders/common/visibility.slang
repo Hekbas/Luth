@@ -252,8 +252,27 @@ public float ShadowTMax(bool areaSample, float dist)
     return max(dist - extra - 2.0 * ubo.rtShadowParams.y, ubo.rtShadowParams.y);
 }
 
-// The same from an exact ray hit, whose origin sits ulps off the surface: a relative back-off suffices.
+// The same for a ray that starts at its exact origin: a relative back-off suffices.
 public float ShadowTMaxFromHit(bool areaSample, float dist)
 {
     return areaSample ? dist * 0.999 : dist;
+}
+
+// invariant: a shadow ray from a hit to a light sample at x + dir dist is aimed from the OFFSET origin. HitRayOrigin
+// moves by 256 float steps (0.5 mm at 25 m from the world origin, 4 mm at 200 m); keeping dir and dist, the ray would
+// pass the back-off of a near emitter and report the emitter as its own occluder.
+public void HitShadowSegment(float3 x, float3 ng, float3 dir, float dist, out float3 origin, out float3 toLight, out float len)
+{
+    origin = HitRayOrigin(x, dot(ng, dir) >= 0.0 ? ng : -ng);
+    const float3 d = x + dir * dist - origin;
+    len     = max(length(d), 1.0e-9);
+    toLight = d / len;
+}
+
+// Transmittance from an exact ray hit to a light sample at distance dist (area samples stop short of their surface).
+public float3 TransmittanceToLight<A : IAlphaConfirm>(A alpha, float3 x, float3 ng, float3 dir, float dist, bool areaSample)
+{
+    float3 origin, toLight; float len;
+    HitShadowSegment(x, ng, dir, dist, origin, toLight, len);
+    return TransmittanceFrom(alpha, origin, toLight, ShadowTMaxFromHit(areaSample, len));
 }

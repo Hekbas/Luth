@@ -54,3 +54,22 @@ so the polygon is clipped at the receivers' horizon.
   alone is unbiased. Sphere lights show the same order, so it predates this effort.
 - Pre-existing, found here: the path tracer reads sphere lights about 8% low against the closed form (ReSTIR matches
   it); rect lights in the PT are exact.
+
+## Textured emitters
+
+A 2 x 2 m panel, half of its emissive map black, 1.5 m over a white floor (`make_emitter_fixtures.py`, 4096 spp).
+Light sampling over BSDF sampling in the path tracer, and ReSTIR DI without spatial reuse over the closed form:
+
+| ROI | PT before | PT now | DI before | DI now |
+|---|---|---|---|---|
+| grid, under the lit half | 0.707 | 1.000 | 0.751 | 0.995 |
+| grid, under the edge | 0.908 | 0.998 | 0.997 | 0.993 |
+| grid, under the black half | 1.324 | 0.999 | 1.475 | 0.990 |
+| quad (two triangles), lit / edge / black | 0.707 / 0.909 / 1.326 | 1.002 / 0.996 / 1.001 | 0.745 / 0.990 / 1.470 | 0.832 / 0.990 / 1.306 |
+| grid 200 m from the world origin, lit / edge / black | 0.045 / 0.037 / 0.016 | 0.997 / 0.996 / 0.998 | 0.750 / 0.996 / 1.474 | 0.993 / 0.992 / 0.990 |
+
+- ReSTIR DI emits one mean per triangle, so the two-triangle quad stays off in raster; splitting such triangles in the
+  light list would close it.
+- The far row is a second fault: a hit's ray offset grows with the distance to the world origin, and the shadow ray kept
+  its length, so an emitter close by hid its own samples. Bistro's street lantern (25 m out, emitters only): its glass read
+  0.28 and 0.33 of the BSDF-only value, now 0.98.

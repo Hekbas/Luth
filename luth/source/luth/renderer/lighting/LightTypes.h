@@ -33,8 +33,8 @@ namespace Luth
 
     // Emissive triangle light in WORLD space. Sampled uniformly by area: a barycentric uv maps to
     // x_L = v0 + b1*e1 + b2*e2 (sqrt-warp of uv); emitter normal = normalize(cross(e1,e2)), area =
-    // 0.5*length(cross(e1,e2)). avgLe = average emitted radiance (linear); textured emitters fold to
-    // the material factor in v1. see arch/rendering-pipeline.md
+    // 0.5*length(cross(e1,e2)). avgLe = emitted radiance (linear), the emissive map's
+    // mean over this triangle's own UV footprint included. see arch/rendering-pipeline.md
     struct TriLightData {
         Vec3  v0;      //  0  world vertex 0
         float area;    // 12  world-space triangle area (CPU power weighting; shader derives from e1xe2)
@@ -42,7 +42,7 @@ namespace Luth
         float _pad0;   // 28
         Vec3  e2;      // 32  world edge v2-v0
         float _pad1;   // 44
-        Vec3  avgLe;   // 48  average emitted radiance, linear
+        Vec3  avgLe;   // 48  mean emitted radiance of this triangle, linear
         float _pad2;   // 60
     };  // 64 bytes
 

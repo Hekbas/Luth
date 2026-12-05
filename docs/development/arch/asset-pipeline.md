@@ -161,8 +161,8 @@ ready.
   count + 1). Render rows capture the model's generation, and every render-side model lookup goes through
   `ResolveRowModel`, so the one render after a model swap (its rows were captured a frame earlier) skips that model's
   rows rather than drawing a mesh index against the new topology. The TLAS and path-tracer reset hashes and the
-  emissive triangle hash fold the generation in, and emissive texture averages are re-read when their texture's
-  generation moves. `AssetHandle<T>` re-resolves.
+  emissive triangle hash fold the generation in, and an emissive map's per-triangle means are recomputed when its
+  texture's generation or the model instance moves. `AssetHandle<T>` re-resolves.
 - **Reload listeners** (`AddReloadListener`) run on the main thread before the game stage. When a reload changes a
   model's mesh list, App applies `ModelReload::Apply` to the active scene: every renderer moves to its mesh's index in
   the new model (matched by name, then rank among equal names), a renderer whose mesh is gone draws nothing
@@ -353,7 +353,7 @@ arch/version-glossary.md.
 ### IOThread
 - `IOThread` (`jobs/`) is not on the artifact load path; asset loads read on the worker fiber
 - It serves fire-and-forget writes (`WriteFile`: autosave, material save, thumbnails) and callback reads (`ReadFile`:
-  emissive texture averages); 64 callback slots
+  emissive maps for their per-triangle means); 64 callback slots
 
 ### FileWatcher
 - Polling thread (1 s, recursive mtime scan, Created / Modified / Deleted)
