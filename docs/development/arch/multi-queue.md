@@ -128,8 +128,9 @@ Every pass registered with `QueueFamily::AsyncCompute`:
 | `GiInitial` / `Temporal` / `Spatial` / `Shade`, `GiUpscale` | `RtRestirGiSubsystem` |
 | `RtReflections`, `ReflUpscale` | `ReflectionsSubsystem` |
 | `PathTrace` | `PathTraceSubsystem` |
-| `Svgf*Reproject` / `Moments` / `Atrous` / `Passthrough` (per denoiser channel) | `SvgfDenoiser` |
-| `GTAODepthPrefilter`, `GTAOMain`, `GTAODenoise` | `GTAOSubsystem` |
+| `Svgf*Reproject` / `Moments` / `Atrous` / `Passthrough` (per signal) | `SvgfDenoiser` |
+| `DenoiseGuides` (on demand) | `DenoiseGuidesSubsystem` |
+| `GTAODepthPrefilter`, `GTAOMain`, `GTAODenoise`, `GTAOTemporal` | `GTAOSubsystem` |
 | `ClusterBuild`, `LightAssign` | `LightingSubsystem` |
 | `VolumetricInjectScatter`, `VolumetricIntegrate`, `VolumetricResolve` | `VolumetricSubsystem` |
 | `SceneProbe` | `RenderPipeline` |

@@ -738,6 +738,8 @@ namespace Luth::RG
             case TextureFormat::R32_Uint:          return VK_FORMAT_R32_UINT;
             case TextureFormat::R16_Uint:          return VK_FORMAT_R16_UINT;
             case TextureFormat::RGBA8_Srgb:        return VK_FORMAT_R8G8B8A8_SRGB;
+            case TextureFormat::R16_Float:         return VK_FORMAT_R16_SFLOAT;
+            case TextureFormat::RGB10A2_Unorm:     return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
             default:                               return VK_FORMAT_R8G8B8A8_UNORM;
         }
     }

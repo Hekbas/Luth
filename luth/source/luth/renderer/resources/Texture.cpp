@@ -24,7 +24,9 @@ namespace Luth
             case TextureFormat::RG16F:     return { false, 1, 4 };
             case TextureFormat::R32_Float: return { false, 1, 4 };
             case TextureFormat::R32_Uint:  return { false, 1, 4 };
-            case TextureFormat::R16_Uint:  return { false, 1, 2 };
+            case TextureFormat::R16_Uint:
+            case TextureFormat::R16F:      return { false, 1, 2 };
+            case TextureFormat::RGB10A2_Unorm: return { false, 1, 4 };
             default:                       return { false, 1, 4 }; // depth/unknown: not size-queried here
         }
     }

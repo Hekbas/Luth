@@ -32,7 +32,10 @@ namespace Luth
         // linear. TextureRole::Color imports to these; data roles stay UNORM.
         RGBA8_Srgb,
         BC1_Srgb,
-        BC7_Srgb
+        BC7_Srgb,
+
+        R16F,          // Compute storage: denoiser history confidence
+        RGB10A2_Unorm  // Compute storage: packed normal + roughness denoiser guide
     };
 
     bool IsSrgbFormat(TextureFormat fmt);

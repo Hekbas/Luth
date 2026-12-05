@@ -937,6 +937,40 @@ namespace Luth
         return true;
     }
 
+    // Bytes per texel of a format --dump can read, 0 for the rest.
+    static u32 DumpTexelBytes(TextureFormat fmt)
+    {
+        switch (fmt)
+        {
+            case TextureFormat::R8:
+            case TextureFormat::R16F:
+            case TextureFormat::RG16F:
+            case TextureFormat::RGBA16F:
+            case TextureFormat::RGBA32F:
+            case TextureFormat::R32_Float:
+            case TextureFormat::RGB10A2_Unorm: return GetTextureFormatInfo(fmt).blockBytes;
+            default:                           return 0;
+        }
+    }
+
+    static void DecodeDumpTexel(TextureFormat fmt, const u8* src, f32 out[4])
+    {
+        const u32 bytes = DumpTexelBytes(fmt);
+        if (fmt == TextureFormat::R8) out[0] = src[0] / 255.0f;
+        else if (fmt == TextureFormat::RGB10A2_Unorm)
+        {
+            u32 v; std::memcpy(&v, src, 4);
+            for (u32 c = 0; c < 3; ++c) out[c] = f32((v >> (10 * c)) & 0x3FFu) / 1023.0f;
+            out[3] = f32(v >> 30) / 3.0f;
+        }
+        else if (fmt == TextureFormat::R32_Float || fmt == TextureFormat::RGBA32F) std::memcpy(out, src, bytes);
+        else
+        {
+            u16 halves[4] = {}; std::memcpy(halves, src, bytes);
+            for (u32 c = 0; c < bytes / 2; ++c) out[c] = HalfToFloat(halves[c]);
+        }
+    }
+
     bool ScreenshotHarness::WriteDumps()
     {
         LH_PROFILE_FUNCTION();
@@ -948,23 +982,29 @@ namespace Luth
             auto tex = rs->GetNamedTexture(name);
             if (!tex) { LH_CORE_ERROR("ScreenshotHarness: no named texture '{}'", name); ok = false; continue; }
             const TextureFormat fmt = tex->GetFormat();
-            const bool rg16 = (fmt == TextureFormat::RG16F);
-            if (fmt != TextureFormat::RGBA16F && fmt != TextureFormat::RGBA32F && !rg16)
+            const u32 bpp = DumpTexelBytes(fmt);
+            if (bpp == 0)
             {
-                LH_CORE_ERROR("ScreenshotHarness: --dump '{}' is not RGBA16F/RGBA32F/RG16F", name);
+                LH_CORE_ERROR("ScreenshotHarness: --dump '{}': unsupported format {}", name, tex->GetFormatString());
                 ok = false; continue;
             }
-            // Compute storage images end the frame in GENERAL; the RG16F G-buffer motion is a sampled attachment.
-            const u32 bpp = rg16 ? 4u : (fmt == TextureFormat::RGBA16F) ? 8u : 16u;
-            const VkImageLayout layout = rg16 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            VkImageLayout layout = rs->GetPipeline().GetImportedLayout(std::static_pointer_cast<VKTexture>(tex)->GetImage());
+            if (layout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                // Not in the last graph: a bake result rests read-only, the off-parity history image in GENERAL.
+                if (name.starts_with("Guide") || name.starts_with("Restir"))
+                {
+                    LH_CORE_ERROR("ScreenshotHarness: --dump '{}': no pass filled it (guides need harness.denoiseGuides=1)", name);
+                    ok = false; continue;
+                }
+                layout = (fmt == TextureFormat::RG16F) ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            }
             std::vector<u8> raw; u32 w = 0, h = 0;
             if (!Readback(tex, bpp, layout, raw, w, h)) { ok = false; continue; }
 
             const size_t comps = size_t(w) * h * 4;
             std::vector<f32> px(comps, 0.0f);
-            if (rg16)          { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < size_t(w) * h; ++i) { px[i * 4] = HalfToFloat(s[i * 2]); px[i * 4 + 1] = HalfToFloat(s[i * 2 + 1]); } }
-            else if (bpp == 8) { const u16* s = reinterpret_cast<const u16*>(raw.data()); for (size_t i = 0; i < comps; ++i) px[i] = HalfToFloat(s[i]); }
-            else               std::memcpy(px.data(), raw.data(), raw.size());
+            for (size_t i = 0; i < size_t(w) * h; ++i) DecodeDumpTexel(fmt, raw.data() + i * bpp, &px[i * 4]);
 
             f64 mean[4] = {}, maxAbs[4] = {};
             for (size_t i = 0; i < comps; ++i)
@@ -982,7 +1022,15 @@ namespace Luth
             {
                 const auto parent = path.parent_path();
                 if (!parent.empty()) { std::error_code ec; std::filesystem::create_directories(parent, ec); }
-                ok = Image::SaveHDR(path, px.data(), w, h, 4) && ok;
+                // .bin keeps sign, alpha and full precision, which RGBE cannot: u32 w, u32 h, w*h*4 f32.
+                if (path.extension() == ".bin")
+                {
+                    std::ofstream f(path, std::ios::binary);
+                    f.write(reinterpret_cast<const char*>(&w), 4).write(reinterpret_cast<const char*>(&h), 4);
+                    f.write(reinterpret_cast<const char*>(px.data()), std::streamsize(px.size() * sizeof(f32)));
+                    ok = f.good() && ok;
+                }
+                else ok = Image::SaveHDR(path, px.data(), w, h, 4) && ok;
             }
         }
         return ok;

@@ -65,6 +65,10 @@ namespace Luth
         i32  injectNonFinite = 0;
         bool noScrub         = false;
 
+        // Fill the packed denoiser guides even when no denoiser reads them, for --dump GuideViewZ / GuideNormalRoughness.
+        // Set it at launch: the images get their full size when the view is created.
+        bool denoiseGuides   = false;
+
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };
 }

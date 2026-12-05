@@ -6,7 +6,8 @@
 // The spec output is the Fresnel-weighted lobe (F0 from the slim G-buffer, the forward pass's own reflectance) divided
 // by the single-scatter specular albedo F0*A + B; pbr_shade multiplies back the surface's specAlbedo (which adds
 // the multiple-scattering factor), so F0 and Fresnel cancel exactly and the denoiser sees a flat signal.
-// Both outputs' ALPHA carries reservoir confidence saturate(M / confidenceNorm) for the SVGF reproject.
+// Both outputs' ALPHA is the distance to the sampled light point, 0 without a sample. Reservoir confidence,
+// saturate(M / confidenceNorm), goes to its own target: both signals share the one reservoir.
 // Keep this contract in lockstep with pbr_shade.slang's read. see arch/rendering-pipeline.md
 import globals;
 import gbuffer_texel;
@@ -25,6 +26,7 @@ import brdf;                 // D_GGX / V_SmithGGXCorrelated + the albedo table 
 [[vk::binding(7, 2)]] Sampler2D u_SlimRoughness;
 [[vk::binding(8, 2)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outDirectSpec;      // demodulated specular
 [[vk::binding(9, 2)]] Sampler2D u_SlimF0;   // specular F0 (rgb), RGBA8 sRGB
+[[vk::binding(10, 2)]] [[vk::image_format("r16f")]] RWTexture2D<float> outConfidence;
 
 struct PC
 {
@@ -35,7 +37,7 @@ struct PC
     int      dispatchH;
     float    diSpecClamp;    // luminance cap on the demodulated spec lobe (1/(4*NoV) blows up at grazing)
     uint2    _padGeomBDA;    // C++ RestirPC.geomTableBDA (initial pass only); keeps confidenceNorm at 96
-    float    confidenceNorm; // reservoir M mapping to full denoiser confidence (output alpha)
+    float    confidenceNorm; // reservoir M mapping to full denoiser confidence
 };
 [[vk::push_constant]] PC pc;
 
@@ -56,6 +58,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     float3 E = float3(0.0);
     float3 S = float3(0.0);   // demodulated specular (F0-free lobe)
+    float  hitDist = 0.0;
 
     float depth = u_SceneDepth.Load(int3(GbufCoord(pixel), 0)).r;
     Reservoir r = reservoirs[flatIdx];
@@ -70,6 +73,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         float3 L  = sl.L;
         float3 Li = sl.Li * UnpackTransmit(r.transmit);   // the final sample's glass colour (spatial pass)
         E = Li * max(dot(N, L), 0.0) * r.W;
+        hitDist = min(sl.dist, 65504.0);
 
         // Specular with the surface's Fresnel: S = Li*D*Vis*F(HoV)*NoL*W.
         float3 V     = normalize(ubo.cameraPos - worldPos);
@@ -102,9 +106,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (any(isnan(E)) || any(isinf(E))) E = float3(0.0);
     if (any(isnan(S)) || any(isinf(S))) S = float3(0.0);
 
-    // Alpha carries reservoir confidence for the motion-variant SVGF reproject's history-cap control
-    // (empty / post-boil reservoirs re-converge fast). Both outputs share one reservoir -> one value.
-    float conf = saturate(float(r.M) / max(pc.confidenceNorm, 1.0));
-    outDirectLighting[pixel] = float4(E, conf);
-    outDirectSpec[pixel]     = float4(S, conf);
+    outDirectLighting[pixel] = float4(E, hitDist);
+    outDirectSpec[pixel]     = float4(S, hitDist);
+    // Low for an empty or just-reset reservoir: the denoiser shortens its history there.
+    outConfidence[pixel]     = saturate(float(r.M) / max(pc.confidenceNorm, 1.0));
 }

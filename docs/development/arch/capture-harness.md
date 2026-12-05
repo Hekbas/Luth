@@ -105,7 +105,7 @@ unknown key in either form is fatal, so a typo in a sweep cannot measure the def
   |---|---|
   | `--shot <png>` | LDR display output, for human eyes |
   | `--hdr <pfm\|hdr>` | Linear scene colour in absolute nits; `--hdr-exposed` keeps the pre-exposed buffer the display transform receives. In path-trace mode the fp32 accumulator is read instead |
-  | `--dump <NamedTexture>=<out>` | Any engine RGBA16F/32F texture, with per-channel means logged |
+  | `--dump <NamedTexture>=<out>` | An engine texture (float, R8 or RGB10A2), with per-channel means logged. `.bin` keeps sign, alpha and precision (u32 w, u32 h, w*h*4 f32); `.hdr` is RGBE |
   | `--shade <N>` | Capture a debug `ShadeMode` (raw GI/DI/reflection channels) as linear HDR |
   | `--env <hdr>` | Environment HDR override (known sky for closed-form fixtures) |
 

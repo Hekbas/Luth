@@ -149,6 +149,8 @@ namespace Luth::RG
         else if (resolved.format == TextureFormat::D24_Unorm_S8_Uint) imageInfo.format = VK_FORMAT_D24_UNORM_S8_UINT;
         else if (resolved.format == TextureFormat::R16_Uint) imageInfo.format = VK_FORMAT_R16_UINT;
         else if (resolved.format == TextureFormat::RGBA8_Srgb) imageInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
+        else if (resolved.format == TextureFormat::R16_Float) imageInfo.format = VK_FORMAT_R16_SFLOAT;
+        else if (resolved.format == TextureFormat::RGB10A2_Unorm) imageInfo.format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         else imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM; // Fallback
 
         imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;

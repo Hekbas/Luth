@@ -163,5 +163,5 @@ void main(uint3 tid : SV_DispatchThreadID)
     // The path's one firefly control: the 1-spp radiance before the temporal denoiser.
     Li = ClampAndReport(CLAMP_REFL, Li, Luminance(Li), pc.fireflyClamp);
 
-    u_Refl[uint2(pixel)] = float4(Li, hitDist);
+    u_Refl[uint2(pixel)] = float4(Li, min(hitDist, 65504.0));
 }

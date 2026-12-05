@@ -47,14 +47,18 @@ namespace Luth
     RenderPipeline::RenderPipeline(RenderingSystem& system)
         : m_System(system)
         , m_Debugger(std::make_unique<FrameDebuggerContext>(*this))
-        , m_Denoise(std::make_unique<SvgfDenoiser>(DenoiserChannel::Di))
-        , m_DenoiseGi(std::make_unique<SvgfDenoiser>(DenoiserChannel::Gi))
-        , m_DenoiseRefl(std::make_unique<SvgfDenoiser>(DenoiserChannel::Reflections))
-        , m_DenoiseDiSpec(std::make_unique<SvgfDenoiser>(DenoiserChannel::DiSpecular))
+        , m_DenoiseDirect(std::make_unique<SvgfDenoiser>(std::initializer_list{ DenoiseSignalId::DirectDiffuse, DenoiseSignalId::DirectSpecular }))
+        , m_DenoiseIndirect(std::make_unique<SvgfDenoiser>(std::initializer_list{ DenoiseSignalId::IndirectDiffuse, DenoiseSignalId::IndirectSpecular }))
     {
     }
 
     RenderPipeline::~RenderPipeline() = default;
+
+    bool RenderPipeline::NeedsDenoiseGuides() const
+    {
+        return m_DenoiseDirect->UsesPackedGuides() || m_DenoiseIndirect->UsesPackedGuides()
+            || HarnessRenderSettings::Get().denoiseGuides;
+    }
 
     // ---- Lifecycle: Initialize / Shutdown ----
 
@@ -110,10 +114,9 @@ namespace Luth
         m_SlangParity.Init(*this);
         m_PathTrace.Init(*this);
         m_Reflections.Init(*this);
-        m_Denoise->Init(*this);
-        m_DenoiseGi->Init(*this);
-        m_DenoiseRefl->Init(*this);
-        m_DenoiseDiSpec->Init(*this);
+        m_DenoiseGuides.Init(*this);
+        m_DenoiseDirect->Init(*this);
+        m_DenoiseIndirect->Init(*this);
         m_Skinning.Init(*this);
 
         // Shader hot-reload callback: pulls fresh SPIR-V into the cached blob and rebuilds pipelines that use it.
@@ -148,7 +151,11 @@ namespace Luth
             // SlangParity gate runs OUTSIDE the || chain: it re-scans restir_gi_initial.slang, which RestirGi
             // consumes first (short-circuiting the chain), and it rebuilds no pipeline of its own.
             m_SlangParity.OnShaderReloaded(name, spv);
-            const bool handled = m_Lighting.OnShaderReloaded(name, spv, geoLayouts)
+            // The two denoisers build the same shader files, so neither may hide a reload from the other.
+            const bool directHandled   = m_DenoiseDirect->OnShaderReloaded(name, spv);
+            const bool indirectHandled = m_DenoiseIndirect->OnShaderReloaded(name, spv);
+            const bool handled = directHandled || indirectHandled
+                              || m_Lighting.OnShaderReloaded(name, spv, geoLayouts)
                               || m_Geometry.OnShaderReloaded(name, spv, geoLayouts)
                               || m_GTAO.OnShaderReloaded(name, spv)
                               || m_Volumetric.OnShaderReloaded(name, spv)
@@ -159,10 +166,7 @@ namespace Luth
                               || m_RadianceCache.OnShaderReloaded(name, spv)
                               || m_PathTrace.OnShaderReloaded(name, spv)
                               || m_Reflections.OnShaderReloaded(name, spv)
-                              || m_Denoise->OnShaderReloaded(name, spv)
-                              || m_DenoiseGi->OnShaderReloaded(name, spv)
-                              || m_DenoiseRefl->OnShaderReloaded(name, spv)
-                              || m_DenoiseDiSpec->OnShaderReloaded(name, spv);
+                              || m_DenoiseGuides.OnShaderReloaded(name, spv);
             // PostProcess returns false for fullscreen.slang so EditorOverlays still gets to rebuild its outline/grid pipelines below.
             const bool ppHandled       = m_PostProcess.OnShaderReloaded(name, spv);
             const bool overlaysHandled = m_EditorOverlays.OnShaderReloaded(name, spv, geoLayouts);
@@ -239,10 +243,9 @@ namespace Luth
         // Subsystems own their layouts/pools/samplers/pipelines.
         m_Transparency.Shutdown();
         m_Skinning.Shutdown();
-        m_DenoiseDiSpec->Shutdown();
-        m_DenoiseRefl->Shutdown();
-        m_DenoiseGi->Shutdown();
-        m_Denoise->Shutdown();
+        m_DenoiseIndirect->Shutdown();
+        m_DenoiseDirect->Shutdown();
+        m_DenoiseGuides.Shutdown();
         m_Reflections.Shutdown();
         m_PathTrace.Shutdown();
         m_SlangParity.Shutdown();
@@ -445,26 +448,21 @@ namespace Luth
         RtRestirSubsystem::Outputs restirOut = ptEnabled
             ? RtRestirSubsystem::Outputs{}
             : m_Restir.AddPasses(rg, prepassDepth, slimGB.normal, slimGB.motion, slimGB.roughness, slimGB.specularF0);
-        RG::ResourceHandle restirDIHandle = restirOut.di;
 
-        // Denoise the demodulated DI (SVGF; swappable to NRD/RELAX). Transparent filter: consumes the
-        // ReSTIR DI handle, returns the denoised handle GeometryPass reads + Set 3 b5 binds. Invalid in
-        // (ReSTIR off / pre-TLAS) -> invalid out, and pbr.frag falls back to its own cluster light loop.
-        RG::ResourceHandle denoisedDIHandle = m_Denoise->AddPasses(rg, DenoiseInputs{
-            restirDIHandle, prepassDepth, slimGB.normal, slimGB.motion,
-            slimGB.roughness, slimGB.materialID, {}, {} });
+        DenoiseGuides guides{ prepassDepth, slimGB.normal, slimGB.roughness, slimGB.motion, slimGB.materialID, {}, {} };
+        if (!ptEnabled && ViewFull() && NeedsDenoiseGuides()) m_DenoiseGuides.AddPass(rg, guides);
 
-        // Denoise the demodulated ReSTIR-DI specular (4th SVGF instance, DenoiserChannel::DiSpecular). Surface-
-        // motion reproject (direct point-light specular is surface-attached, not a reflection's virtual
-        // image). svgfDiSpecDenoised feeds pbr.frag Set 3 b8; restirParams.z gates + scales the composite.
-        // Gated on the specular toggle: with it off pbr.frag zeroes restirParams.z and never samples b8, so
-        // the whole denoise chain would otherwise run dead (~0.5 ms). Invalid handle -> GeometryPass skips b8.
-        RG::ResourceHandle denoisedDiSpecHandle{};
-        if (m_System.GetRestirSettings().specular)
-            denoisedDiSpecHandle = m_DenoiseDiSpec->AddPasses(rg, DenoiseInputs{
-                restirOut.spec, prepassDepth, slimGB.normal, slimGB.motion,
-                slimGB.roughness, slimGB.materialID, {}, {} });
-        // Half-res DI: AddPasses returns the half svgfDiHalf / svgfDiSpecHalf handles; bilaterally upscale
+        // Denoise direct lighting; GeometryPass reads the results at Set 3 b5 (diffuse) and b8 (specular). Invalid in
+        // (ReSTIR off / pre-TLAS) -> invalid out, and pbr.frag falls back to its own cluster light loop. With the
+        // specular toggle off restirParams.z is zero, so its chain would run for nothing: leave the signal out.
+        const std::array<DenoiseSignal, 2> directSignals{{
+            { DenoiseSignalId::DirectDiffuse,  restirOut.di,   restirOut.confidence },
+            { DenoiseSignalId::DirectSpecular, restirOut.spec, restirOut.confidence } }};
+        const size_t directCount = m_System.GetRestirSettings().specular ? 2 : 1;
+        const DenoiseOutputs direct = m_DenoiseDirect->AddPasses(rg, { guides, std::span(directSignals).first(directCount) });
+        RG::ResourceHandle denoisedDIHandle     = direct[DenoiseSignalId::DirectDiffuse];
+        RG::ResourceHandle denoisedDiSpecHandle = direct[DenoiseSignalId::DirectSpecular];
+        // Half-res DI: the denoised handles are the half svgfDiHalf / svgfDiSpecHalf; bilaterally upscale
         // each into the full svgfDenoised / svgfDiSpecDenoised that GeometryPass / pbr Set 3 b5/b8 consume.
         if (m_System.GetRestirSettings().halfResolution)
         {
@@ -476,34 +474,29 @@ namespace Luth
 
         // ReSTIR GI: 1-bounce indirect diffuse via per-pixel reservoir resampling. Returns the demodulated
         // GI image; restirParams.y gates the remodulation in pbr.frag. Invalid when disabled / no TLAS.
-        RG::ResourceHandle giDIHandle = ptEnabled
-            ? RG::ResourceHandle{}
+        const RtRestirGiSubsystem::Outputs giOut = ptEnabled
+            ? RtRestirGiSubsystem::Outputs{}
             : m_RestirGi.AddPasses(rg, prepassDepth, slimGB.normal, slimGB.motion);
 
-        // Denoise the demodulated GI (second SVGF instance, DenoiserChannel::Gi). Same transparent-filter
-        // contract as DI: consumes the GI handle, returns the denoised handle GeometryPass reads + Set 3 b6
-        // binds. Invalid in -> invalid out (pbr.frag then adds nothing under the .y gate).
-        RG::ResourceHandle denoisedGiHandle = m_DenoiseGi->AddPasses(rg, DenoiseInputs{
-            giDIHandle, prepassDepth, slimGB.normal, slimGB.motion,
-            slimGB.roughness, slimGB.materialID, {}, {} });
-        // Half-res GI: AddPasses returns the half-res svgfGiHalf handle; bilaterally upscale it into the
+        // RT specular reflections: one GGX-VNDF ray/pixel from the slim G-buffer. AsyncCompute, after the TLAS
+        // build (needTlas gate includes Reflections).
+        const RG::ResourceHandle reflHandle = ptEnabled
+            ? RG::ResourceHandle{}
+            : m_Reflections.AddPasses(rg, prepassDepth, slimGB.normal, slimGB.roughness);
+
+        // Denoise indirect lighting; GeometryPass reads the results at Set 3 b6 (GI) and b7 (reflections). A traced
+        // reflection has no reservoir, hence no confidence.
+        const std::array<DenoiseSignal, 2> indirectSignals{{
+            { DenoiseSignalId::IndirectDiffuse,  giOut.gi,   giOut.confidence },
+            { DenoiseSignalId::IndirectSpecular, reflHandle, {} } }};
+        const DenoiseOutputs indirect = m_DenoiseIndirect->AddPasses(rg, { guides, indirectSignals });
+        RG::ResourceHandle denoisedGiHandle   = indirect[DenoiseSignalId::IndirectDiffuse];
+        RG::ResourceHandle denoisedReflHandle = indirect[DenoiseSignalId::IndirectSpecular];
+        // Half-res GI: the denoised handle is the half-res svgfGiHalf; bilaterally upscale it into the
         // full-res svgfGiDenoised that GeometryPass / pbr Set 3 b6 consume. Full-res mode is a no-op.
         if (denoisedGiHandle.IsValid() && m_System.GetRestirGiSettings().halfResolution)
             denoisedGiHandle = m_RestirGi.AddUpscalePass(rg, denoisedGiHandle, prepassDepth, slimGB.normal);
-
-        // RT specular reflections: one GGX-VNDF ray/pixel from the slim G-buffer, then
-        // a dedicated specular SVGF (3rd instance, DenoiserChannel::Reflections). The DenoiseInputs.motion
-        // slot carries slim ROUGHNESS (the spec reproject's b3: it computes the reflection's motion
-        // internally via hit-distance virtual reprojection; hitDist rides reflRadiance's alpha).
-        // denoisedReflHandle feeds GeometryPass (pbr.frag composites it via Set 3 b7). AsyncCompute,
-        // after the TLAS build (needTlas gate includes Reflections).
-        RG::ResourceHandle reflHandle = ptEnabled
-            ? RG::ResourceHandle{}
-            : m_Reflections.AddPasses(rg, prepassDepth, slimGB.normal, slimGB.roughness);
-        RG::ResourceHandle denoisedReflHandle = m_DenoiseRefl->AddPasses(rg, DenoiseInputs{
-            reflHandle, prepassDepth, slimGB.normal, slimGB.roughness,
-            slimGB.roughness, slimGB.materialID, {}, {} });
-        // Half-res reflections: AddPasses returns the half svgfSpecHalf handle; bilaterally upscale it into
+        // Half-res reflections: the denoised handle is the half svgfSpecHalf; bilaterally upscale it into
         // the full-res svgfSpecDenoised that pbr.frag Set 3 b7 consumes. Full-res mode is a no-op.
         if (denoisedReflHandle.IsValid() && m_System.GetReflectionsSettings().halfResolution)
             denoisedReflHandle = m_Reflections.AddUpscalePass(rg, denoisedReflHandle, prepassDepth, slimGB.normal);
@@ -662,6 +655,9 @@ namespace Luth
         rg.Compile();
         m_SceneDepthLayout = prepassDepth.IsValid()
             ? RG::RenderGraph::GetLayout(rg.GetResources()[prepassDepth.index - 1].currentState) : VK_IMAGE_LAYOUT_UNDEFINED;
+        m_ImportedLayouts.clear();
+        for (const auto& res : rg.GetResources())
+            if (res.external) m_ImportedLayouts.emplace_back(res.image, RG::RenderGraph::GetLayout(res.currentState));
 
         // Capture render graph snapshot for Frame Debugger panel
         m_GraphSnapshot = CaptureSnapshot(rg);
@@ -976,6 +972,13 @@ namespace Luth
 
         return snapshot;
     }
+    VkImageLayout RenderPipeline::GetImportedLayout(VkImage image) const
+    {
+        for (const auto& [img, layout] : m_ImportedLayouts)
+            if (img == image) return layout;
+        return VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+
     void RenderPipeline::RegisterNamedTextures()
     {
         m_NamedTextures.clear();
@@ -991,6 +994,12 @@ namespace Luth
             if (it->second.volInScatterHistA)   m_NamedTextures["VolInScatterHistA"]   = it->second.volInScatterHistA;
             if (it->second.volInScatterHistB)   m_NamedTextures["VolInScatterHistB"]   = it->second.volInScatterHistB;
             if (it->second.reflRadiance)        m_NamedTextures["Reflections"]         = it->second.reflRadiance;
+            if (it->second.restirDI)             m_NamedTextures["RestirDI"]             = it->second.restirDI;
+            if (it->second.restirGiDI)           m_NamedTextures["RestirGiDI"]           = it->second.restirGiDI;
+            if (it->second.restirConfidence)     m_NamedTextures["RestirConfidence"]     = it->second.restirConfidence;
+            if (it->second.restirGiConfidence)   m_NamedTextures["RestirGiConfidence"]   = it->second.restirGiConfidence;
+            if (it->second.guideViewZ)           m_NamedTextures["GuideViewZ"]           = it->second.guideViewZ;
+            if (it->second.guideNormalRoughness) m_NamedTextures["GuideNormalRoughness"] = it->second.guideNormalRoughness;
             // Reflection SVGF moments (mu1, mu2, historyLength): the harness reads .z to prove history accumulates.
             if (it->second.svgfSpecMoments[0])  m_NamedTextures["SvgfSpecMoments0"]    = it->second.svgfSpecMoments[0];
             if (it->second.svgfSpecMoments[1])  m_NamedTextures["SvgfSpecMoments1"]    = it->second.svgfSpecMoments[1];

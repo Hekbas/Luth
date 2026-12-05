@@ -75,6 +75,8 @@ namespace Luth::RG
         R32_Uint,
         R16_Uint,     // Slim G-buffer material ID
         RGBA8_Srgb,   // Slim G-buffer specular F0 (sRGB encode keeps precision at dielectric F0 ~0.04)
+        R16_Float,    // Compute storage (denoiser history confidence)
+        RGB10A2_Unorm, // Compute storage (packed normal + roughness denoiser guide)
     };
 
     struct TextureDesc
