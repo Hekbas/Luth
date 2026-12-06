@@ -105,7 +105,8 @@ namespace Luth
         virtual TextureFormat GetFormat() const = 0;
         virtual std::string GetFormatString() const = 0;
 
-        virtual TextureWrapMode GetWrapMode() const = 0;
+        virtual TextureWrapMode GetWrapMode() const = 0;   // U
+        virtual TextureWrapMode GetWrapModeV() const { return GetWrapMode(); }
         virtual void SetWrapMode(TextureWrapMode mode) = 0;
 
         virtual std::pair<TextureFilterMode, TextureFilterMode> GetFilterMode() const = 0;
