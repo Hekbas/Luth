@@ -31,6 +31,9 @@ def frames(d):
 def main():
     run, ref, old = (frames(d) for d in sys.argv[1:4])
     event = int(sys.argv[4])
+    if not (run and ref and old):   # a failed capture must not read as no lag
+        print(json.dumps({'lagFrames': None, 'pixels': 0, 'error': []}))
+        return
     target = np.mean([ref[i] for i in ref if i > event + 4], axis=0)
     before = np.mean([old[i] for i in old if i > event + 4], axis=0)
     moved = np.abs(target - before) > CHANGED

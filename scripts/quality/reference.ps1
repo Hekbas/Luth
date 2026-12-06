@@ -789,7 +789,7 @@ if ($Suites -contains 'history') {
     $mvCode = ($mvRef, $mvOld, $mvNew, $mvCtl | ForEach-Object { $_.code } | Measure-Object -Maximum).Maximum
     $lag  = (& python $aoPy $mvNew.dir $mvRef.dir $mvOld.dir 10) | ConvertFrom-Json
     $lagC = (& python $aoPy $mvCtl.dir $mvRef.dir $mvOld.dir 10) | ConvertFrom-Json
-    Add-Row 'history' 'GTAO temporal: lag behind a moved occluder' 'frames' $lag.lagFrames '<=3' (Status-For $mvCode ($null -ne $lag.lagFrames -and $lag.lagFrames -le 3)) ("{0} pixels, error {1:N3} on the first frame" -f $lag.pixels, $lag.error[0])
+    Add-Row 'history' 'GTAO temporal: lag behind a moved occluder' 'frames' $lag.lagFrames '<=3' (Status-For $mvCode ($null -ne $lag.lagFrames -and $lag.pixels -ge 500 -and $lag.lagFrames -le 3)) ("{0} pixels, error {1:N3} on the first frame" -f $lag.pixels, $lag.error[0])
     Add-Row 'history' 'GTAO temporal: control, the move ignored' 'frames' $lagC.lagFrames '>=8 (fails)' (Status-For $mvCode ($null -ne $lagC.lagFrames -and $lagC.lagFrames -ge 8))
 
     # One control per channel on the relight: that channel alone keeps its history through the reset.
