@@ -179,7 +179,7 @@ graph.AddPass<GeometryPassData>("GeometryPass",
 | RT foundation | KHR ray query + acceleration structure (RT-mandatory); per-mesh BLAS per LOD (static) + skinned refit; TLAS on async compute, rebuilt only when the instance set changes, instance LOD from `GPUScene`; bindless geometry table (`instanceCustomIndex` → BDA deref) |
 | RT global illumination | ReSTIR DI (Bitterli 2020) + ReSTIR GI (Ouyang 2021) — device-local reservoir reuse, reconnection Jacobian, demodulated + denoised |
 | RT reflections | Stochastic GGX-VNDF specular rays from the slim G-buffer + dedicated specular denoiser; supersedes SSR |
-| Denoising | SVGF (Schied 2017) — three channel-parameterized instances (DI / GI / specular) behind an `IDenoiser` interface |
+| Denoising | SVGF (Schied 2017) on four signals (DI diffuse / DI specular / GI / reflections) behind the multi-signal `IDenoiser` interface |
 | Path tracing | Reference path-traced mode (`RenderMode::PathTrace`) — rayQuery megakernel, multi-bounce NEE + GGX-VNDF lobe MIS, progressive fp32 accumulation |
 | Volumetric fog | Scene height medium (closed form, shared with the path tracer); fog-owned froxel grid: ray-queried inject, temporal filter, integrate, composite + closed-form tail |
 | AO | GTAO half-res compute chain (prefilter → horizon integral → bilateral denoise), Jimenez 2016 slice integral |

@@ -27,6 +27,8 @@ namespace Luth
             case TextureFormat::D24_Unorm_S8_Uint: return VK_FORMAT_D24_UNORM_S8_UINT;
             case TextureFormat::R32_Uint:        return VK_FORMAT_R32_UINT;
             case TextureFormat::R16_Uint:        return VK_FORMAT_R16_UINT;
+            case TextureFormat::R16F:            return VK_FORMAT_R16_SFLOAT;
+            case TextureFormat::RGB10A2_Unorm:   return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
             case TextureFormat::BC1_Unorm:       return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
             case TextureFormat::BC4_Unorm:       return VK_FORMAT_BC4_UNORM_BLOCK;
             case TextureFormat::BC5_Unorm:       return VK_FORMAT_BC5_UNORM_BLOCK;
@@ -525,6 +527,8 @@ namespace Luth
             case TextureFormat::D32_Float: return "D32_Float";
             case TextureFormat::R32_Uint:  return "R32_Uint";
             case TextureFormat::R16_Uint:  return "R16_Uint";
+            case TextureFormat::R16F:      return "R16F";
+            case TextureFormat::RGB10A2_Unorm: return "RGB10A2";
             case TextureFormat::BC1_Unorm: return "BC1";
             case TextureFormat::BC4_Unorm: return "BC4";
             case TextureFormat::BC5_Unorm: return "BC5";

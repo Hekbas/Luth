@@ -18,7 +18,7 @@ namespace Luth
 
     // ReSTIR GI (Ouyang 2021): spatiotemporal reservoir resampling for 1-bounce indirect diffuse.
     // Owns 4 compute pipelines (initial 1-bounce sample, temporal, spatial + final visibility,
-    // demodulated shade) + the pass-local Set 2 layout (same 7-binding shape as the DI subsystem).
+    // demodulated shade) + the pass-local Set 2 layout.
     // Single scratch reservoir + spatial/history buffer + GI image are per-view (ViewResources);
     // temporal history is the previous frame's SPATIAL output. rayQuery-in-compute (all but
     // shade) reads the TLAS via Set 0 binding 6. see arch/rendering-pipeline.md
@@ -31,15 +31,16 @@ namespace Luth
         bool OnShaderReloaded(const std::string& name, const std::vector<u32>& spv);
 
         // Stable per-view Set 2 writes: b0 depth, b1 slimNormal, b2 scratch reservoir, b3 GI image,
-        // b4 history (= the spatial buffer), b5 motion, b6 spatial output (same buffer as b4).
+        // b4 history (= the spatial buffer), b5 motion, b6 spatial output (same buffer as b4), b7 confidence.
         void WriteView(ViewResources& vr, FrameTargets& targets);
 
         // Initial 1-bounce path sample, temporal + spatial reuse (each traces its candidates' visibility from
-        // their domains), then demodulated shade. Returns the GI image handle (demodulated indirect-diffuse
-        // irradiance) consumed by GeometryPass. No-op handle when disabled / no TLAS. slimMotion feeds
-        // temporal reprojection.
-        RG::ResourceHandle AddPasses(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth,
-                                     RG::ResourceHandle slimNormal, RG::ResourceHandle slimMotion);
+        // their domains), then demodulated shade. Returns the GI image (demodulated indirect-diffuse
+        // irradiance + hit distance) and the reservoir confidence for the denoiser; invalid handles when disabled /
+        // no TLAS. slimMotion feeds temporal reprojection.
+        struct Outputs { RG::ResourceHandle gi, confidence; };
+        Outputs AddPasses(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth,
+                          RG::ResourceHandle slimNormal, RG::ResourceHandle slimMotion);
 
         // Half-res GI bilateral upscale: reads the half-res denoised GI (svgfGiHalf) + full-res depth/normal
         // guides, writes the full-res svgfGiDenoised. Only wired when RestirGiSettings::halfResolution.

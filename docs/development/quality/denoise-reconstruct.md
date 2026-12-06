@@ -41,13 +41,37 @@ shading noise the denoisers leave behind.
 | Teleport: jump-frame max motion, marked / unmarked (control), px | 4.8e-5 / 115 | < 1e-3 / > 0.1 |
 | Camera switch == scene-carried reset at destination / control, no reset | 0 / 0.023 | <= 1e-6 / >= 1e-5 |
 | Camera cut, AO view: transition == reset / control, GTAO keeps history | 0 / 3.3e-4 | <= 1e-6 / >= 1e-5 |
-| GTAO temporal: AO CoV, spatial / temporal (AO view, TAA off) | 7.2x | >= 2x |
+| GTAO temporal: AO CoV, spatial / temporal (AO view, TAA off) | 5.5x | >= 2x |
 | GTAO temporal: 64-frame mean AO vs spatial only | 0.22 % | <= 1 % |
+| GTAO temporal: lag behind a moved occluder / control, the move ignored, frames | 2 / 16 | <= 3 / >= 8 |
 
 The TAA-on control differs least: the resolve's own `max(rgb, 0)` drops a NaN at its output, so only the 3x3
 neighbourhood statistics carry it. A scene edit made after sequence frame N is scored at N + 2 (one render later
 than a camera reset), so the switch and teleport references use the scene-carried reset. Post-TAA temporal CoV and the
 reconstruct rows are unchanged from the baselines above.
+
+The AO follows a moved occluder by dropping samples where its mean change over 5x5 texels stands out from the spread. That
+costs some smoothing (the CoV ratio was 7.2) and 0.06 ms at 1080p on Sponza, Release (0.02 to 0.08).
+
+## Denoiser inputs (`-Suites denoise`)
+
+Measured 2026-12-13. The denoisers read what `denoise_inputs.py` scores: the packed guides against the slim G-buffer and
+against the geometry of a closed 4 m box seen from its centre, the hit distances against the cosine-weighted mean distance
+from each wall point to the box.
+
+| Gate | Value | Target |
+|---|---|---|
+| Packed normal vs slim normal (helmet, 10 % of the normals face -z) | 0.13 degrees | < 0.5 |
+| Packed roughness vs slim roughness (0.06 to 1) | 0.0010 | <= 1/255 |
+| View Z in the box, relative | 4.5e-5 | < 1e-3 |
+| GI hit distance / closed form (worst of 16 tiles) | 1.018 (0.10 off) | 1 +/- 0.05 (0.2) |
+| DI hit distance / closed form (worst of 16 tiles) | 1.014 (0.13 off) | 1 +/- 0.05 (0.2) |
+| For comparison: the distance from the camera instead | 0.877 (0.34 off) | fails both |
+
+Moving the confidence out of the radiance alpha changed no bit of SVGF's output (AO change test off): 35 post-TAA frames and scene-colour
+captures of `qa_history_a` and `qa_di_lights` (half and full resolution, denoisers off, and a run with a camera move, a
+jump and a light switch) equal the build before it. With `confidenceScale` 0 none of them does. Sponza, Dimitrescu and the
+helmet stay within the difference between two runs of one build (1e-11, 9e-5, 5e-6 relMSE).
 
 ## Upscaler (`-Suites reconstruct`)
 
