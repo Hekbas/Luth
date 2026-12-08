@@ -138,7 +138,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         bool hitIsEmitter = GtIsEmissiveLight(pc.geomTable[rq.CommittedInstanceID()]);
         Lo = (hitIsEmitter ? float3(0.0) : hs.emission)
            + HitDirectLighting(g_Lights, pc.geomTable, xs, -d, hs, surf, seed)
-           + HitIndirectLighting(g_Lights, pc.geomTable, xs, -d, hs, surf, seed);
+           + HitIndirectLighting(g_Lights, pc.geomTable, xs, -d, hs, surf, true, seed);
     }
 
     // The path's one firefly control, on the secondary radiance before it enters spatiotemporal reuse (the

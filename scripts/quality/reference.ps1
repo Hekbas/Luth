@@ -1139,12 +1139,9 @@ if ($Suites -contains 'materials') {
 
         # Beer-Lambert: a 2 m block shows its sample quad (base colour = attenuationColor ^ 2), and a node-scaled 1 m
         # block equals the modelled 2 m one. The two quads are lit differently, so the path tracer itself reads 0.089.
-        # Raster gets 0.03 over that: a GI bounce ray that hits glass loses the light the glass transmits
-        # (HitIndirectLighting), so the board next to the blue blocks reads 0.78 of the path tracer in blue.
-        $dMax = if ($mode -eq 'pt') { 0.1 } else { 0.12 }
         $a = $fx['AttenuationTest']; $s = Rgb $a.File @('0.703,0.240,0.030', '0.703,0.385,0.030', '0.697,0.652,0.030')
         $d = Worst-Channel $s[1] $s[0]
-        Add-Row 'materials' "volume attenuation (AttenuationTest, $mode)" 'worst |block - sample| / peak' ([math]::Round($d, 3)) "<$dMax" (Status-For $a.Code ($d -lt $dMax)) 'attenuationColor ^ (distance / attenuationDistance)'
+        Add-Row 'materials' "volume attenuation (AttenuationTest, $mode)" 'worst |block - sample| / peak' ([math]::Round($d, 3)) '<0.1' (Status-For $a.Code ($d -lt 0.1)) 'attenuationColor ^ (distance / attenuationDistance)'
         $r = (Lum $s[2]) / [math]::Max((Lum $s[1]), 1e-9)
         Add-Row 'materials' "volume node scale (AttenuationTest, $mode)" 'scaled/modelled lum' ([math]::Round($r, 3)) '1+/-0.1' (Status-For $a.Code ([math]::Abs($r - 1) -le 0.1)) 'thickness follows the node scale'
     }
@@ -1329,6 +1326,48 @@ if ($Suites -contains 'glass') {
         $b = (Roi-Lum $pb @(($proi.$k) -join ','))[0].meanRgb
         $worst = [math]::Max([math]::Max([math]::Abs($a[0] / $b[0] - 1), [math]::Abs($a[1] / $b[1] - 1)), [math]::Abs($a[2] / $b[2] - 1))
         Add-Row 'glass' "qa_glass_panel.$k" 'NEE / BSDF-only, worst channel' ([math]::Round($worst, 4)) '<=0.02' (Status-For ([math]::Max($c1, $c2)) ($worst -le 0.02))
+    }
+
+    # Indirect light through glass: what a GI ray that meets glass brings back from behind it. An infinite pane or slab
+    # over the floor has a closed form, read on the raw GI (the floor's own specular takes untinted sky); a block (side
+    # walls reflect totally) and a lit ceiling go against the path tracer, undenoised because the GI filter loses energy.
+    $giArgs = @('--set', 'renderMode=0', '--set', 'postProcess.taaEnabled=0', '--set', 'svgfGi.enabled=0', '--set', 'restirGi.boilingStrength=0',
+                '--frames', '64')
+    $giPt   = @('--set', 'pathTrace.maxBounces=16', '--set', 'pathTrace.fireflyClamp=0', '--reference', '--frames', '4', '--spp', '512')
+    function Shot-Gi([string] $name, [string] $tag, [string[]] $extra) {
+        $f = "$Out\qa_glass_gi_$name.$tag.pfm"
+        $light = if ($name -eq 'ceiling') { @('--set', 'harness.sky=0') } else { @('--env', $uniformEnv) }
+        $args_ = if ($tag -eq 'pt') { $giPt } else { $giArgs + @('--sequence', "$Out\qa_glass_gi_$name.$tag.json") }
+        $c = Invoke-Shot (@($Project, '--scene', (Join-Path $sceneDir "qa_glass_gi_$name.luth"), '--width', '320', '--height', '240') +
+                          $light + $args_ + $extra + @('--hdr', $f)) "$Out\qa_glass_gi_$name.$tag.log"
+        return @{ File = $f; Code = $c }
+    }
+    $groi = ($gfx.rois.qa_glass_gi_open.floor) -join ','
+    foreach ($mode in 'raster', 'pt') {
+        $extra = @(if ($mode -ne 'pt') { '--shade', '18', '--seq-frames', '128' })
+        $open = Shot-Gi 'open' $mode $extra; $o = (Roi-Lum $open.File @($groi))[0].meanRgb
+        foreach ($name in 'pane', 'slab') {
+            $exp = [double[]]$gfx.expected."qa_glass_gi_$name"
+            $g = Shot-Gi $name $mode $extra; $a = (Roi-Lum $g.File @($groi))[0].meanRgb
+            $r = @(0..2 | ForEach-Object { $a[$_] / [math]::Max($o[$_], 1e-12) })
+            $worst = (0..2 | ForEach-Object { [math]::Abs($r[$_] / $exp[$_] - 1) } | Measure-Object -Maximum).Maximum
+            Add-Row 'glass' "qa_glass_gi_$name.$mode" 'worst channel error vs closed form' ([math]::Round($worst, 4)) '<=0.02' (Status-For ([math]::Max($g.Code, $open.Code)) ($worst -le 0.02)) ("rgb {0:N3} {1:N3} {2:N3} vs {3:N3} {4:N3} {5:N3}" -f $r[0], $r[1], $r[2], $exp[0], $exp[1], $exp[2])
+        }
+    }
+    # Reuse hands a neighbour the radiance a block sent towards another pixel, so it shifts light a few percent near one.
+    $noReuse = @('--set', 'restirGi.spatialNeighbours=0', '--set', 'restirGi.temporalMCap=0', '--seq-frames', '512')
+    foreach ($v in @(@{ Name = 'block';   Tag = 'noreuse'; Set = $noReuse;                Tol = 0.04; Rois = @('front', 'side') },
+                     @{ Name = 'block';   Tag = 'reuse';   Set = @('--seq-frames', '128'); Tol = 0.08; Rois = @('front', 'side') },
+                     @{ Name = 'ceiling'; Tag = 'reuse';   Set = @('--seq-frames', '128'); Tol = 0.05; Rois = @('floor') })) {
+        if ($v.Tag -eq 'noreuse' -or $v.Name -eq 'ceiling') { $ref = Shot-Gi $v.Name 'pt' @() }
+        $g = Shot-Gi $v.Name $v.Tag $v.Set
+        foreach ($k in $v.Rois) {
+            $kroi = ($gfx.rois."qa_glass_gi_$($v.Name)".$k) -join ','
+            $a = (Roi-Lum $g.File @($kroi))[0].meanRgb; $b = (Roi-Lum $ref.File @($kroi))[0].meanRgb
+            $r = @(0..2 | ForEach-Object { $a[$_] / [math]::Max($b[$_], 1e-12) })
+            $worst = ($r | ForEach-Object { [math]::Abs($_ - 1) } | Measure-Object -Maximum).Maximum
+            Add-Row 'glass' "qa_glass_gi_$($v.Name).$k.$($v.Tag)" 'raster / PT, worst channel error' ([math]::Round($worst, 4)) "<=$($v.Tol)" (Status-For ([math]::Max($g.Code, $ref.Code)) ($worst -le $v.Tol)) ("rgb ratio {0:N3} {1:N3} {2:N3}" -f $r[0], $r[1], $r[2])
+        }
     }
 
     # White furnace: lossless glass spheres under a unit sky vanish whatever the IOR and the roughness. The path tracer

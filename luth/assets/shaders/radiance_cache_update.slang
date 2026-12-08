@@ -75,7 +75,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     for (uint k = 0u; k <= maxV; ++k)
     {
         RayQuery<RAY_FLAG_NONE> rq;
-        if (!TraceCacheRay(pc.geomTable, ro, rd, rq))
+        const bool hit = TraceCacheRay(pc.geomTable, ro, rd, rq);
+        if (n > 0u)   // the camera ray carries no light to a vertex
+        {
+            const float3 tint = CacheRayTint(pc.geomTable, rq, ro, rd);
+            for (uint j = 0u; j < n; ++j) weight[j] *= tint;
+        }
+        if (!hit)
         {
             const float3 Esky = UPDATE_PI * SkyRadiance(rd) * EnvMisWeightForCosine(rd, cosPrev);
             for (uint j = 0u; j < n; ++j) sum[j] += weight[j] * Esky;

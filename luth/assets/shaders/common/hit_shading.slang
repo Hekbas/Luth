@@ -130,6 +130,16 @@ public float EnvMisWeightForCosine(float3 dir, float cosine)
     return MisPowerWeight(cosine / HIT_PI, EnvPdf(dir));
 }
 
+// The glass a cache ray passed up to its hit, or to the sky. Whatever a cache ray brings back takes
+// this factor, as shadow rays do (IrradianceOneRay leaves it out on a hit, for cost); without it coloured glass tints the
+// direct light alone.
+public float3 CacheRayTint(GtGeomEntry* geomTable, inout RayQuery<RAY_FLAG_NONE> rq, float3 origin, float3 dir)
+{
+    if (ubo.rtShadowParams.w < 0.5) return float3(1.0);
+    RtAlphaConfirm alpha; alpha.geomTable = geomTable;
+    return GlassTransmittance(alpha, origin, dir, rq.CommittedStatus() == COMMITTED_NOTHING ? 1.0e30 : rq.CommittedRayT());
+}
+
 // The cache's radiance for a committed cache-ray hit, from the hit's geometry alone (no material decode). With the
 // footprint rule a hit closer than its voxel does not count: the voxel would light its own neighbourhood.
 public bool QueryCacheHit(GtGeomEntry* geomTable, inout RayQuery<RAY_FLAG_NONE> rq, float3 dir, bool footprint, out float3 L)
@@ -149,14 +159,12 @@ float3 IrradianceOneRay(GtGeomEntry* geomTable, float3 x, float3 n, inout uint s
     float u0 = RandFromSeed(seed), u1 = RandFromSeed(seed);
     float pdf;
     float3 d = SampleCosHemisphere(n, float2(u0, u1), pdf);
+    const float3 origin = HitRayOrigin(x, n);
     RayQuery<RAY_FLAG_NONE> rq;
-    if (!TraceCacheRay(geomTable, HitRayOrigin(x, n), d, rq))
-    {
-        RtAlphaConfirm alpha; alpha.geomTable = geomTable;
-        return HIT_PI * SkyRadiance(d) * TransmittanceFromHit(alpha, x, n, d, 1.0e30) * EnvMisWeightForCosine(d, dot(n, d));
-    }
+    if (!TraceCacheRay(geomTable, origin, d, rq))
+        return HIT_PI * SkyRadiance(d) * CacheRayTint(geomTable, rq, origin, d) * EnvMisWeightForCosine(d, dot(n, d));
     float3 L;
-    return QueryCacheHit(geomTable, rq, d, false, L) ? HIT_PI * L : float3(0.0);
+    return QueryCacheHit(geomTable, rq, d, false, L) ? HIT_PI * L : float3(0.0);   // a hit's glass tint left out: 1 ms on Bistro
 }
 
 // What the cache would hold for a hit, estimated on the spot: unsampled emission plus the fully rough albedo times
@@ -192,24 +200,73 @@ public bool TraceCacheRay(GtGeomEntry* geomTable, float3 origin, float3 dir, ino
     return rq.CommittedStatus() != COMMITTED_NOTHING;
 }
 
+// Follow a path that refracted into closed glass at hs until it leaves, choosing reflection or refraction at each face by
+// its Fresnel: a straight crossing would pass the light that the side walls of a block reflect totally. Faces are smooth
+// on the way out (the entry already spread the path). On return origin and dir are the ray that continues outside, or the
+// one that reaches a solid inside the glass; tp holds the absorption and the exit's tint.
+// Other glass inside this one is passed untinted. invariant: a path still inside after the last leg leaves whole.
+void WalkClosedGlass(GtGeomEntry* geomTable, HitSurface hs, SurfaceBRDF surf, inout float3 origin, inout float3 dir,
+                     inout float3 tp, inout uint seed)
+{
+    const float3 sigma = AttenuationSigma(hs.attenuationColor, hs.attenuationDistance);
+    const float  ior   = max(hs.ior, 1.0);
+    const uint   kLegs = 6u;
+    RtAlphaConfirm alpha; alpha.geomTable = geomTable;
+    uint nested = 0u;   // closed glass entered inside this one: its faces are passed, not taken for the exit
+    [loop] for (uint leg = 0u; leg < kLegs; ++leg)
+    {
+        RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = dir; ray.TMax = 1.0e30;
+        RayQuery<RAY_FLAG_NONE> rq;
+        rq.TraceRayInline(topLevelAS, RAY_FLAG_NONE, GT_VIS_ALL, ray);
+        RtConfirmAlphaCandidates(rq, geomTable);
+        if (rq.CommittedStatus() == COMMITTED_NOTHING) return;   // an open mesh: nothing to absorb over
+        tp *= exp(-sigma * rq.CommittedRayT());
+        const GPUMaterialData m = alpha.MaterialAt(geomTable[rq.CommittedInstanceID()].materialSlot);
+        if (m.transmission <= 0.0 && (m.flags & FLAG_ALPHA_BLEND) == 0u) return;   // a solid: the cache ray meets it again
+
+        const HitGeometry g = GatherHitGeometry(geomTable, rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
+                                                rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), dir);
+        const float cosI = dot(dir, g.ns);   // g.ns points out of its mesh
+        const bool sheet = m.transmission <= 0.0 || (m.flags & FLAG_THIN_WALLED) != 0u;   // a decal or a pane
+        if (sheet || cosI <= 0.0 || nested > 0u)
+        {
+            if (!sheet) nested = (cosI <= 0.0) ? nested + 1u : nested - 1u;
+            origin = HitRayOrigin(g.pos, -g.ng);
+            continue;
+        }
+        if (leg + 1u < kLegs && RandFromSeed(seed) < F_Dielectric(cosI, ior))
+        {
+            dir    = reflect(dir, g.ns);
+            origin = HitRayOrigin(g.pos, g.ng);   // g.ng faces the ray, so it points into the glass
+            continue;
+        }
+        const float3 d = refract(dir, -g.ns, ior);
+        if (dot(d, d) > 0.0) dir = d;
+        origin = HitRayOrigin(g.pos, dot(g.ng, dir) >= 0.0 ? g.ng : -g.ng);
+        tp *= GlassInterfaceTint(hs.baseColor) * (surf.transmission * (1.0 - surf.metallic) * surf.baseScale);
+        return;
+    }
+}
+
 // Indirect light at a hit: an environment sample plus one BSDF ray, taking the sky on a miss and the cache on a hit.
-// Without the cache a hit adds nothing (one-bounce behaviour).
+// Without the cache a hit adds nothing (one-bounce behaviour). throughGlass: a BSDF ray that enters or crosses glass goes
+// on to what lies behind it, and a bounce takes the tint of glass on its way; false for the reflection pass, which traces
+// the view behind the glass itself and leaves that second-bounce tint out (2 ms on Bistro at 1080p).
 public float3 HitIndirectLighting(ByteAddressBuffer lb, GtGeomEntry* geomTable, float3 x, float3 V, HitSurface hs,
-                                  SurfaceBRDF surf, inout uint seed)
+                                  SurfaceBRDF surf, bool throughGlass, inout uint seed)
 {
     LobeProbs lp = ComputeLobeProbs(V, hs, surf);
     float3 Lo = HitEnvLighting(geomTable, x, V, hs, surf, lp, seed);
     float3 dir; float3 tp = float3(1.0); bool transmitted; float pdf;
-    if (!SampleBSDF(V, hs, surf, lp, seed, dir, tp, transmitted, pdf) || transmitted) return Lo;
-    const float3 origin = HitRayOrigin(x, dot(hs.ng, dir) >= 0.0 ? hs.ng : -hs.ng);
+    if (!SampleBSDF(V, hs, surf, lp, seed, dir, tp, transmitted, pdf)) return Lo;
+    if (transmitted && (!throughGlass || lp.sssActive)) return Lo;
+    float3 origin = HitRayOrigin(x, dot(hs.ng, dir) >= 0.0 ? hs.ng : -hs.ng);
+    if (transmitted && !surf.thinSheet && hs.frontFace) WalkClosedGlass(geomTable, hs, surf, origin, dir, tp, seed);
     RayQuery<RAY_FLAG_NONE> rq;
-    if (!TraceCacheRay(geomTable, origin, dir, rq))
-    {
-        // The cache ray passes transmissive surfaces (SOLID mask): the sky arrives through them tinted.
-        RtAlphaConfirm alpha; alpha.geomTable = geomTable;
-        const float3 T = TransmittanceFromHit(alpha, x, dot(hs.ng, dir) >= 0.0 ? hs.ng : -hs.ng, dir, 1.0e30);
-        return Lo + tp * T * SkyRadiance(dir) * EnvMisWeightForBsdf(pdf, dir);
-    }
-    if (!CacheFlag(CACHE_ON)) return Lo;
+    const bool hit = TraceCacheRay(geomTable, origin, dir, rq);
+    if (hit && !CacheFlag(CACHE_ON)) return Lo;
+    if (!hit || throughGlass) tp *= CacheRayTint(geomTable, rq, origin, dir);
+    // A crossing has no light-sampling partner: full weight.
+    if (!hit) return Lo + tp * SkyRadiance(dir) * (transmitted ? 1.0 : EnvMisWeightForBsdf(pdf, dir));
     return Lo + tp * RadianceFromCacheRay(lb, geomTable, rq, origin, dir, seed);
 }
