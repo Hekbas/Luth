@@ -32,7 +32,7 @@ struct PC
     int   dispatchW;
     int   dispatchH;
     float antiFireflySigma; // 3x3 neighbourhood mean + k*sigma clamp on the incoming sample; 0 = off
-    float confidenceScale;  // layout parity with svgf_reproject; UNUSED here (input alpha is hitDist)
+    float confidenceScale;  // layout parity with svgf_reproject; UNUSED here (a traced reflection has no reservoir)
     uint  historyValid;     // 0: the view reset this render (ViewHistory); reject every history tap
 };
 [[vk::push_constant]] PC pc;

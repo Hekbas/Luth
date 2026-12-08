@@ -155,7 +155,7 @@ namespace Luth
         {
             F(sun); F(local); F(emissive); F(sky); F(scale); F(evOffset); F(inject); F(denseLightSlots); F(slotQuarantine);
             F(historyReset); F(historyIgnore); F(sceneProbe); F(seedSalt); F(jitter); F(jitterPhases); F(jitterMvControl); F(taaNoClip); F(taaNoHold); F(taaHoldTrail);
-            F(injectNonFinite); F(noScrub);
+            F(injectNonFinite); F(noScrub); F(denoiseGuides); F(gtaoNoChange);
         }
 
 #undef F

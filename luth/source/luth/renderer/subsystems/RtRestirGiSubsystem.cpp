@@ -108,11 +108,11 @@ namespace Luth
         sampCI.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         vkCreateSampler(device, &sampCI, nullptr, &m_Sampler);
 
-        // Set 2 (pass-local): identical 7-binding shape to the DI subsystem. b0 depth sampler, b1
+        // Set 2 (pass-local). b0 depth sampler, b1
         // slimNormal sampler, b2 reservoir SCRATCH (initial -> temporal in-place, r/w SSBO), b3 GI
         // storage image, b4 reservoir HISTORY = the spatial buffer (read SSBO), b5 motion sampler,
-        // b6 spatial-output reservoir (same buffer as b4). All stable per-view.
-        VkDescriptorSetLayoutBinding bindings[7]{};
+        // b6 spatial-output reservoir (same buffer as b4), b7 confidence image. All stable per-view.
+        VkDescriptorSetLayoutBinding bindings[8]{};
         bindings[0].binding         = 0;
         bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[0].descriptorCount = 1;
@@ -141,11 +141,15 @@ namespace Luth
         bindings[6].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[6].descriptorCount = 1;
         bindings[6].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[7].binding         = 7;
+        bindings[7].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[7].descriptorCount = 1;
+        bindings[7].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
 
         // b2/b4 are now stable per-view (written at WriteView time like the rest); the UAB flags stay
         // so a resize-time rewrite while older cycled slots are still in flight remains legal
         // (VUID-vkUpdateDescriptorSets-None-03047).
-        VkDescriptorBindingFlags bindingFlags[7] = {
+        VkDescriptorBindingFlags bindingFlags[8] = {
             0,                                            // b0 depth sampler
             0,                                            // b1 normal sampler
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,  // b2 reservoir scratch
@@ -153,16 +157,17 @@ namespace Luth
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,  // b4 reservoir history (spatial buffer)
             0,                                            // b5 motion sampler
             0,                                            // b6 spatial output reservoir
+            0,                                            // b7 confidence storage image
         };
         VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsCI{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-        bindingFlagsCI.bindingCount  = 7;
+        bindingFlagsCI.bindingCount  = 8;
         bindingFlagsCI.pBindingFlags = bindingFlags;
 
         VkDescriptorSetLayoutCreateInfo layoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         layoutCI.pNext        = &bindingFlagsCI;
         layoutCI.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        layoutCI.bindingCount = 7;
+        layoutCI.bindingCount = 8;
         layoutCI.pBindings    = bindings;
         vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &m_SetLayout);
 
@@ -387,7 +392,8 @@ namespace Luth
     {
         LH_PROFILE_FUNCTION();
         if (vr.restirGiDescSet[0] == VK_NULL_HANDLE) return;
-        if (!targets.GetSceneDepth() || !targets.GetSlimNormal() || !targets.GetSlimMotion() || !vr.restirGiDI) return;
+        if (!targets.GetSceneDepth() || !targets.GetSlimNormal() || !targets.GetSlimMotion() || !vr.restirGiDI
+            || !vr.restirGiConfidence) return;
         if (!vr.restirGiSpatial.buffer || !vr.restirGiReservoir.buffer) return;
 
         VkDevice device = VulkanContext::Get().GetDevice();
@@ -416,6 +422,10 @@ namespace Luth
         giInfo.imageView   = giView;
         giInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
+        VkDescriptorImageInfo confInfo{};
+        confInfo.imageView   = std::static_pointer_cast<VKTexture>(vr.restirGiConfidence)->GetImageView();
+        confInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
         // b2 scratch reservoir (initial -> temporal in-place, same-frame lifetime only) + b4 temporal
         // history + b6 spatial output. b4 and b6 alias the SAME per-view buffer: temporal reads last
         // frame's spatial result (b4) before spatial overwrites it (b6); the RG emits the WAR barrier.
@@ -426,7 +436,7 @@ namespace Luth
 
         // All Set 2 bindings are stable per-view now (b2/b4 stopped ping-ponging with the post-spatial
         // history topology); rewritten only on view alloc/resize.
-        VkWriteDescriptorSet writes[7 * MAX_FRAMES_IN_FLIGHT]{};
+        VkWriteDescriptorSet writes[8 * MAX_FRAMES_IN_FLIGHT]{};
         u32 n = 0;
         for (u32 slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot)
         {
@@ -488,14 +498,22 @@ namespace Luth
             writes[n].descriptorCount = 1;
             writes[n].pBufferInfo     = &spatialInfo;
             ++n;
+
+            writes[n] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            writes[n].dstSet          = set;
+            writes[n].dstBinding      = 7;
+            writes[n].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            writes[n].descriptorCount = 1;
+            writes[n].pImageInfo      = &confInfo;
+            ++n;
         }
         vkUpdateDescriptorSets(device, n, writes, 0, nullptr);
     }
 
-    RG::ResourceHandle RtRestirGiSubsystem::AddPasses(RG::RenderGraph& rg,
-                                                      RG::ResourceHandle sceneDepth,
-                                                      RG::ResourceHandle slimNormal,
-                                                      RG::ResourceHandle slimMotion)
+    RtRestirGiSubsystem::Outputs RtRestirGiSubsystem::AddPasses(RG::RenderGraph& rg,
+                                                                RG::ResourceHandle sceneDepth,
+                                                                RG::ResourceHandle slimNormal,
+                                                                RG::ResourceHandle slimMotion)
     {
         LH_PROFILE_FUNCTION();
         const RestirGiSettings& settings = m_Pipeline->GetSystem().GetRestirGiSettings();
@@ -732,9 +750,10 @@ namespace Luth
             RG::ResourceHandle depth;
             RG::ResourceHandle normal;
             RG::ResourceHandle gi;
+            RG::ResourceHandle confidence;
             RG::BufferHandle   reservoir;
         };
-        RG::ResourceHandle diHandle{};
+        Outputs out;
         rg.AddComputePass<GiShadeData>(
             "GiShade",
             RG::QueueFamily::AsyncCompute,
@@ -754,7 +773,17 @@ namespace Luth
                     (void*)giTex->GetImage(), (void*)giTex->GetImageView(),
                     RG::ResourceState::Undefined);
                 data.gi  = builder.WriteStorageImage(data.gi);
-                diHandle = data.gi;
+                out.gi   = data.gi;
+
+                auto confTex = std::static_pointer_cast<VKTexture>(vr->restirGiConfidence);
+                RG::TextureDesc confDesc;
+                confDesc.name   = "RestirGiConfidence";
+                confDesc.width  = confTex->GetWidth();
+                confDesc.height = confTex->GetHeight();
+                confDesc.format = RG::TextureFormat::R16_Float;
+                data.confidence = builder.WriteStorageImage(rg.ImportResource(confDesc,
+                    (void*)confTex->GetImage(), (void*)confTex->GetImageView(), RG::ResourceState::Undefined));
+                out.confidence  = data.confidence;
             },
             [this, pc](GiShadeData&, RG::RenderPassContext& ctx) {
                 VkCommandBuffer cmd = ctx.commandBuffer;
@@ -777,7 +806,7 @@ namespace Luth
                 vkCmdDispatch(cmd, groupX, groupY, 1);
             });
 
-        return diHandle;
+        return out;
     }
 
     void RtRestirGiSubsystem::WriteReservoirVizView(ViewResources& vr, FrameTargets& targets)

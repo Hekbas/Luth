@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | history | fog | glass | area | shadows | cache | soak | temporal | scenes | geometry | materials | links
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | denoise | history | fog | glass | area | shadows | cache | soak | temporal | scenes | geometry | materials | links
 #   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #
@@ -17,7 +17,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'denoise', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -777,6 +777,21 @@ if ($Suites -contains 'history') {
     Add-Row 'history' 'GTAO temporal: AO noise, spatial / temporal CoV' 'ratio' $drop '>=2' (Status-For $aoCode ($null -ne $drop -and $drop -ge 2)) ("CoV {0:N4} -> {1:N4}" -f $ao[1].cov, $ao[0].cov)
     Add-Row 'history' 'GTAO temporal: 64-frame mean AO vs spatial only' 'relative error' $meanErr '<=0.01' (Status-For $aoCode ($null -ne $meanErr -and $meanErr -le 0.01))
 
+    # A moved occluder: the Gloss cube jumps, and the AO it left behind and the AO it brings must not lag. Scored on the
+    # surfaces whose AO the jump changed (ao_change.py), against a run that starts with the cube there. Its own history
+    # would hold the old place for a while, so it resets after the jump.
+    $aoPy = Join-Path $PSScriptRoot 'ao_change.py'
+    $aoView = @('--shade', '17', '--set', 'postProcess.taaEnabled=0', '--seq-frames', '40')
+    $mvRef = Run-History 'gtao.move.ref' $sceneA ($aoView + @('--seq-event', "0:warp:$tpPos", '--seq-event', '2:reset-scene'))
+    $mvOld = Run-History 'gtao.move.old' $sceneA $aoView
+    $mvNew = Run-History 'gtao.move'     $sceneA ($aoView + @('--seq-event', "10:warp:$tpPos"))
+    $mvCtl = Run-History 'gtao.move.ctl' $sceneA ($aoView + @('--seq-event', "10:warp:$tpPos", '--set', 'harness.gtaoNoChange=1'))
+    $mvCode = ($mvRef, $mvOld, $mvNew, $mvCtl | ForEach-Object { $_.code } | Measure-Object -Maximum).Maximum
+    $lag  = (& python $aoPy $mvNew.dir $mvRef.dir $mvOld.dir 10) | ConvertFrom-Json
+    $lagC = (& python $aoPy $mvCtl.dir $mvRef.dir $mvOld.dir 10) | ConvertFrom-Json
+    Add-Row 'history' 'GTAO temporal: lag behind a moved occluder' 'frames' $lag.lagFrames '<=3' (Status-For $mvCode ($null -ne $lag.lagFrames -and $lag.pixels -ge 500 -and $lag.lagFrames -le 3)) ("{0} pixels, error {1:N3} on the first frame" -f $lag.pixels, $lag.error[0])
+    Add-Row 'history' 'GTAO temporal: control, the move ignored' 'frames' $lagC.lagFrames '>=8 (fails)' (Status-For $mvCode ($null -ne $lagC.lagFrames -and $lagC.lagFrames -ge 8))
+
     # One control per channel on the relight: that channel alone keeps its history through the reset.
     foreach ($ch in @(@('TAA', 1), @('ReSTIR DI', 4), @('ReSTIR GI', 8), @('SVGF DI', 16), @('SVGF DI specular', 32), @('SVGF GI', 64), @('SVGF reflections', 128))) {
         $tag = 'relight.ignore' + $ch[1]
@@ -832,6 +847,44 @@ if ($Suites -contains 'history') {
     Add-Row 'history' 'survival: static view' 'renders with a reset / temporal CoV' ("{0} / {1:N4}" -f $quiet, $cs) '0 resets' (Status-For $st.code ($quiet -eq 0))
     # 1.5x: GI reuse is quiet enough without history that a reset every render reads about 1.8x the static view.
     Add-Row 'history' 'survival: control (reset every render)' 'temporal CoV' ([math]::Round($cc, 4)) ('>={0:N4} (1.5x static)' -f (1.5 * $cs)) (Status-For $stc.code ($cc -ge 1.5 * $cs))
+}
+
+# ---- Denoiser inputs ----
+# What a denoiser is handed, against values the geometry dictates (denoise_inputs.py): the packed guides, and the hit
+# distances of ReSTIR GI and DI in a closed, evenly lit box.
+if ($Suites -contains 'denoise') {
+    $dnDir = Join-Path $Out 'denoise'
+    $dnPy  = Join-Path $PSScriptRoot 'denoise_inputs.py'
+    function Run-Inputs([string] $tag, [string] $scene, [string[]] $textures, [string[]] $extra) {
+        $dir = Join-Path $dnDir $tag
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $argv = @($Project, '--scene', (Join-Path $sceneDir "$scene.luth"), '--width', '480', '--height', '360', '--frames', '48',
+                  '--set', 'renderMode=0', '--shot', "$dir\shot.png") + $extra
+        foreach ($t in $textures) { $argv += @('--dump', "$t=$dir\$t.bin") }
+        return @{ code = (Invoke-Shot $argv "$dir\run.log"); dir = $dir }
+    }
+    function Read-Inputs([string] $mode, $run) { return (& python $dnPy $mode $run.dir) | ConvertFrom-Json }
+
+    $guides = @('GuideViewZ', 'GuideNormalRoughness', 'SlimNormal', 'SlimRoughness')
+    $pk  = Run-Inputs 'packing' 'smoke_helmet' $guides @('--set', 'harness.denoiseGuides=1')
+    $pkj = Read-Inputs 'packing' $pk
+    Add-Row 'denoise' 'packed normal == slim normal' 'max angle, degrees' $pkj.normal_deg '<0.5' (Status-For $pk.code ($pkj -and $pkj.normal_deg -lt 0.5 -and $pkj.lower_hemisphere -gt 0.05)) ("{0:P0} of the normals point to -z" -f $pkj.lower_hemisphere)
+    Add-Row 'denoise' 'packed roughness == slim roughness' 'max error' $pkj.roughness_abs '<=1/255' (Status-For $pk.code ($pkj -and $pkj.roughness_abs -le 1 / 255)) ("roughness {0:N3} to {1:N3}" -f $pkj.roughness_range[0], $pkj.roughness_range[1])
+    Add-Row 'denoise' 'view Z on sky' 'smallest value' $pkj.sky_min_z 'finite, >=1e6' (Status-For $pk.code ($pkj -and $pkj.finite -and $pkj.sky_min_z -ge 1e6))
+
+    # Unjittered: the rays the checker builds go through the pixel centres.
+    $bx  = Run-Inputs 'box' 'qa_box_a50' $guides @('--set', 'harness.denoiseGuides=1', '--set', 'harness.jitter=0')
+    $bxj = Read-Inputs 'box' $bx
+    Add-Row 'denoise' 'view Z in a closed box' 'max relative error' $bxj.viewZ_rel '<1e-3' (Status-For $bx.code ($bxj -and $bxj.viewZ_rel -lt 1e-3))
+    Add-Row 'denoise' 'packed normal in a closed box' 'max angle, degrees' $bxj.normal_deg '<0.5' (Status-For $bx.code ($bxj -and $bxj.normal_deg -lt 0.5))
+
+    # The distance from the camera instead of the surface reads 0.88, with a worst tile 0.34 off.
+    $hd  = Run-Inputs 'hitdist' 'qa_box_a50' @('RestirGiDI', 'RestirDI') @()
+    $hdj = Read-Inputs 'hitdist' $hd
+    foreach ($s in @(@{ N = 'GI'; V = $hdj.gi }, @{ N = 'DI'; V = $hdj.di })) {
+        $ok = $s.V -and [math]::Abs($s.V.ratio - 1) -le 0.05 -and $s.V.worst_tile -le 0.2 -and $s.V.sampled -ge 0.99
+        Add-Row 'denoise' "$($s.N) hit distance in a closed box" 'mean / closed form' $s.V.ratio '1+/-0.05, worst tile <=0.2' (Status-For $hd.code $ok) ("worst tile {0:N3}, {1:P2} of the pixels sampled" -f $s.V.worst_tile, $s.V.sampled)
+    }
 }
 
 # ---- Asset links ----

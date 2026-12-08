@@ -57,6 +57,7 @@ namespace Luth
         bool jitterMvControl = false;
         bool taaNoClip       = false;   // TAA blends history unclamped: the ghost metric's negative control
         bool taaHoldTrail    = false;   // TAAU keeps held highlights while the camera moves: the trail gate's negative control
+        bool gtaoNoChange    = false;   // AO history ignores a moved occluder: that gate's negative control
         bool taaNoHold       = false;   // TAAU holds no highlights: the upscaler energy gate's negative control
 
         // Finite-scrub gate. injectNonFinite writes a 4x4 block at the view centre into scene colour (the path
@@ -64,6 +65,10 @@ namespace Luth
         // equal). noScrub turns every scrub off: the negative control, NaN then spreads through TAA and bloom.
         i32  injectNonFinite = 0;
         bool noScrub         = false;
+
+        // Fill the packed denoiser guides even when no denoiser reads them, for --dump GuideViewZ / GuideNormalRoughness.
+        // Set it at launch: the images get their full size when the view is created.
+        bool denoiseGuides   = false;
 
         static HarnessRenderSettings& Get() { static HarnessRenderSettings s; return s; }
     };

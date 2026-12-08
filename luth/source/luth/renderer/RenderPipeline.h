@@ -32,6 +32,7 @@
 #include "luth/renderer/subsystems/SlangParityGuard.h"
 #include "luth/renderer/subsystems/PathTraceSubsystem.h"
 #include "luth/renderer/subsystems/ReflectionsSubsystem.h"
+#include "luth/renderer/subsystems/DenoiseGuidesSubsystem.h"
 #include "luth/renderer/subsystems/SkinningSubsystem.h"
 #include "luth/renderer/subsystems/IDenoiser.h"
 #include "luth/renderer/FrameTargets.h"
@@ -316,6 +317,7 @@ namespace Luth
         // pbr.frag's split-sum envBRDF at Set 3 b8). Shade writes it at Set 2 b8; the DiSpecular SVGF
         // channel denoises it. Same shape as restirDI; written every frame so no bootstrap clear.
         std::shared_ptr<Texture> restirDISpec;
+        std::shared_ptr<Texture> restirConfidence;   // R16F reservoir confidence behind both DI signals (Set 2 b10)
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> restirDescSet{};
 
         // ReSTIR GI (Ouyang 2021): sibling of the DI buffers above, w*h*64 B each (GIReservoir is
@@ -327,8 +329,16 @@ namespace Luth
         Memory::GPUSubRegion restirGiSpatial{};
         u32 restirGiSpatialTag = 0;
         std::shared_ptr<Texture> restirGiDI;
+        std::shared_ptr<Texture> restirGiConfidence;  // R16F GI reservoir confidence (Set 2 b7)
         std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> restirGiDescSet{};
         VkDescriptorSet giReservoirVizDescSet = VK_NULL_HANDLE;  // ShadeMode::RestirGiReservoir debug viz (b0 depth, b1 spatial reservoir)
+
+        // Packed denoiser guides at the internal extent (R32F view Z, RGB10A2 normal + roughness); 1x1 while nothing
+        // reads them. denoiseGuidesCached drives realloc.
+        std::shared_ptr<Texture> guideViewZ;
+        std::shared_ptr<Texture> guideNormalRoughness;
+        VkDescriptorSet denoiseGuidesDescSet = VK_NULL_HANDLE;
+        u32 denoiseGuidesCached = ~0u;
 
         // SVGF denoiser output: viewport-sized RGBA16F STORAGE+SAMPLED, same shape as restirDI. The
         // denoiser reads restirDI (noisy demodulated DI) and writes the denoised result here; pbr.frag
@@ -356,7 +366,7 @@ namespace Luth
         VkDescriptorSet svgfAtrousDescSet[2]  = { VK_NULL_HANDLE, VK_NULL_HANDLE };
 
         // ReSTIR GI SVGF: flat parallel set to the DI fields above (mirroring restirDI/restirGiDI).
-        // A second SvgfDenoiser instance (DenoiserChannel::Gi) drives these; svgfGiDenoised feeds Set 3
+        // DenoiseSignalId::IndirectDiffuse; svgfGiDenoised feeds Set 3
         // b6. Same shapes/clears as DI. see arch/rendering-pipeline.md
         std::shared_ptr<Texture> svgfGiDenoised;
         VkDescriptorSet svgfGiPassthroughDescSet = VK_NULL_HANDLE;
@@ -381,8 +391,8 @@ namespace Luth
         VkDescriptorSet diUpscaleDescSet     = VK_NULL_HANDLE;   // half-res DI diffuse upscale set
         VkDescriptorSet diSpecUpscaleDescSet = VK_NULL_HANDLE;   // half-res DI specular upscale set
 
-        // RT-reflection specular SVGF: flat parallel to the GI SVGF fields. A third SvgfDenoiser
-        // instance (DenoiserChannel::Reflections) denoises reflRadiance via the hit-distance
+        // RT-reflection specular SVGF: flat parallel to the GI SVGF fields.
+        // DenoiseSignalId::IndirectSpecular denoises reflRadiance via the hit-distance
         // virtual-reprojection spec reproject; svgfSpecDenoised feeds pbr.frag Set 3 b7 (the reflection composite).
         // The geom-history's spare channel carries hitDist for reflected-depth disocclusion (vs the diffuse
         // geom's unused .a). Same shapes/clears as the GI SVGF.
@@ -399,8 +409,8 @@ namespace Luth
         // the full-res svgfSpecDenoised. reflHalfCached drives realloc. Mirrors the svgfDiSpecHalf trio.
         std::shared_ptr<Texture> svgfSpecHalf;
 
-        // ReSTIR-DI specular SVGF: flat parallel to the spec fields above. A 4th SvgfDenoiser
-        // instance (DenoiserChannel::DiSpecular) denoises restirDISpec via the SURFACE-MOTION reproject
+        // ReSTIR-DI specular SVGF: flat parallel to the spec fields above.
+        // DenoiseSignalId::DirectSpecular denoises restirDISpec via the SURFACE-MOTION reproject
         // (direct point-light specular is surface-attached, not a reflection's virtual image, so it reuses
         // svgf_reproject.slang, not the hit-distance spec variant); svgfDiSpecDenoised feeds pbr.frag Set 3
         // b8. Same shapes/clears as the GI SVGF. see arch/rendering-pipeline.md
@@ -522,6 +532,8 @@ namespace Luth
         std::shared_ptr<Texture> GetNamedTexture(const std::string& name) const;
         // Layout SceneDepth ended the last recorded view in (UNDEFINED when nothing drew it): its last reader varies.
         VkImageLayout GetSceneDepthLayout() const { return m_SceneDepthLayout; }
+        // The layout the last rendered view's graph left an imported image in; UNDEFINED when it imported none.
+        VkImageLayout GetImportedLayout(VkImage image) const;
         void ReplayPassUpToDraw(u32 passIdx, u32 localDrawIdx);
         void BlitArchivedDepthToPreview(u32 archiveIdx, int layer, float nearZ, float farZ);
         void BlitArchivedSlimToPreview(u32 archiveIdx, u32 mode, float scale);
@@ -648,10 +660,10 @@ namespace Luth
         PathTraceSubsystem      m_PathTrace;
         ReflectionsSubsystem    m_Reflections;
         SkinningSubsystem       m_Skinning;
-        std::unique_ptr<IDenoiser> m_Denoise;     // DI SVGF; swappable to NRD/RELAX via the settings toggle
-        std::unique_ptr<IDenoiser> m_DenoiseGi;   // GI SVGF: second instance (DenoiserChannel::Gi)
-        std::unique_ptr<IDenoiser> m_DenoiseRefl; // specular SVGF: third instance (DenoiserChannel::Reflections)
-        std::unique_ptr<IDenoiser> m_DenoiseDiSpec; // ReSTIR-DI specular SVGF: 4th instance (DenoiserChannel::DiSpecular)
+        DenoiseGuidesSubsystem     m_DenoiseGuides;
+        std::unique_ptr<IDenoiser> m_DenoiseDirect;     // ReSTIR DI diffuse + specular
+        std::unique_ptr<IDenoiser> m_DenoiseIndirect;   // ReSTIR GI + reflections
+        bool NeedsDenoiseGuides() const;                // a denoiser or the harness reads the packed guides
 
     public:
         EditorOverlaysSubsystem&       GetEditorOverlays()       { return m_EditorOverlays; }
@@ -670,14 +682,6 @@ namespace Luth
         const ReflectionsSubsystem&    GetReflections()    const { return m_Reflections; }
         SkinningSubsystem&             GetSkinning()             { return m_Skinning; }
         const SkinningSubsystem&       GetSkinning()       const { return m_Skinning; }
-        IDenoiser&                     GetDenoise()              { return *m_Denoise; }
-        const IDenoiser&               GetDenoise()        const { return *m_Denoise; }
-        IDenoiser&                     GetDenoiseGi()            { return *m_DenoiseGi; }
-        const IDenoiser&               GetDenoiseGi()      const { return *m_DenoiseGi; }
-        IDenoiser&                     GetDenoiseRefl()          { return *m_DenoiseRefl; }
-        const IDenoiser&               GetDenoiseRefl()    const { return *m_DenoiseRefl; }
-        IDenoiser&                     GetDenoiseDiSpec()        { return *m_DenoiseDiSpec; }
-        const IDenoiser&               GetDenoiseDiSpec()  const { return *m_DenoiseDiSpec; }
 
     private:
         // ---- Graph snapshot + GPU timers + named-texture registry ----
@@ -686,6 +690,7 @@ namespace Luth
         GPUTimerPool& ViewTimers();
         std::unordered_map<std::string, std::shared_ptr<Texture>> m_NamedTextures;
         VkImageLayout m_SceneDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        std::vector<std::pair<VkImage, VkImageLayout>> m_ImportedLayouts;
 
         // ---- Shader hot-reload (engine + project dirs) ----
         ShaderWatcher m_ShaderWatcher;

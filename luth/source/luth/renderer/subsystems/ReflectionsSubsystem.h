@@ -22,7 +22,7 @@ namespace Luth
     //
     // Mirrors PathTraceSubsystem's compute-RT shape (5-set bind, inline AS barrier dst=COMPUTE, geom-table
     // BDA push constant) + RtRestirGiSubsystem's slim-G-buffer input + half-res bilateral upscale. The trace
-    // output is consumed by the specular denoiser (DenoiserChannel::Reflections), so the RG keeps it alive in
+    // output is consumed by the specular denoiser (DenoiseSignalId::IndirectSpecular), so the RG keeps it alive in
     // normal mode and dead-pass-culls it when unconsumed (PathTrace). see arch/rendering-pipeline.md
     class ReflectionsSubsystem
     {

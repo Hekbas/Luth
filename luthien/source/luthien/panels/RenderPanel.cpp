@@ -58,10 +58,9 @@ namespace Luth
             ImGui::PopItemWidth();
         }
 
-        // SVGF tunables shared by all four denoiser instances (DI / GI / Specular / DI-Spec).
+        // SVGF tunables shared by all four denoised signals (DI / GI / Specular / DI-Spec).
         // specRough: roughness edge-stop row (Specular + DI-Spec, where the a-trous consumes phiRough).
-        // confidence: history-cap confidence row (motion-variant channels; the Specular channel's
-        // hit-distance reproject carries hitDist in the alpha and never reads confidence).
+        // confidence: history-cap confidence row (the Specular signal is traced, so it has no reservoir confidence).
         void DrawSvgfControls(SvgfSettings& sv, const char* id, bool specRough, bool confidence)
         {
             if (UI::BeginProperties(id, k_LabelWeight)) {
@@ -79,7 +78,7 @@ namespace Luth
                 Tip("Clamps each incoming sample to its 3x3 neighbourhood mean + k*sigma before temporal\naccumulation, so one hot pixel cannot seed a history-long streak. 0 = off.");
                 if (confidence) {
                     UI::Property("Confidence Scale", sv.confidenceScale, 0.01f, 0.0f, 2.0f);
-                    Tip("How strongly low reservoir confidence (sample count, shade-written alpha) shortens\nthe history cap, so fresh / post-boil reservoirs re-converge in a few frames. 0 = off.");
+                    Tip("How strongly low reservoir confidence (its sample count) shortens\nthe history cap, so fresh / post-boil reservoirs re-converge in a few frames. 0 = off.");
                 }
 
                 int atrous = static_cast<int>(sv.atrousIterations);

@@ -24,11 +24,11 @@ namespace Luth
     // Per-view pool: cycled sets allocate MAX_FRAMES_IN_FLIGHT instances each. Capacity bumped on
     // every subsystem addition; silent vkAllocateDescriptorSets failure on overflow returns
     // VK_NULL_HANDLE handles and skips the draw with no log. Bump generously; pool memory is cheap.
-    static constexpr u32 k_ViewPoolMaxSets              = 207;  // + DiSpecular SVGF x7 + GI upscale + DI upscale x2 + refl upscale + bloom pyramid sets + GTAO temporal x2
+    static constexpr u32 k_ViewPoolMaxSets              = 208;  // + DiSpecular SVGF x7 + GI upscale + DI upscale x2 + refl upscale + bloom pyramid sets + GTAO temporal x2 + denoise guides
     static constexpr u32 k_ViewPoolUniformBufferCount   = 48;
-    static constexpr u32 k_ViewPoolStorageImageCount    = 254;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips + GTAO temporal b3-b5 x2
+    static constexpr u32 k_ViewPoolStorageImageCount    = 262;  // + DiSpecular SVGF + restir Set 2 b8 + GI upscale b3 + DI upscale x2 + refl upscale b3 + bloom pyramid mips + GTAO temporal b3-b5 x2 + restir b10 x3 + GI b7 x3 + denoise guides b3-b4
     static constexpr u32 k_ViewPoolStorageBufferCount   = 129;  // + Transparency b2 OIT nodes x3 + Set 0 clamp stats x3
-    static constexpr u32 k_ViewPoolCombinedSamplerCount = 342;  // + Set 0 b10 glass energy table x3 + TAA b4 reactive x3 + b5 highlight x3 + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3 + TAA reactive x3 + OIT resolve b2
+    static constexpr u32 k_ViewPoolCombinedSamplerCount = 353;  // + Set 0 b10 glass energy table x3 + TAA b4 reactive x3 + b5 highlight x3 + GTAO temporal b0-b2 x2 + Set 0 b9 LTC table x3 + restir Set 2 b9 slim F0 x3 + Set 0 b7 environment cube x3 + DiSpecular SVGF + restir Set 2 b7 + GI upscale b0-b2 + DI upscale x2 b0-b2 + refl upscale b0-b2 + SVGF reproject b10 / atrous b5 x4 channels + Transparency b3 refraction backdrop x3 + TAA reactive x3 + OIT resolve b2 + SVGF reproject b11 x2 x4 signals + denoise guides b0-b2
     static constexpr u32 k_ViewPoolAccelStructCount     = 8;   // Set 0 binding 6 (TLAS) cycled per frame
 
     namespace {
@@ -86,7 +86,8 @@ namespace Luth
                  vr.oitLayersCached != m_System.GetTransparencySettings().avgLayersBudget ||
                  vr.giHalfCached != (m_System.GetRestirGiSettings().halfResolution ? 1u : 0u) ||
                  vr.diHalfCached != (m_System.GetRestirSettings().halfResolution ? 1u : 0u) ||
-                 vr.reflHalfCached != (m_System.GetReflectionsSettings().halfResolution ? 1u : 0u))
+                 vr.reflHalfCached != (m_System.GetReflectionsSettings().halfResolution ? 1u : 0u) ||
+                 vr.denoiseGuidesCached != (NeedsDenoiseGuides() ? 1u : 0u))
         {
             // invariant: never rewrite the old sets. This runs in the render stage, where earlier frames that bind them
             // are still on the GPU, and most of their bindings are not update-after-bind. The old pool, like the old
@@ -278,10 +279,9 @@ namespace Luth
         allocSingle(m_PathTrace.GetSetLayout(),          vr.ptDescSet,            "View.PathTrace");
         allocSingle(m_Reflections.GetSetLayout(),        vr.reflDescSet,          "View.Reflections");
         allocSingle(m_Reflections.GetUpscaleLayout(),    vr.reflUpscaleDescSet,   "View.ReflUpscale");
-        m_Denoise->AllocateViewSets(vr);
-        m_DenoiseGi->AllocateViewSets(vr);
-        m_DenoiseRefl->AllocateViewSets(vr);
-        m_DenoiseDiSpec->AllocateViewSets(vr);
+        allocSingle(m_DenoiseGuides.GetSetLayout(),      vr.denoiseGuidesDescSet, "View.DenoiseGuides");
+        m_DenoiseDirect->AllocateViewSets(vr);
+        m_DenoiseIndirect->AllocateViewSets(vr);
 
         m_PostProcess.WriteView(vr, targets);
         m_PostProcess.WriteBloomView(vr);
@@ -306,10 +306,9 @@ namespace Luth
         m_PathTrace.WriteView(vr);
         m_Reflections.WriteView(vr, targets);
         m_Reflections.WriteUpscaleView(vr, targets);    // bind refl upscale half-input + full output
-        m_Denoise->WriteView(vr, targets);
-        m_DenoiseGi->WriteView(vr, targets);
-        m_DenoiseRefl->WriteView(vr, targets);
-        m_DenoiseDiSpec->WriteView(vr, targets);
+        m_DenoiseGuides.WriteView(vr, targets);
+        m_DenoiseDirect->WriteView(vr, targets);
+        m_DenoiseIndirect->WriteView(vr, targets);
         // Global writes last; reads vr.gtaoFinal view that GTAO writes set up.
         m_Global.WriteView(vr, MakeGlobalCtx(*this, vr));
     }
@@ -399,6 +398,16 @@ namespace Luth
             giW, giH, TextureFormat::RGBA16F,
             /*arrayLayers*/ 1, /*createFlags*/ 0u, /*mipLevels*/ 1,
             VK_IMAGE_USAGE_STORAGE_BIT);
+
+        // Reservoir confidence, at the working resolution of the signals it belongs to.
+        vr.restirConfidence   = std::make_shared<VKTexture>(diW, diH, TextureFormat::R16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+        vr.restirGiConfidence = std::make_shared<VKTexture>(giW, giH, TextureFormat::R16F, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+
+        const bool guides = NeedsDenoiseGuides();
+        const u32  guideW = guides ? rtW : 1u, guideH = guides ? rtH : 1u;
+        vr.denoiseGuidesCached  = guides ? 1u : 0u;
+        vr.guideViewZ           = std::make_shared<VKTexture>(guideW, guideH, TextureFormat::R32_Float, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+        vr.guideNormalRoughness = std::make_shared<VKTexture>(guideW, guideH, TextureFormat::RGB10A2_Unorm, 1, 0u, 1, VK_IMAGE_USAGE_STORAGE_BIT);
 
         // Path-traced reference mode. ptAccum = viewport-sized RGBA32F STORAGE: the in-place fp32
         // progressive running mean, kept GENERAL, only ever touched by the PT megakernel (read-before-write
@@ -616,6 +625,10 @@ namespace Luth
             name(vr.restirDI, "RestirDI");
             name(vr.restirDISpec, "RestirDISpec");
             name(vr.restirGiDI, "RestirGiDI");
+            name(vr.restirConfidence, "RestirConfidence");
+            name(vr.restirGiConfidence, "RestirGiConfidence");
+            name(vr.guideViewZ, "GuideViewZ");
+            name(vr.guideNormalRoughness, "GuideNormalRoughness");
             name(vr.ptAccum, "PtAccum");
             name(vr.ptColor, "PtColor");
             name(vr.reflRadiance, "ReflRadiance");
@@ -801,6 +814,10 @@ namespace Luth
         vr.restirDI.reset();
         vr.restirDISpec.reset();
         vr.restirGiDI.reset();
+        vr.restirConfidence.reset();
+        vr.restirGiConfidence.reset();
+        vr.guideViewZ.reset();
+        vr.guideNormalRoughness.reset();
         vr.svgfDenoised.reset();
         for (u32 i = 0; i < 2; ++i)
         {

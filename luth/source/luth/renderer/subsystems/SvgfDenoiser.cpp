@@ -16,7 +16,7 @@ namespace Luth
         // gbufferScale/dispatchW/dispatchH let a channel run at a working resolution below the full
         // G-buffer (half-res GI). scale==1 + dispatch==full is the identity path for full-res channels.
         // Mirrors svgf_reproject.slang's push_constant (7 floats + 3 ints + 1 uint = 44 B); the spec variant
-        // shares the layout (confidenceScale unused there - its input alpha is hitDist).
+        // shares the layout (confidenceScale unused there: a traced reflection has no reservoir).
         struct SvgfReprojectPC {
             f32 alphaColor;
             f32 alphaMoments;
@@ -56,23 +56,22 @@ namespace Luth
         };
         static_assert(sizeof(SvgfAtrousPC) == 36, "SvgfAtrousPC must match svgf_atrous.slang push_constant");
 
-        // Channel-selected pointers into ViewResources: DI uses the svgf* fields, GI the svgfGi*
-        // (flat parallel set, mirroring the S0 restirDI/restirGiDI split). All array fields are
-        // length-2; denoised/noisy are single. Resolved once per method; cheap pointer fixups.
-        struct ChannelRefs {
+        // The signal's fields in ViewResources (four flat parallel sets). Array fields are length 2, the rest single.
+        struct SignalRefs {
             std::shared_ptr<Texture>* colorHist;   // [2]
             std::shared_ptr<Texture>* moments;     // [2]
             std::shared_ptr<Texture>* geom;        // [2]
             std::shared_ptr<Texture>* atrous;      // [2]
             std::shared_ptr<Texture>* denoised;    // single
-            std::shared_ptr<Texture>* noisy;       // single: restirDI / restirGiDI (denoiser input)
+            std::shared_ptr<Texture>* noisy;       // single: the signal's radiance + hitDist image
+            std::shared_ptr<Texture>* confidence;  // single, null for a signal without reservoirs
             VkDescriptorSet*          passthroughSet;
             VkDescriptorSet*          reprojectSet; // [2]
             VkDescriptorSet*          momentsSet;   // [2]
             VkDescriptorSet*          atrousSet;    // [2]
         };
-        ChannelRefs Resolve(DenoiserChannel ch, ViewResources& vr) {
-            if (ch == DenoiserChannel::Reflections)
+        SignalRefs Resolve(DenoiseSignalId id, ViewResources& vr) {
+            if (id == DenoiseSignalId::IndirectSpecular)
             {
                 // Half-res reflections: a-trous final + passthrough write svgfSpecHalf (a bilateral upscale
                 // resolves it into the full svgfSpecDenoised). Detect from the history extent vs the full
@@ -81,21 +80,21 @@ namespace Luth
                     && std::static_pointer_cast<VKTexture>(vr.svgfSpecColorHist[0])->GetWidth()
                        < std::static_pointer_cast<VKTexture>(vr.svgfSpecDenoised)->GetWidth();
                 return { vr.svgfSpecColorHist, vr.svgfSpecMoments, vr.svgfSpecGeom, vr.svgfSpecAtrous,
-                         specHalf ? &vr.svgfSpecHalf : &vr.svgfSpecDenoised, &vr.reflRadiance,
+                         specHalf ? &vr.svgfSpecHalf : &vr.svgfSpecDenoised, &vr.reflRadiance, nullptr,
                          &vr.svgfSpecPassthroughDescSet, vr.svgfSpecReprojectDescSet,
                          vr.svgfSpecMomentsDescSet, vr.svgfSpecAtrousDescSet };
             }
-            if (ch == DenoiserChannel::DiSpecular)
+            if (id == DenoiseSignalId::DirectSpecular)
             {
                 const bool diSpecHalf = vr.svgfDiSpecHalf && vr.svgfDiSpecColorHist[0] && vr.svgfDiSpecDenoised
                     && std::static_pointer_cast<VKTexture>(vr.svgfDiSpecColorHist[0])->GetWidth()
                        < std::static_pointer_cast<VKTexture>(vr.svgfDiSpecDenoised)->GetWidth();
                 return { vr.svgfDiSpecColorHist, vr.svgfDiSpecMoments, vr.svgfDiSpecGeom, vr.svgfDiSpecAtrous,
-                         diSpecHalf ? &vr.svgfDiSpecHalf : &vr.svgfDiSpecDenoised, &vr.restirDISpec,
+                         diSpecHalf ? &vr.svgfDiSpecHalf : &vr.svgfDiSpecDenoised, &vr.restirDISpec, &vr.restirConfidence,
                          &vr.svgfDiSpecPassthroughDescSet, vr.svgfDiSpecReprojectDescSet,
                          vr.svgfDiSpecMomentsDescSet, vr.svgfDiSpecAtrousDescSet };
             }
-            if (ch == DenoiserChannel::Gi)
+            if (id == DenoiseSignalId::IndirectDiffuse)
             {
                 // Half-res GI: the chain runs below full res, so the a-trous final + passthrough write the
                 // half svgfGiHalf (a bilateral upscale resolves it into the full svgfGiDenoised). Detect
@@ -104,7 +103,7 @@ namespace Luth
                     && std::static_pointer_cast<VKTexture>(vr.svgfGiColorHist[0])->GetWidth()
                        < std::static_pointer_cast<VKTexture>(vr.svgfGiDenoised)->GetWidth();
                 return { vr.svgfGiColorHist, vr.svgfGiMoments, vr.svgfGiGeom, vr.svgfGiAtrous,
-                         giHalf ? &vr.svgfGiHalf : &vr.svgfGiDenoised, &vr.restirGiDI,
+                         giHalf ? &vr.svgfGiHalf : &vr.svgfGiDenoised, &vr.restirGiDI, &vr.restirGiConfidence,
                          &vr.svgfGiPassthroughDescSet, vr.svgfGiReprojectDescSet,
                          vr.svgfGiMomentsDescSet, vr.svgfGiAtrousDescSet };
             }
@@ -112,34 +111,48 @@ namespace Luth
                 && std::static_pointer_cast<VKTexture>(vr.svgfColorHist[0])->GetWidth()
                    < std::static_pointer_cast<VKTexture>(vr.svgfDenoised)->GetWidth();
             return { vr.svgfColorHist, vr.svgfMoments, vr.svgfGeom, vr.svgfAtrous,
-                     diHalf ? &vr.svgfDiHalf : &vr.svgfDenoised, &vr.restirDI,
+                     diHalf ? &vr.svgfDiHalf : &vr.svgfDenoised, &vr.restirDI, &vr.restirConfidence,
                      &vr.svgfPassthroughDescSet, vr.svgfReprojectDescSet,
                      vr.svgfMomentsDescSet, vr.svgfAtrousDescSet };
         }
+
+        enum PassIndex { k_Reproject, k_Moments, k_Atrous, k_Passthrough };
+        const char* PassName(DenoiseSignalId id, PassIndex pass)
+        {
+            static const char* names[][4] = {
+                { "SvgfReproject",       "SvgfMoments",       "SvgfAtrous",       "SvgfPassthrough" },
+                { "SvgfDiSpecReproject", "SvgfDiSpecMoments", "SvgfDiSpecAtrous", "SvgfDiSpecPassthrough" },
+                { "SvgfGiReproject",     "SvgfGiMoments",     "SvgfGiAtrous",     "SvgfGiPassthrough" },
+                { "SvgfSpecReproject",   "SvgfSpecMoments",   "SvgfSpecAtrous",   "SvgfSpecPassthrough" },
+            };
+            static_assert(std::size(names) == static_cast<size_t>(DenoiseSignalId::Count));
+            return names[static_cast<size_t>(id)][pass];
+        }
+
+        HistoryChannel ChannelOf(DenoiseSignalId id)
+        {
+            switch (id)
+            {
+                case DenoiseSignalId::DirectSpecular:   return HistoryChannel::SvgfDiSpec;
+                case DenoiseSignalId::IndirectDiffuse:  return HistoryChannel::SvgfGi;
+                case DenoiseSignalId::IndirectSpecular: return HistoryChannel::SvgfRefl;
+                default:                                return HistoryChannel::SvgfDi;
+            }
+        }
+
+        constexpr const char* k_ReprojectShaders[2] = { "svgf_reproject.slang", "svgf_spec_reproject.slang" };
     }
 
-    const SvgfSettings& SvgfDenoiser::Settings() const
+    const SvgfSettings& SvgfDenoiser::Settings(DenoiseSignalId id) const
     {
         auto& sys = m_Pipeline->GetSystem();
-        if (m_Channel == DenoiserChannel::Reflections) return sys.GetSvgfSpecSettings();
-        if (m_Channel == DenoiserChannel::DiSpecular)  return sys.GetSvgfDiSpecSettings();
-        return m_Channel == DenoiserChannel::Gi ? sys.GetSvgfGiSettings() : sys.GetSvgfSettings();
-    }
-
-    const char* SvgfDenoiser::PassName(int which) const
-    {
-        static const char* di[] = { "SvgfReproject", "SvgfMoments", "SvgfAtrous", "SvgfPassthrough" };
-        static const char* gi[] = { "SvgfGiReproject", "SvgfGiMoments", "SvgfGiAtrous", "SvgfGiPassthrough" };
-        static const char* sp[] = { "SvgfSpecReproject", "SvgfSpecMoments", "SvgfSpecAtrous", "SvgfSpecPassthrough" };
-        static const char* ds[] = { "SvgfDiSpecReproject", "SvgfDiSpecMoments", "SvgfDiSpecAtrous", "SvgfDiSpecPassthrough" };
-        if (m_Channel == DenoiserChannel::Reflections) return sp[which];
-        if (m_Channel == DenoiserChannel::DiSpecular)  return ds[which];
-        return (m_Channel == DenoiserChannel::Gi ? gi : di)[which];
-    }
-
-    bool SvgfDenoiser::IsEnabled() const
-    {
-        return m_Pipeline && Settings().enabled && m_Pipeline->ViewFull();
+        switch (id)
+        {
+            case DenoiseSignalId::DirectSpecular:   return sys.GetSvgfDiSpecSettings();
+            case DenoiseSignalId::IndirectDiffuse:  return sys.GetSvgfGiSettings();
+            case DenoiseSignalId::IndirectSpecular: return sys.GetSvgfSpecSettings();
+            default:                                return sys.GetSvgfSettings();
+        }
     }
 
     void SvgfDenoiser::Init(RenderPipeline& pipeline)
@@ -176,22 +189,22 @@ namespace Luth
 
         // Reproject set (pass-local): b0-b3 current-frame samplers (DI, depth, normal, motion);
         // b4-b6 prev history storage (color+variance, moments+histLen, geom); b7-b9 curr history
-        // storage; b10 slim matID sampler (motion variant's material history gate; the spec variant's
-        // shader leaves it undeclared). History stays GENERAL (storage), so no UAB / per-frame rewrite;
+        // storage; b10 slim matID sampler and b11 reservoir confidence (the motion variant's history gate and
+        // cap; the spec variant's shader declares neither). History stays GENERAL (storage), so no UAB / per-frame rewrite;
         // the two sets are pre-built per parity and bound by the view's render parity. The denoised output moved to
         // the a-trous final level, so the reproject no longer binds it.
         {
-            VkDescriptorSetLayoutBinding b[11]{};
-            for (u32 i = 0; i < 11; ++i)
+            VkDescriptorSetLayoutBinding b[12]{};
+            for (u32 i = 0; i < 12; ++i)
             {
                 b[i].binding         = i;
                 b[i].descriptorCount = 1;
                 b[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-                b[i].descriptorType  = (i < 4 || i == 10) ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                b[i].descriptorType  = (i < 4 || i >= 10) ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                                                           : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             }
             VkDescriptorSetLayoutCreateInfo ci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            ci.bindingCount = 11; ci.pBindings = b;
+            ci.bindingCount = 12; ci.pBindings = b;
             vkCreateDescriptorSetLayout(device, &ci, nullptr, &m_ReprojectLayout);
         }
 
@@ -235,45 +248,41 @@ namespace Luth
             vkCreateDescriptorSetLayout(device, &ci, nullptr, &m_AtrousLayout);
         }
 
-        // Reflections denoises a specular signal -> a SPECULAR reproject variant (hit-distance virtual
-        // reprojection); same layout/pcRange as the diffuse reproject. Moments/a-trous/passthrough shared.
-        const char* reprojShader = (m_Channel == DenoiserChannel::Reflections)
-            ? "shaders/svgf_spec_reproject.slang" : "shaders/svgf_reproject.slang";
-        if (auto sh = ShaderLibrary::LoadEngine("shaders/svgf_passthrough.slang"))
-            m_PassthroughSpv = sh->GetSpirV();
-        if (auto sh = ShaderLibrary::LoadEngine(reprojShader))
-            m_ReprojectSpv = sh->GetSpirV();
-        if (auto sh = ShaderLibrary::LoadEngine("shaders/svgf_moments.slang"))
-            m_MomentsSpv = sh->GetSpirV();
-        if (auto sh = ShaderLibrary::LoadEngine("shaders/svgf_atrous.slang"))
-            m_AtrousSpv = sh->GetSpirV();
-        if (m_PassthroughSpv.empty() || m_ReprojectSpv.empty() || m_MomentsSpv.empty() || m_AtrousSpv.empty())
+        for (const char* name : { "svgf_passthrough.slang", k_ReprojectShaders[0], k_ReprojectShaders[1],
+                                  "svgf_moments.slang", "svgf_atrous.slang" })
         {
-            LH_LOG(Renderer, error, "SvgfDenoiser: failed to load svgf_passthrough/reproject/moments/atrous.comp SPIR-V");
-            return;
+            auto sh = ShaderLibrary::LoadEngine(std::string("shaders/") + name);
+            if (sh && !sh->GetSpirV().empty()) BuildPipeline(name, sh->GetSpirV());
+            else LH_LOG(Renderer, error, "SvgfDenoiser: failed to load {} SPIR-V", name);
         }
+    }
 
-        const std::vector<VkDescriptorSetLayout> passLayouts = { m_PassLayout };
-        m_PassthroughPipeline = std::make_unique<VKComputePipeline>(
-            m_PassthroughSpv, passLayouts, std::vector<VkPushConstantRange>{});
+    bool SvgfDenoiser::BuildPipeline(const std::string& name, const std::vector<u32>& spv)
+    {
+        std::unique_ptr<VKComputePipeline>* slot = nullptr;
+        VkDescriptorSetLayout passLayout = VK_NULL_HANDLE;
+        u32 pcSize = 0;
+        if (name == "svgf_passthrough.slang")   { slot = &m_PassthroughPipeline;  passLayout = m_PassLayout; }
+        else if (name == k_ReprojectShaders[0]) { slot = &m_ReprojectPipeline[0]; passLayout = m_ReprojectLayout; pcSize = sizeof(SvgfReprojectPC); }
+        else if (name == k_ReprojectShaders[1]) { slot = &m_ReprojectPipeline[1]; passLayout = m_ReprojectLayout; pcSize = sizeof(SvgfReprojectPC); }
+        else if (name == "svgf_moments.slang")  { slot = &m_MomentsPipeline;      passLayout = m_MomentsLayout;   pcSize = sizeof(SvgfMomentsPC); }
+        else if (name == "svgf_atrous.slang")   { slot = &m_AtrousPipeline;       passLayout = m_AtrousLayout;    pcSize = sizeof(SvgfAtrousPC); }
+        if (!slot || passLayout == VK_NULL_HANDLE) return false;
 
-        VkDescriptorSetLayout globalLayout = m_Pipeline->GetGlobal().GetSetLayout();
+        // An in-flight frame may still bind the old pipeline.
+        if (*slot) VulkanContext::Get().PushDeletion([p = slot->release()]() { delete p; });
 
-        // Reproject binds Set 0 (global UBO: nearZ/farZ/viewportSize) + the pass-local set.
-        const std::vector<VkDescriptorSetLayout> reprojLayouts = { globalLayout, m_ReprojectLayout };
-        VkPushConstantRange reprojPc{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfReprojectPC) };
-        m_ReprojectPipeline = std::make_unique<VKComputePipeline>(
-            m_ReprojectSpv, reprojLayouts, std::vector<VkPushConstantRange>{ reprojPc });
-
-        const std::vector<VkDescriptorSetLayout> momentsLayouts = { globalLayout, m_MomentsLayout };
-        VkPushConstantRange momentsPc{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfMomentsPC) };
-        m_MomentsPipeline = std::make_unique<VKComputePipeline>(
-            m_MomentsSpv, momentsLayouts, std::vector<VkPushConstantRange>{ momentsPc });
-
-        const std::vector<VkDescriptorSetLayout> atrousLayouts = { globalLayout, m_AtrousLayout };
-        VkPushConstantRange atrousPc{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfAtrousPC) };
-        m_AtrousPipeline = std::make_unique<VKComputePipeline>(
-            m_AtrousSpv, atrousLayouts, std::vector<VkPushConstantRange>{ atrousPc });
+        // The passthrough reads no globals; the rest bind Set 0 (nearZ/farZ, viewportSize) ahead of the pass-local set.
+        std::vector<VkDescriptorSetLayout> layouts;
+        std::vector<VkPushConstantRange>   ranges;
+        if (pcSize > 0)
+        {
+            layouts.push_back(m_Pipeline->GetGlobal().GetSetLayout());
+            ranges.push_back({ VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize });
+        }
+        layouts.push_back(passLayout);
+        *slot = std::make_unique<VKComputePipeline>(spv, layouts, ranges);
+        return true;
     }
 
     void SvgfDenoiser::Shutdown()
@@ -281,7 +290,7 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         VkDevice device = VulkanContext::Get().GetDevice();
         m_PassthroughPipeline.reset();
-        m_ReprojectPipeline.reset();
+        for (auto& p : m_ReprojectPipeline) p.reset();
         m_MomentsPipeline.reset();
         m_AtrousPipeline.reset();
         if (m_Sampler)        vkDestroySampler(device, m_Sampler, nullptr);
@@ -290,83 +299,38 @@ namespace Luth
         if (m_ReprojectLayout) vkDestroyDescriptorSetLayout(device, m_ReprojectLayout, nullptr);
         if (m_MomentsLayout)   vkDestroyDescriptorSetLayout(device, m_MomentsLayout, nullptr);
         if (m_AtrousLayout)    vkDestroyDescriptorSetLayout(device, m_AtrousLayout, nullptr);
-        m_Sampler        = VK_NULL_HANDLE;
+        m_Sampler         = VK_NULL_HANDLE;
+        m_NearestSampler  = VK_NULL_HANDLE;
         m_PassLayout      = VK_NULL_HANDLE;
         m_ReprojectLayout = VK_NULL_HANDLE;
         m_MomentsLayout   = VK_NULL_HANDLE;
         m_AtrousLayout    = VK_NULL_HANDLE;
-        m_PassthroughSpv.clear();
-        m_ReprojectSpv.clear();
-        m_MomentsSpv.clear();
-        m_AtrousSpv.clear();
         m_Pipeline = nullptr;
     }
 
     bool SvgfDenoiser::OnShaderReloaded(const std::string& name, const std::vector<u32>& spv)
     {
         LH_PROFILE_FUNCTION();
-        if (!m_Pipeline) return false;
-
-        // Defer the old pipeline's destruction; an in-flight frame may still bind it. PushDeletion
-        // drains it MAX_FRAMES_IN_FLIGHT frames later (no vkDeviceWaitIdle).
-        if (name == "svgf_passthrough.slang" && m_PassLayout != VK_NULL_HANDLE)
-        {
-            if (m_PassthroughPipeline)
-                VulkanContext::Get().PushDeletion([p = m_PassthroughPipeline.release()]() { delete p; });
-            m_PassthroughSpv = spv;
-            const std::vector<VkDescriptorSetLayout> layouts = { m_PassLayout };
-            m_PassthroughPipeline = std::make_unique<VKComputePipeline>(
-                m_PassthroughSpv, layouts, std::vector<VkPushConstantRange>{});
-            return true;
-        }
-        const char* myReproj = (m_Channel == DenoiserChannel::Reflections)
-            ? "svgf_spec_reproject.slang" : "svgf_reproject.slang";
-        if (name == myReproj && m_ReprojectLayout != VK_NULL_HANDLE)
-        {
-            if (m_ReprojectPipeline)
-                VulkanContext::Get().PushDeletion([p = m_ReprojectPipeline.release()]() { delete p; });
-            m_ReprojectSpv = spv;
-            const std::vector<VkDescriptorSetLayout> layouts = {
-                m_Pipeline->GetGlobal().GetSetLayout(), m_ReprojectLayout };
-            VkPushConstantRange pcRange{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfReprojectPC) };
-            m_ReprojectPipeline = std::make_unique<VKComputePipeline>(
-                m_ReprojectSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
-            return true;
-        }
-        if (name == "svgf_moments.slang" && m_MomentsLayout != VK_NULL_HANDLE)
-        {
-            if (m_MomentsPipeline)
-                VulkanContext::Get().PushDeletion([p = m_MomentsPipeline.release()]() { delete p; });
-            m_MomentsSpv = spv;
-            const std::vector<VkDescriptorSetLayout> layouts = {
-                m_Pipeline->GetGlobal().GetSetLayout(), m_MomentsLayout };
-            VkPushConstantRange pcRange{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfMomentsPC) };
-            m_MomentsPipeline = std::make_unique<VKComputePipeline>(
-                m_MomentsSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
-            return true;
-        }
-        if (name == "svgf_atrous.slang" && m_AtrousLayout != VK_NULL_HANDLE)
-        {
-            if (m_AtrousPipeline)
-                VulkanContext::Get().PushDeletion([p = m_AtrousPipeline.release()]() { delete p; });
-            m_AtrousSpv = spv;
-            const std::vector<VkDescriptorSetLayout> layouts = {
-                m_Pipeline->GetGlobal().GetSetLayout(), m_AtrousLayout };
-            VkPushConstantRange pcRange{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfAtrousPC) };
-            m_AtrousPipeline = std::make_unique<VKComputePipeline>(
-                m_AtrousSpv, layouts, std::vector<VkPushConstantRange>{ pcRange });
-            return true;
-        }
-        return false;
+        return m_Pipeline && BuildPipeline(name, spv);
     }
 
     void SvgfDenoiser::AllocateViewSets(ViewResources& vr)
     {
+        for (DenoiseSignalId id : m_Signals) AllocateSignalSets(id, vr);
+    }
+
+    void SvgfDenoiser::WriteView(ViewResources& vr, FrameTargets& targets)
+    {
+        for (DenoiseSignalId id : m_Signals) WriteSignalView(id, vr, targets);
+    }
+
+    void SvgfDenoiser::AllocateSignalSets(DenoiseSignalId id, ViewResources& vr)
+    {
         LH_PROFILE_FUNCTION();
         if (vr.descPool == VK_NULL_HANDLE) return;
         VkDevice device = VulkanContext::Get().GetDevice();
-        ChannelRefs c = Resolve(m_Channel, vr);
-        const std::string pfx = (m_Channel == DenoiserChannel::Gi) ? "View.SvgfGi" : "View.Svgf";
+        SignalRefs c = Resolve(id, vr);
+        auto setName = [id](PassIndex pass, const char* suffix) { return std::string("View.") + PassName(id, pass) + suffix; };
 
         if (m_PassLayout != VK_NULL_HANDLE)
         {
@@ -377,7 +341,7 @@ namespace Luth
                 LH_LOG(Renderer, error, "SvgfDenoiser: passthrough set alloc failed; bump view pool sizes");
                 *c.passthroughSet = VK_NULL_HANDLE;
             }
-            else VulkanContext::SetDebugName(*c.passthroughSet, (pfx + "Passthrough").c_str());
+            else VulkanContext::SetDebugName(*c.passthroughSet, setName(k_Passthrough, "").c_str());
         }
 
         if (m_ReprojectLayout != VK_NULL_HANDLE)
@@ -392,8 +356,8 @@ namespace Luth
             }
             else
             {
-                VulkanContext::SetDebugName(c.reprojectSet[0], (pfx + "Reproject0").c_str());
-                VulkanContext::SetDebugName(c.reprojectSet[1], (pfx + "Reproject1").c_str());
+                VulkanContext::SetDebugName(c.reprojectSet[0], setName(k_Reproject, "0").c_str());
+                VulkanContext::SetDebugName(c.reprojectSet[1], setName(k_Reproject, "1").c_str());
             }
         }
 
@@ -409,8 +373,8 @@ namespace Luth
             }
             else
             {
-                VulkanContext::SetDebugName(c.momentsSet[0], (pfx + "Moments0").c_str());
-                VulkanContext::SetDebugName(c.momentsSet[1], (pfx + "Moments1").c_str());
+                VulkanContext::SetDebugName(c.momentsSet[0], setName(k_Moments, "0").c_str());
+                VulkanContext::SetDebugName(c.momentsSet[1], setName(k_Moments, "1").c_str());
             }
         }
 
@@ -426,17 +390,17 @@ namespace Luth
             }
             else
             {
-                VulkanContext::SetDebugName(c.atrousSet[0], (pfx + "Atrous0").c_str());
-                VulkanContext::SetDebugName(c.atrousSet[1], (pfx + "Atrous1").c_str());
+                VulkanContext::SetDebugName(c.atrousSet[0], setName(k_Atrous, "0").c_str());
+                VulkanContext::SetDebugName(c.atrousSet[1], setName(k_Atrous, "1").c_str());
             }
         }
     }
 
-    void SvgfDenoiser::WriteView(ViewResources& vr, FrameTargets& targets)
+    void SvgfDenoiser::WriteSignalView(DenoiseSignalId id, ViewResources& vr, FrameTargets& targets)
     {
         LH_PROFILE_FUNCTION();
         VkDevice device = VulkanContext::Get().GetDevice();
-        ChannelRefs c = Resolve(m_Channel, vr);
+        SignalRefs c = Resolve(id, vr);
         auto viewOf = [](const std::shared_ptr<Texture>& t) {
             return std::static_pointer_cast<VKTexture>(t)->GetImageView();
         };
@@ -459,14 +423,16 @@ namespace Luth
         // Reproject sets: pre-build both parities (set[p] reads prev = [p^1], writes curr = [p]).
         // Reproject b3: DI/GI bind slim MOTION; the specular variant binds slim ROUGHNESS (it computes
         // the reflection's own motion internally via hit-distance virtual reprojection). b10 slim matID
-        // is written for every channel (layout parity); only the motion variant's shader reads it.
-        const std::shared_ptr<Texture> b3Tex = (m_Channel == DenoiserChannel::Reflections)
+        // is written for every signal (layout parity), b11 confidence only where the signal has one: the motion
+        // variant's shader alone reads them.
+        const std::shared_ptr<Texture> b3Tex = (id == DenoiseSignalId::IndirectSpecular)
             ? targets.GetSlimRoughness() : targets.GetSlimMotion();
         if (c.reprojectSet[0] != VK_NULL_HANDLE && *c.noisy
             && c.colorHist[0] && c.moments[0] && c.geom[0]
             && targets.GetSceneDepth() && targets.GetSlimNormal() && b3Tex
-            && targets.GetSlimMaterialID())
+            && targets.GetSlimMaterialID() && (!c.confidence || *c.confidence))
         {
+            const u32 bindings = c.confidence ? 12u : 11u;
             const VkImageView depthV  = viewOf(targets.GetSceneDepth());
             const VkImageView normalV = viewOf(targets.GetSlimNormal());
             const VkImageView motionV = viewOf(b3Tex);
@@ -476,7 +442,7 @@ namespace Luth
             for (u32 p = 0; p < 2; ++p)
             {
                 const u32 q = p ^ 1u;  // prev parity
-                VkDescriptorImageInfo info[11]{};
+                VkDescriptorImageInfo info[12]{};
                 info[0]  = { m_Sampler, diV,     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                 info[1]  = { m_Sampler, depthV,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                 info[2]  = { m_Sampler, normalV, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -488,19 +454,20 @@ namespace Luth
                 info[8]  = { VK_NULL_HANDLE, viewOf(c.moments[p]),   VK_IMAGE_LAYOUT_GENERAL };
                 info[9]  = { VK_NULL_HANDLE, viewOf(c.geom[p]),      VK_IMAGE_LAYOUT_GENERAL };
                 info[10] = { m_NearestSampler, matIdV,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                if (c.confidence) info[11] = { m_Sampler, viewOf(*c.confidence), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-                VkWriteDescriptorSet w[11]{};
-                for (u32 i = 0; i < 11; ++i)
+                VkWriteDescriptorSet w[12]{};
+                for (u32 i = 0; i < bindings; ++i)
                 {
                     w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
                     w[i].dstSet          = c.reprojectSet[p];
                     w[i].dstBinding      = i;
-                    w[i].descriptorType  = (i < 4 || i == 10) ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                    w[i].descriptorType  = (i < 4 || i >= 10) ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                                                               : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                     w[i].descriptorCount = 1;
                     w[i].pImageInfo      = &info[i];
                 }
-                vkUpdateDescriptorSets(device, 11, w, 0, nullptr);
+                vkUpdateDescriptorSets(device, bindings, w, 0, nullptr);
             }
         }
 
@@ -580,44 +547,50 @@ namespace Luth
         }
     }
 
-    RG::ResourceHandle SvgfDenoiser::AddPasses(RG::RenderGraph& rg, const DenoiseInputs& in)
+    DenoiseOutputs SvgfDenoiser::AddPasses(RG::RenderGraph& rg, const DenoiseInputs& in)
+    {
+        DenoiseOutputs out;
+        for (const DenoiseSignal& signal : in.signals) out[signal.id] = AddSignal(rg, in.guides, signal);
+        return out;
+    }
+
+    RG::ResourceHandle SvgfDenoiser::AddSignal(RG::RenderGraph& rg, const DenoiseGuides& guides, const DenoiseSignal& signal)
     {
         LH_PROFILE_FUNCTION();
-        // Invalid input -> ReSTIR produced no DI this frame; return invalid so the GeometryPass skips
-        // the read and pbr.frag runs its own light loop.
-        if (!in.di.IsValid()) return {};
+        if (!signal.radianceHitDist.IsValid()) return {};
 
         ViewResources* vr = m_Pipeline ? m_Pipeline->GetCurrentViewResources() : nullptr;
         if (!vr) return {};
-        ChannelRefs c = Resolve(m_Channel, *vr);
+        SignalRefs c = Resolve(signal.id, *vr);
         if (!*c.denoised) return {};
 
-        const bool enabled = Settings().enabled;
-        const bool chainReady = m_ReprojectPipeline && m_MomentsPipeline && m_AtrousPipeline
+        const bool chainReady = m_ReprojectPipeline[ReprojectVariant(signal.id)] && m_MomentsPipeline && m_AtrousPipeline
             && c.reprojectSet[0] != VK_NULL_HANDLE
             && c.momentsSet[0] != VK_NULL_HANDLE
             && c.atrousSet[0] != VK_NULL_HANDLE
             && c.colorHist[0] && c.moments[0] && c.atrous[0] && c.atrous[1];
-        if (enabled && chainReady)
-            return AddDenoiseChain(rg, in);
+        if (Settings(signal.id).enabled && chainReady)
+            return AddDenoiseChain(rg, guides, signal);
         if (m_PassthroughPipeline && *c.passthroughSet != VK_NULL_HANDLE)
-            return AddPassthroughPass(rg, in);
+            return AddPassthroughPass(rg, signal);
         return {};
     }
 
-    RG::ResourceHandle SvgfDenoiser::AddDenoiseChain(RG::RenderGraph& rg, const DenoiseInputs& in)
+    RG::ResourceHandle SvgfDenoiser::AddDenoiseChain(RG::RenderGraph& rg, const DenoiseGuides& guides,
+                                                     const DenoiseSignal& signal)
     {
         LH_PROFILE_FUNCTION();
-        const SvgfSettings& s = Settings();
+        const DenoiseSignalId id = signal.id;
+        const SvgfSettings&   s  = Settings(id);
 
-        // Working resolution = the channel's history-texture extent. Half-res GI runs the whole chain
+        // Working resolution = the signal's history-texture extent. Half-res GI runs the whole chain
         // below the full G-buffer; full-res channels keep chW/chH == full -> scale 1 (identity remap).
         ViewResources* vrTop = m_Pipeline ? m_Pipeline->GetCurrentViewResources() : nullptr;
         u32 chW = vrTop ? vrTop->width  : 0u;
         u32 chH = vrTop ? vrTop->height : 0u;
         if (vrTop)
         {
-            ChannelRefs cr = Resolve(m_Channel, *vrTop);
+            SignalRefs cr = Resolve(id, *vrTop);
             if (cr.colorHist[0])
             {
                 auto wt = std::static_pointer_cast<VKTexture>(cr.colorHist[0]);
@@ -626,13 +599,6 @@ namespace Luth
             }
         }
         const i32 gbufScale = (vrTop && chW == vrTop->width && chH == vrTop->height) ? 1 : 2;
-
-        // Channel routing: confidence only for the MOTION-variant channels (Di / Gi / DiSpecular) -
-        // the spec variant's input alpha is hitDist, never confidence. Roughness edge-stop only for the
-        // specular channels (Reflections / DiSpecular); zeroing here is structural, not a UI convention.
-        const bool motionVariant = (m_Channel != DenoiserChannel::Reflections);
-        const bool specChannel   = (m_Channel == DenoiserChannel::Reflections
-                                 || m_Channel == DenoiserChannel::DiSpecular);
 
         SvgfReprojectPC rpc{};
         rpc.alphaColor       = s.alphaColor;
@@ -644,11 +610,8 @@ namespace Luth
         rpc.dispatchW        = static_cast<i32>(chW);
         rpc.dispatchH        = static_cast<i32>(chH);
         rpc.antiFireflySigma = s.antiFireflySigma;
-        rpc.confidenceScale  = motionVariant ? s.confidenceScale : 0.0f;
-        const HistoryChannel hc = m_Channel == DenoiserChannel::Gi          ? HistoryChannel::SvgfGi
-                                : m_Channel == DenoiserChannel::Reflections ? HistoryChannel::SvgfRefl
-                                : m_Channel == DenoiserChannel::DiSpecular  ? HistoryChannel::SvgfDiSpec
-                                                                            : HistoryChannel::SvgfDi;
+        rpc.confidenceScale  = signal.confidence.IsValid() ? s.confidenceScale : 0.0f;
+        const HistoryChannel hc = ChannelOf(id);
         rpc.historyValid = vrTop && vrTop->history.Valid(hc) ? 1u : 0u;
         if (vrTop) vrTop->history.Written(hc);
 
@@ -682,25 +645,27 @@ namespace Luth
         // current-frame inputs (DI/depth/normal/motion) come in through the RG; the curr history images
         // are imported here and their handles (hColor/hMom) thread into the moments read.
         struct ReprojData {
-            RG::ResourceHandle di, depth, normal, motion, matId;
+            RG::ResourceHandle noisy, depth, normal, b3, matId, confidence;
             RG::ResourceHandle color, mom;
         };
         RG::ResourceHandle hColor{}, hMom{};
         rg.AddComputePass<ReprojData>(
-            PassName(0),
+            PassName(id, k_Reproject),
             RG::QueueFamily::AsyncCompute,
             [&, this](ReprojData& data, RG::RenderPassBuilder& builder) {
-                data.di = builder.ReadStorageImage(in.di);
-                if (in.depth.IsValid())  data.depth  = builder.ReadStorageImage(in.depth);
-                if (in.normal.IsValid()) data.normal = builder.ReadStorageImage(in.normal);
-                if (in.motion.IsValid()) data.motion = builder.ReadStorageImage(in.motion);
-                // b10 matID is bound for every channel, so it must be declared for every channel too:
+                const RG::ResourceHandle b3 = (id == DenoiseSignalId::IndirectSpecular) ? guides.roughness : guides.motion;
+                data.noisy = builder.ReadStorageImage(signal.radianceHitDist);
+                if (guides.depth.IsValid())      data.depth      = builder.ReadStorageImage(guides.depth);
+                if (guides.normal.IsValid())     data.normal     = builder.ReadStorageImage(guides.normal);
+                if (b3.IsValid())                data.b3         = builder.ReadStorageImage(b3);
+                if (signal.confidence.IsValid()) data.confidence = builder.ReadStorageImage(signal.confidence);
+                // b10 matID is bound for every signal, so it must be declared for every signal too:
                 // the slim pass leaves it COLOR_ATTACHMENT_OPTIMAL and only this read moves it to the
                 // SHADER_READ_ONLY the descriptor claims (VUID 09600).
-                if (in.materialID.IsValid()) data.matId = builder.ReadStorageImage(in.materialID);
+                if (guides.materialID.IsValid()) data.matId = builder.ReadStorageImage(guides.materialID);
 
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
-                ChannelRefs c = Resolve(m_Channel, *vr);
+                SignalRefs c = Resolve(id, *vr);
                 data.color = importTex(c.colorHist[fp], "SvgfColorHistCurr");
                 data.color = builder.WriteStorageImage(data.color);
                 hColor     = data.color;
@@ -708,21 +673,22 @@ namespace Luth
                 data.mom   = builder.WriteStorageImage(data.mom);
                 hMom       = data.mom;
             },
-            [this, rpc](ReprojData&, RG::RenderPassContext& ctx) {
+            [this, rpc, id](ReprojData&, RG::RenderPassContext& ctx) {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 ViewResources*  vr  = m_Pipeline->GetCurrentViewResources();
                 if (!vr) return;
-                ChannelRefs c = Resolve(m_Channel, *vr);
+                SignalRefs c = Resolve(id, *vr);
                 const u32 fa = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
                 const u32 parity = vr->history.Parity();
                 const u32 sl     = fa % MAX_FRAMES_IN_FLIGHT;
                 if (c.reprojectSet[parity] == VK_NULL_HANDLE) return;
 
-                m_ReprojectPipeline->Bind(cmd);
+                VKComputePipeline& pipeline = *m_ReprojectPipeline[ReprojectVariant(id)];
+                pipeline.Bind(cmd);
                 VkDescriptorSet sets[2] = { vr->globalDescriptorSet[sl], c.reprojectSet[parity] };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                    m_ReprojectPipeline->GetLayout(), 0, 2, sets, 0, nullptr);
-                vkCmdPushConstants(cmd, m_ReprojectPipeline->GetLayout(),
+                    pipeline.GetLayout(), 0, 2, sets, 0, nullptr);
+                vkCmdPushConstants(cmd, pipeline.GetLayout(),
                     VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SvgfReprojectPC), &rpc);
 
                 const u32 gx = (static_cast<u32>(rpc.dispatchW) + 7) / 8;
@@ -738,7 +704,7 @@ namespace Luth
         };
         RG::ResourceHandle hA0{};
         rg.AddComputePass<MomentsData>(
-            PassName(1),
+            PassName(id, k_Moments),
             RG::QueueFamily::AsyncCompute,
             [&, this](MomentsData& data, RG::RenderPassBuilder& builder) {
                 // GENERAL-preserving reads: colorHist/moments are STORAGE images (imageLoad in the
@@ -748,16 +714,16 @@ namespace Luth
                 data.mom   = builder.ReadStorageImageGeneral(hMom);
 
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
-                ChannelRefs c = Resolve(m_Channel, *vr);
+                SignalRefs c = Resolve(id, *vr);
                 data.out = importTex(c.atrous[0], "SvgfAtrous0");
                 data.out = builder.WriteStorageImage(data.out);
                 hA0      = data.out;
             },
-            [this, mpc](MomentsData&, RG::RenderPassContext& ctx) {
+            [this, mpc, id](MomentsData&, RG::RenderPassContext& ctx) {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 ViewResources*  vr  = m_Pipeline->GetCurrentViewResources();
                 if (!vr) return;
-                ChannelRefs c = Resolve(m_Channel, *vr);
+                SignalRefs c = Resolve(id, *vr);
                 const u32 fa = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
                 const u32 parity = vr->history.Parity();
                 const u32 sl     = fa % MAX_FRAMES_IN_FLIGHT;
@@ -797,22 +763,22 @@ namespace Luth
             apc.gbufferScale = gbufScale;
             apc.dispatchW    = static_cast<i32>(chW);
             apc.dispatchH    = static_cast<i32>(chH);
-            apc.phiRough     = specChannel ? s.phiRough : 0.0f;
+            apc.phiRough     = IsSpecular(id) ? s.phiRough : 0.0f;
 
             struct AtrousData {
                 RG::ResourceHandle in, out, den, rough;
             };
             rg.AddComputePass<AtrousData>(
-                PassName(2),
+                PassName(id, k_Atrous),
                 RG::QueueFamily::AsyncCompute,
                 [&, this](AtrousData& data, RG::RenderPassBuilder& builder) {
                     data.in = builder.ReadStorageImageGeneral(hA[inPar]);  // STORAGE imageLoad; keep GENERAL
-                    // b5 slim roughness is bound for every channel, so every channel declares it: otherwise a
-                    // diffuse channel running before any other roughness reader samples a COLOR_ATTACHMENT image.
-                    if (in.roughness.IsValid()) data.rough = builder.ReadStorageImage(in.roughness);
+                    // b5 slim roughness is bound for every signal, so every signal declares it: otherwise a
+                    // diffuse signal running before any other roughness reader samples a COLOR_ATTACHMENT image.
+                    if (guides.roughness.IsValid()) data.rough = builder.ReadStorageImage(guides.roughness);
 
                     ViewResources* vr = m_Pipeline->GetCurrentViewResources();
-                    ChannelRefs c = Resolve(m_Channel, *vr);
+                    SignalRefs c = Resolve(id, *vr);
                     if (!hA[outPar].IsValid())
                         hA[outPar] = importTex(c.atrous[outPar], "SvgfAtrousAlt");
                     data.out   = builder.WriteStorageImage(hA[outPar]);
@@ -826,11 +792,11 @@ namespace Luth
                     data.den = builder.WriteStorageImage(hDen);
                     hDen     = data.den;
                 },
-                [this, apc, inPar](AtrousData&, RG::RenderPassContext& ctx) {
+                [this, apc, inPar, id](AtrousData&, RG::RenderPassContext& ctx) {
                     VkCommandBuffer cmd = ctx.commandBuffer;
                     ViewResources*  vr  = m_Pipeline->GetCurrentViewResources();
                     if (!vr) return;
-                    ChannelRefs c = Resolve(m_Channel, *vr);
+                    SignalRefs c = Resolve(id, *vr);
                     const u32 sl = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex())
                                  % MAX_FRAMES_IN_FLIGHT;
                     if (c.atrousSet[inPar] == VK_NULL_HANDLE) return;
@@ -851,22 +817,23 @@ namespace Luth
         return hDen;
     }
 
-    RG::ResourceHandle SvgfDenoiser::AddPassthroughPass(RG::RenderGraph& rg, const DenoiseInputs& in)
+    RG::ResourceHandle SvgfDenoiser::AddPassthroughPass(RG::RenderGraph& rg, const DenoiseSignal& signal)
     {
         LH_PROFILE_FUNCTION();
+        const DenoiseSignalId id = signal.id;
         struct PassData {
-            RG::ResourceHandle di;
+            RG::ResourceHandle noisy;
             RG::ResourceHandle out;
         };
         RG::ResourceHandle outHandle{};
         rg.AddComputePass<PassData>(
-            PassName(3),
+            PassName(id, k_Passthrough),
             RG::QueueFamily::AsyncCompute,
             [&, this](PassData& data, RG::RenderPassBuilder& builder) {
-                data.di = builder.ReadStorageImage(in.di);
+                data.noisy = builder.ReadStorageImage(signal.radianceHitDist);
 
                 ViewResources* vr = m_Pipeline->GetCurrentViewResources();
-                ChannelRefs c = Resolve(m_Channel, *vr);
+                SignalRefs c = Resolve(id, *vr);
                 auto outTex = std::static_pointer_cast<VKTexture>(*c.denoised);
                 RG::TextureDesc desc;
                 desc.name   = "SvgfDenoised";
@@ -879,11 +846,11 @@ namespace Luth
                 data.out = builder.WriteStorageImage(data.out);
                 outHandle = data.out;
             },
-            [this](PassData&, RG::RenderPassContext& ctx) {
+            [this, id](PassData&, RG::RenderPassContext& ctx) {
                 VkCommandBuffer cmd = ctx.commandBuffer;
                 ViewResources*  vr  = m_Pipeline->GetCurrentViewResources();
                 if (!vr) return;
-                ChannelRefs c = Resolve(m_Channel, *vr);
+                SignalRefs c = Resolve(id, *vr);
                 if (*c.passthroughSet == VK_NULL_HANDLE) return;
 
                 m_PassthroughPipeline->Bind(cmd);

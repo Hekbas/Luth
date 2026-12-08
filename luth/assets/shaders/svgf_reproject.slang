@@ -13,7 +13,7 @@ import globals;
 import gbuffer_texel;
 import svgf_common;
 
-[[vk::binding(0, 1)]] Sampler2D u_DiIn;          // current noisy demodulated DI (a = reservoir confidence)
+[[vk::binding(0, 1)]] Sampler2D u_DiIn;          // current noisy demodulated radiance (a = hit distance, unused here)
 [[vk::binding(1, 1)]] Sampler2D u_CurrDepth;
 [[vk::binding(2, 1)]] Sampler2D u_CurrNormal;    // slim oct normal
 [[vk::binding(3, 1)]] Sampler2D u_Motion;        // slim NDC motion delta
@@ -24,6 +24,7 @@ import svgf_common;
 [[vk::binding(8, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outMoments;       // curr (mu1, mu2, histLen)
 [[vk::binding(9, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outGeom;          // curr (linearZ, octN.x, octN.y, matID)
 [[vk::binding(10, 1)]] [[vk::image_format("r16ui")]] Sampler2D<uint> u_MatId;  // slim material ID (R16U), history material gate
+[[vk::binding(11, 1)]] Sampler2D u_Confidence;   // reservoir confidence 0..1
 
 struct PC
 {
@@ -36,7 +37,7 @@ struct PC
     int   dispatchW;
     int   dispatchH;
     float antiFireflySigma; // 3x3 neighbourhood mean + k*sigma clamp on the incoming sample; 0 = off
-    float confidenceScale;  // reservoir-confidence (input alpha) history-cap shortening; 0 = off
+    float confidenceScale;  // reservoir-confidence history-cap shortening; 0 = off
     uint  historyValid;     // 0: the view reset this render (ViewHistory); reject every history tap
 };
 [[vk::push_constant]] PC pc;
@@ -75,8 +76,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     // Clamp the HDR signal to f16 range; clamp the luminance so mu2 = lum^2 stays inside f16 (65504).
-    float4 diIn = u_DiIn.Load(int3(pixel, 0));
-    float3 di   = clamp(diIn.rgb, 0.0, 65504.0);
+    float3 di = clamp(u_DiIn.Load(int3(pixel, 0)).rgb, 0.0, 65504.0);
 
     // In-loop anti-firefly (RT Gems ch. 25, spatial form): clamp the incoming sample's luminance to the
     // 3x3 short-mean + k*sigma before the EMA, so one hot sample cannot seed a history-length streak
@@ -149,13 +149,13 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float s = ubo.exposureParams.y;
         pColor *= s; pMom *= float2(s, s * s);
 
-        // Reservoir confidence (producer-written input alpha): low confidence shortens the effective
+        // Reservoir confidence (the shade pass writes it): low confidence shortens the effective
         // history cap so fresh / post-boil reservoirs re-converge in a few frames instead of dragging a
         // full-length EMA. scale 1 = the full lerp(4, cap, conf); 0 = off (cap untouched).
         float effCap = pc.historyCap;
         if (pc.confidenceScale > 0.0)
         {
-            float conf = saturate(diIn.a);
+            float conf = saturate(u_Confidence.Load(int3(pixel, 0)).r);
             effCap = lerp(min(4.0, pc.historyCap), pc.historyCap,
                           saturate(1.0 - (1.0 - conf) * pc.confidenceScale));
         }

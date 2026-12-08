@@ -75,8 +75,9 @@ namespace Luth
         bool  hasCamera = false;
         f32   camEye[3] = {}, camTarget[3] = {}, camFovDeg = 60.0f;
 
-        // --dump <NamedTexture>=<out.hdr>: read back an engine texture (RGBA16F/32F) after the capture frame and
-        // log its per-channel mean, e.g. SvgfSpecMoments0 whose .z is the reflection history length.
+        // --dump <NamedTexture>=<out.hdr|out.bin>: read back an engine texture after the capture frame and log its
+        // per-channel mean, e.g. SvgfSpecMoments0 whose .z is the reflection history length. .bin holds the decoded
+        // texels as they are (u32 w, u32 h, w*h*4 f32); RGBE drops sign, alpha and precision.
         std::vector<std::pair<std::string, std::filesystem::path>> dumps;
 
         // --shade <N>: capture a debug ShadeMode (e.g. a raw GI/DI/reflection channel) as linear HDR.

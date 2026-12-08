@@ -37,7 +37,8 @@ namespace Luth
         // demodulated diffuse (di) + specular (spec) DI image handles consumed by GeometryPass +
         // the SVGF denoisers. No-op handles when disabled / no TLAS. slimMotion feeds temporal
         // reprojection; slimRoughness feeds the combined diffuse+spec RIS target + the specular shade.
-        struct Outputs { RG::ResourceHandle di; RG::ResourceHandle spec; };
+        // confidence: one image, both signals come from the same reservoir.
+        struct Outputs { RG::ResourceHandle di, spec, confidence; };
         Outputs AddPasses(RG::RenderGraph& rg, RG::ResourceHandle sceneDepth, RG::ResourceHandle slimNormal,
                           RG::ResourceHandle slimMotion, RG::ResourceHandle slimRoughness,
                           RG::ResourceHandle slimSpecularF0);   // the shade pass's Fresnel reflectance
