@@ -14,6 +14,16 @@
 
 namespace Luth
 {
+    namespace
+    {
+        struct DebugDrawPC
+        {
+            Mat4 viewProjRel;
+            Vec4 cameraPos;
+        };
+        static_assert(sizeof(DebugDrawPC) == 80, "DebugDrawPC must match debugDraw_vert.slang");
+    }
+
     void DebugDrawSubsystem::Init(RenderPipeline& pipeline)
     {
         LH_PROFILE_FUNCTION();
@@ -43,13 +53,13 @@ namespace Luth
         LH_PROFILE_FUNCTION();
         if (m_VertSpv.empty() || m_FragSpv.empty()) return;
 
-        // No descriptor set: viewProj rides on the push constant; vertex data binds as VBO.
+        // No descriptor set: the camera rides on the push constant; vertex data binds as VBO.
         std::vector<VkDescriptorSetLayout> layouts;
 
         VkPushConstantRange pcRange{};
         pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
         pcRange.offset     = 0;
-        pcRange.size       = sizeof(Mat4);
+        pcRange.size       = sizeof(DebugDrawPC);
 
         // DebugVertex: position (vec3) + colorRGBA (RGBA8 unorm). 16 bytes total.
         VkVertexInputBindingDescription binding{};
@@ -106,7 +116,7 @@ namespace Luth
     RG::ResourceHandle DebugDrawSubsystem::AddDebugDrawPass(RG::RenderGraph& rg, RG::ResourceHandle ldrOutput)
     {
         LH_PROFILE_FUNCTION();
-        if (!m_LinePipeline) return ldrOutput;
+        if (!m_LinePipeline || !m_Pipeline->GetCurrentViewResources()) return ldrOutput;
 
         // Read the lines for the frame the render stage is consuming. Span is valid until
         // BeginGameFrame is called for the same modulo-2 slot; at least two frames out.
@@ -156,9 +166,9 @@ namespace Luth
 
                 // Drawn after the resolve, so without the jitter; UpdateUBO already stored this render's pair.
                 const ViewResources* vr = m_Pipeline->GetCurrentViewResources();
-                const Mat4 viewProj = vr ? vr->prevViewProjNoJitter : m_Pipeline->GetGlobal().GetCachedViewProj();
+                const DebugDrawPC pc{ vr->prevViewProjRelNoJitter, Vec4(vr->prevCameraPos, 0.0f) };
                 vkCmdPushConstants(cmd, m_LinePipeline->GetLayout(),
-                                   VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Mat4), &viewProj);
+                                   VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
 
                 VkBuffer     vbuf[]    = { region.buffer };
                 VkDeviceSize offsets[] = { region.offset };

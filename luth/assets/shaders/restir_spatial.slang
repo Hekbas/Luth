@@ -35,7 +35,7 @@ struct PC
     float    normalThreshold;     // min dot(neighbourN, currN)
     float    roughnessThreshold;  // max |neighbourRough - rough| (spec reuse gate)
     float    boilingStrength;     // boiling-filter kill knob, 0 disables (fills the pre-pointer pad)
-    GtGeomEntry* geomTable;       // final-visibility alpha test; stays 8-aligned at offset 104
+    GtGeomEntry* geomTable;       // final-visibility alpha test; stays 8-aligned at offset 40
 };
 [[vk::push_constant]] PC pc;
 

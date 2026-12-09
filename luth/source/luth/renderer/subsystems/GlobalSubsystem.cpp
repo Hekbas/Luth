@@ -210,6 +210,7 @@ namespace Luth
         const DMat4 vpRel  = DMat4(ubo.projection) * DMat4(Mat3(ubo.view));
         ubo.viewProjRel    = Mat4(vpRel);
         ubo.invViewProjRel = Mat4(Math::Inverse(vpRel));
+        const Mat4 vpRelNoJitter = Mat4(DMat4(projNoJitter) * DMat4(Mat3(ubo.view)));
         const Mat4 viewProj = ubo.projection * ubo.view;
 
         if (vr && historyReset)
@@ -217,20 +218,18 @@ namespace Luth
             // Reset: the previous camera does not continue into this render, so reprojection must not use it.
             // Snapping every prev term to the current frame gives zero camera motion and a rescale of 1.
             vr->prevViewProjRel      = ubo.viewProjRel;
-            vr->prevViewProjNoJitter = projNoJitter * ubo.view;
+            vr->prevViewProjRelNoJitter = vpRelNoJitter;
             vr->prevCameraPos        = camera.position;
             vr->currentJitter        = thisFrameJitter;
         }
         if (vr) {
             ubo.prevViewProjRel    = vr->prevViewProjRel;
             vr->prevViewProjRel    = ubo.viewProjRel;
-            // Sky reprojection for the TAA resolve: un-jittered pair so a static camera maps sky to
-            // itself exactly (matches the de-jittered raster motion convention). Per-view cached.
-            const Mat4 vpNoJitter    = projNoJitter * ubo.view;
-            // Doubles: the 0.01 m near plane makes the float inverse off by whole pixels at distance, and the upscaler
-            // also reprojects surfaces through this pair to tell a moving object from a moving camera.
-            m_CachedSkyReproj        = Mat4(DMat4(vr->prevViewProjNoJitter) * Math::Inverse(DMat4(vpNoJitter)));
-            vr->prevViewProjNoJitter = vpNoJitter;
+            // Sky reprojection for the TAA resolve: un-jittered pair so a static camera maps sky to itself exactly (matches
+            // the de-jittered raster motion convention). The upscaler also reprojects surfaces through it to tell a moving
+            // object from a moving camera.
+            m_CachedSkyReproj = TAA::CameraReprojection(vr->prevViewProjRelNoJitter, vr->prevCameraPos, vpRelNoJitter, camera.position);
+            vr->prevViewProjRelNoJitter = vpRelNoJitter;
             // Prev inverse-VP + camera pos for DI temporal BASIC (reproject the previous surface).
             ubo.prevInvViewProjRel    = Mat4(Math::Inverse(DMat4(ubo.prevViewProjRel)));
             ubo.prevCameraPos         = Vec4(vr->prevCameraPos, 0.0f);
@@ -385,7 +384,7 @@ namespace Luth
         const bool reflActive = m_Pipeline->GetReflections().IsEnabled() && m_Pipeline->GetRt().GetTlas() != VK_NULL_HANDLE;
         ubo.reflParams = Vec4(reflActive ? 1.0f : 0.0f, reflS.roughnessFadeStart, reflS.roughnessFadeEnd, 0.0f);
 
-        // m_CachedViewProj is read this frame by cull-compute (frustum) and the frame debugger.
+        // m_CachedViewProj is read this frame by the per-object frustum cull, the path tracer's reset and the frame debugger.
         // Per-view; gets overwritten on each view's UpdateUBO and consumed by the same view's Execute.
         m_CachedViewProj = viewProj;
 

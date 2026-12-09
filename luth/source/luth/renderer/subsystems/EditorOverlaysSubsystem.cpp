@@ -681,7 +681,7 @@ namespace Luth
                     float fadeStart;
                     float fadeEnd;
                     float lineThickness;
-                    float jitter[2];   // per-view TAA jitter; frag subtracts it to un-jitter the grid VP
+                    float jitter[2];   // per-view TAA jitter; frag subtracts it from the pixel ndc
                     i32   transfer;    // the composite's display transfer: the grid is encoded like the image under it
                     i32   pad;
                 } gpc{};

@@ -255,9 +255,9 @@ namespace Luth
         // Per-view previous-frame camera position; feeds ubo.prevCameraPos for DI temporal BASIC's
         // view-dependent spec target. Per-view for the same multi-view reason as prevViewProjRel.
         Vec3 prevCameraPos{ 0.0f };
-        // Un-jittered absolute twin of prevViewProjRel; pairs into GlobalSubsystem's cached sky reprojection
+        // Un-jittered twin of prevViewProjRel; pairs into GlobalSubsystem's cached sky reprojection
         // (prevVP * inv(currVP)) for the TAA resolve's depth==1 fallback (sky rasterizes no motion).
-        Mat4 prevViewProjNoJitter{ 1.0f };
+        Mat4 prevViewProjRelNoJitter{ 1.0f };
 
         // Last render's fog grid (ubo.fogGrid): the froxel history reprojects through it when the fog range or
         // slice count changes. w = 0 until the first fog render.
