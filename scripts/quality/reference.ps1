@@ -546,6 +546,27 @@ if ($Suites -contains 'contracts') {
         Add-Row 'contracts' "closed room moved by ($($o -join ', ')) m" 'final image, moved / at origin' $(if ($null -ne $q) { [math]::Round($q, 4) }) '1+/-0.01' $st
     }
 
+    # Nothing moves in that room but the camera, 25 cm a frame: 1 km out the resolve must not read that as object motion, which
+    # drops history (every pixel of it did with absolute matrices). Walls that do move are the control that the counter counts.
+    & python (Join-Path $PSScriptRoot 'translate_scene.py') (Join-Path $sceneDir 'qa_box_a80.luth') "$Out\far.move.luth" 811.3 7.7 583.1
+    foreach ($v in @(@{ Tag = 'camera'; Case = 'camera moving 1 km out, static room'; Entity = 'Camera' },
+                     @{ Tag = 'wall'; Case = 'control: the walls move'; Entity = 'Wall' })) {
+        $walk = @()
+        for ($i = 1; $i -le 12; $i++) {
+            $walk += @('--seq-event', ("{0}:warp:{1},{2}" -f $i, $v.Entity, ((@((810.1 + 0.2 * $i), (7.7 + 0.03 * $i), (583.9 - 0.15 * $i)) | ForEach-Object { $_.ToString('0.###', [cultureinfo]::InvariantCulture) }) -join ',')))
+        }
+        $share = -1.0; $stem = "$Out\far.move.$($v.Tag)"
+        Remove-Item "$stem.A.bin", "$stem.B.bin" -ErrorAction SilentlyContinue
+        $c = Invoke-Shot (@($Project, '--scene', "$Out\far.move.luth", '--width', '1920', '--height', '1080', '--set', 'renderMode=0', '--frames', '32',
+                            '--seq-frames', '12', '--sequence', "$stem.json", '--dump', "TaaHighlightA=$stem.A.bin", '--dump', "TaaHighlightB=$stem.B.bin") + $walk) "$stem.log"
+        foreach ($t in 'A', 'B') {
+            if (Test-Path "$stem.$t.bin") { $share = [math]::Max($share, ((& python $hdrStats --negative "$stem.$t.bin") | ConvertFrom-Json).share) }
+        }
+        $ok = if ($v.Tag -eq 'wall') { $share -gt 0.001 } else { $share -ge 0 -and $share -le 1e-4 }
+        $st = if ($share -lt 0) { 'VOID(no image)' } else { Status-For $c $ok }
+        Add-Row 'contracts' $v.Case 'share of px read as a moving object' $(if ($share -ge 0) { [math]::Round($share, 6) }) $(if ($v.Tag -eq 'wall') { '>0.001 (caught)' } else { '<=1e-4' }) $st
+    }
+
     # The reflection denoiser keeps a rough lobe's energy. The defaults do not: bright hits are rare there, and the firefly
     # clamp against the 3x3 neighbourhood (svgfSpec.antiFireflySigma 8) deletes them, but without it they sparkle. Known
     # limit, owned by the NRD denoiser (denoise-reconstruct sub-task E): that row holds it to 12%, and the row with the clamp
@@ -1600,6 +1621,35 @@ if ($Suites -contains 'geometry') {
     Add-Row 'geometry' 'raster==RT: coarsest LOD sphere, TLAS follows raster' 'lit lum / LOD 0' ([math]::Round($r1, 4)) '1+/-0.10' (Status-For ([math]::Max($lum['coarse'].code, $lum['lod0'].code)) ([math]::Abs($r1 - 1) -le 0.10))
     Add-Row 'geometry' 'raster==RT: negative control, TLAS pinned to LOD 0' 'lit lum / LOD 0' ([math]::Round($r2, 4)) '<=0.5 (caught)' (Status-For $lum['coarse-tlas-lod0'].code ($r2 -le 0.5))
 
+    # Culling far from the world origin: quads 0.5 and 1 mm off a wall, 250 m out, 1 cm near plane, the camera facing the wall.
+    # Projecting the boxes with an absolute float32 matrix drops them behind their own wall. A pose lasts four frames: a quad
+    # goes missing only once its test has failed in two frames running, with the wall drawn early in both.
+    $inv = [cultureinfo]::InvariantCulture
+    & python (Join-Path $PSScriptRoot 'make_cull_fixture.py') (Join-Path $sceneDir 'qa_box_a80.luth') "$gDir\cull_far.luth" 200 0 150
+    function Far-Pose([int] $i) {
+        $x = 0.4 * [math]::Sin(0.7 * $i); $y = 0.2 * [math]::Cos(1.1 * $i); $z = 0.7 * [math]::Sin(0.37 * $i)
+        $c = [math]::Cos(57 * [math]::PI / 180); $s = [math]::Sin(57 * [math]::PI / 180)   # YAW of make_cull_fixture.py
+        $ex = 200 + $c * $x + $s * $z; $ez = 150 + $c * $z - $s * $x
+        return (@($ex, $y, $ez, ($ex - 10 * $s), $y, ($ez - 10 * $c), 70) | ForEach-Object { ([double]$_).ToString('0.####', $inv) }) -join ','
+    }
+    $ev = @(); for ($f = 4; $f -lt 96; $f += 4) { $ev += @('--seq-event', "${f}:move:$(Far-Pose ($f / 4))") }
+    $far = @{}
+    foreach ($v in @(@{ Tag = 'frustum'; Set = 'geometry.occlusion=false' }, @{ Tag = 'occlusion'; Set = 'geometry.occlusion=true' },
+                     @{ Tag = 'bias'; Set = 'geometry.hzbDebugBias=true' })) {
+        $dir = "$gDir\cull.far.$($v.Tag)"
+        Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+        $far[$v.Tag] = Invoke-Shot (@($Project, '--scene', "$gDir\cull_far.luth", '--width', '960', '--height', '540', '--frames', '48', '--camera', (Far-Pose 0),
+                                      '--near', '0.01', '--set', 'renderMode=0', '--set', $v.Set, '--sequence', "$dir.seq.json", '--seq-frames', '96',
+                                      '--seq-dump-ids', $dir) + $ev) "$dir.log"
+    }
+    foreach ($v in 'occlusion', 'bias') {
+        $r = $null
+        if ((Test-Path "$gDir\cull.far.frustum") -and (Test-Path "$gDir\cull.far.$v")) { $r = (& python $idsCompare "$gDir\cull.far.frustum" "$gDir\cull.far.$v") | ConvertFrom-Json }
+        $case = if ($v -eq 'bias') { 'culling: decals 250 m out, negative control (HZB biased)' } else { 'culling: decals on a wall 250 m out' }
+        if (-not $r) { Missing-Row $case; continue }
+        Add-Row 'geometry' $case 'false-occlusion px (instance dropped)' $r.droppedPixels $(if ($v -eq 'bias') { '>0 (caught)' } else { '0' }) (Status-For ([math]::Max($far.frustum, $far[$v])) ($(if ($v -eq 'bias') { $r.droppedPixels -gt 0 } else { $r.droppedPixels -eq 0 }))) ("{0} frames" -f $r.frames)
+    }
+
     if (Test-Path $TestProject) {
         # Warm-up: a first open after an artifact bump re-imports models and materials, and textures can land after
         # the capture; one throwaway run per scene keeps that out of every measurement below.
@@ -1614,8 +1664,16 @@ if ($Suites -contains 'geometry') {
             Sponza = @{ Scene = 'Sponza.luth'; From = @(-9.0, 1.6, 0.0); To = @(9.0, 1.6, 0.0); Look = 10.0 }
             Bistro = @{ Scene = 'Bistro.luth'; From = @(-26.4, 3.2, 11.2); To = @(-2.0, 2.0, 1.0); Look = 12.0 }
         }
-        foreach ($name in 'Sponza', 'Bistro') {
+        # The same path 250 m from the world origin with a 1 cm near plane: the cull's nearest corner and the rasterized
+        # depth must come from the same arithmetic. This path is the coverage check; the decal rows above are the sensitive one.
+        $far = @(200.0, 0.0, 150.0)
+        $paths['Sponza250m'] = @{ Scene = "$gDir\sponza_far.luth"; Near = 0.01; Look = 10.0
+                                  From = @((-9.0 + $far[0]), 1.6, $far[2]); To = @((9.0 + $far[0]), 1.6, $far[2]) }
+        & python (Join-Path $PSScriptRoot 'translate_scene.py') (Join-Path $testScenes 'Sponza.luth') $paths['Sponza250m'].Scene @far
+        foreach ($name in 'Sponza', 'Bistro', 'Sponza250m') {
             $p = $paths[$name]
+            $scenePath = if ($p.Near) { $p.Scene } else { Join-Path $testScenes $p.Scene }
+            $nearArg = @('--near', $(if ($p.Near) { "$($p.Near)" } else { '0.05' }))
             $frames = 48
             $ev = @()
             for ($f = 1; $f -lt $frames; $f += 2) {
@@ -1639,10 +1697,10 @@ if ($Suites -contains 'geometry') {
                 # 48 warm-up frames: in the first frames after load, a draw-list upload gate or an LOD whose BLAS is
                 # still building can move a seam pixel between two runs of the same configuration (seen in the
                 # per-object path too); the gate measures culling, not load settling.
-                $codes[$v.Tag] = Invoke-Shot (@($TestProject, '--scene', (Join-Path $testScenes $p.Scene), '--width', '960',
+                $codes[$v.Tag] = Invoke-Shot (@($TestProject, '--scene', $scenePath, '--width', '960',
                                                 '--height', '540', '--frames', '48', '--camera', $cam, '--wind', 'off',
                                                 '--set', $v.Set, '--sequence', "$dir.seq.json", '--seq-frames', "$frames",
-                                                '--seq-dump-ids', $dir) + $ev + $rasterOnly) "$dir.log"
+                                                '--seq-dump-ids', $dir) + $nearArg + $ev + $rasterOnly) "$dir.log"
             }
             $on   = (& python $idsCompare "$gDir\cull.$name.frustum" "$gDir\cull.$name.occlusion") | ConvertFrom-Json
             $bias = (& python $idsCompare "$gDir\cull.$name.frustum" "$gDir\cull.$name.bias") | ConvertFrom-Json
@@ -1666,8 +1724,8 @@ if ($Suites -contains 'geometry') {
             $legFrac = $leg.differingPixels / $leg.pixels
             Add-Row 'geometry' "culling: $name GPU-driven (frustum) vs per-object path" 'differing EntityID px' $leg.differingPixels '<=5e-5 of px, <=64 in any frame' (Status-For ([math]::Max($codes['legacy'], $codes['frustum'])) ($legFrac -le 5e-5 -and $leg.worstFramePixels -le 64)) ("worst frame {0} px" -f $leg.worstFramePixels)
             # And occlusion must actually cull: fewer main-list draws than frustum-only from the same viewpoint.
-            $so = Bench-Geo (Join-Path $testScenes $p.Scene) @('geometry.occlusion=true') "cull.$name.occ" $cam
-            $sf = Bench-Geo (Join-Path $testScenes $p.Scene) @('geometry.occlusion=false') "cull.$name.frust" $cam
+            $so = Bench-Geo $scenePath @('geometry.occlusion=true') "cull.$name.occ" $cam
+            $sf = Bench-Geo $scenePath @('geometry.occlusion=false') "cull.$name.frust" $cam
             if ($so -and $sf) {
                 Add-Row 'geometry' "culling: $name occlusion is active" 'main draws occl / frustum' ("{0:N0} / {1:N0}" -f $so.draws, $sf.draws) 'occl < frustum <= items' (Status-For ([math]::Max($so.code, $sf.code)) ($so.draws -lt $sf.draws -and $sf.draws -le $so.items)) ("{0:N0} items" -f $so.items)
             } else { Missing-Row "culling: $name occlusion is active" }

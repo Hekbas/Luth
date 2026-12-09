@@ -88,7 +88,9 @@ unknown key in either form is fatal, so a typo in a sweep cannot measure the def
   frustum. With no editor there is no competing viewport.
 - **Camera.** `--camera ex,ey,ez,tx,ty,tz,fovDeg` wins, then the scene's active camera
   (`CameraSystem::ResolveView`, the same resolver the runtime and the editor Game panel use), then an auto-frame of
-  the scene bounds. The capture aspect overrides the component's. If no camera and no geometry appear within
+  the scene bounds. The capture aspect overrides the component's. `--near <m>` sets the near plane of
+  `--camera` and of the `cut` / `move` events (default 0.05); a scene camera keeps its own. `--grid on` keeps the editor grid
+  in the LDR output. If no camera and no geometry appear within
   600 frames with nothing loading the run fails (a first import may outlast 600 frames); a benchmark-only run falls back to a default camera (empty-scene benchmarks are valid).
 - **Warmup.** `--frames N` (default 32) counts only frames rendered at the resolved camera, after streaming has
   settled: warmup holds at zero while any asset is loading, emissive map means are pending or bindless binds
@@ -179,6 +181,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 | `bench_ab.ps1` | Interleaved A/B frame benchmark of a reference build against this checkout, waiting for an idle GPU per run |
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
 | `make_*_fixtures.py` | Regenerate the reference, furnace, area, fog, glass and blend fixtures and their closed-form expectations |
+| `make_cull_fixture.py` | Writes the far-culling fixture of the `geometry` suite: decals 0.5 and 1 mm off a wall, 250 m out |
 | `seq_compare.py` | Per-frame relMSE between two `--seq-dump` runs (history-reset gates) |
 | `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate); depth tells a lost tie from missing geometry |
 | `parity_ab.ps1` | Raster image parity of two builds on float captures, against the base build's own run-to-run floor |

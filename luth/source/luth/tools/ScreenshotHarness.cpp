@@ -136,9 +136,9 @@ namespace Luth
             const Vec3 tgt(m_Spec.camTarget[0], m_Spec.camTarget[1], m_Spec.camTarget[2]);
             const float farZ = Math::Max(Math::Length(bounds.Extents()) * 4.0f + Math::Length(eye - bounds.Center()), 10.0f);
             out.view       = Math::LookAt(eye, tgt, Vec3(0.0f, 1.0f, 0.0f));
-            out.projection = Math::Perspective(Math::Radians(m_Spec.camFovDeg), aspectOverride, 0.05f, farZ);
+            out.projection = Math::Perspective(Math::Radians(m_Spec.camFovDeg), aspectOverride, m_Spec.camNear, farZ);
             out.position   = eye;
-            out.nearZ      = 0.05f;
+            out.nearZ      = m_Spec.camNear;
             out.farZ       = farZ;
             return true;
         }
@@ -194,7 +194,7 @@ namespace Luth
         if (!m_Resolved) {
             if (auto* rs = SystemRegistry::GetSystem<RenderingSystem>()) {
                 // Editor furniture would otherwise land in the output.
-                rs->SetGridVisible(false);
+                rs->SetGridVisible(m_Spec.grid);
                 // RenderingSystem is constructed with a hardcoded 1280x720 default and only ever resized
                 // by the editor's viewport, so a headless run must ask for the capture size itself.
                 rs->Resize(m_Spec.width, m_Spec.height);

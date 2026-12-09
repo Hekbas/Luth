@@ -984,6 +984,8 @@ namespace Luth
             else if (std::strcmp(argv[i], "--default-settings") == 0) m_Harness.defaultSettings = true;
             else if (wantsValue(i, "--wind"))   m_Harness.wind = (std::string(argv[++i]) == "on");
             else if (wantsValue(i, "--fog"))    m_Harness.fog  = (std::string(argv[++i]) == "on");
+            else if (wantsValue(i, "--grid"))   m_Harness.grid = (std::string(argv[++i]) == "on");
+            else if (wantsValue(i, "--near"))   m_Harness.camNear = toF32(argv[++i], m_Harness.camNear);
             else if (wantsValue(i, "--time-step")) m_Harness.timeStep = toF32(argv[++i], m_Harness.timeStep);
             else if (wantsValue(i, "--set"))    m_Harness.overrides.emplace_back(argv[++i]);
             else if (wantsValue(i, "--accumulate"))

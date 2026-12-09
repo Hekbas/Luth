@@ -74,6 +74,8 @@ namespace Luth
         // Camera entity, so one scene can carry several reference viewpoints without editing its content.
         bool  hasCamera = false;
         f32   camEye[3] = {}, camTarget[3] = {}, camFovDeg = 60.0f;
+        f32   camNear = 0.05f;   // --near: near plane of --camera and the cut / move events, in metres
+        bool  grid    = false;   // --grid on: keep the editor grid in the LDR output
 
         // --dump <NamedTexture>=<out.hdr|out.bin>: read back an engine texture after the capture frame and log its
         // per-channel mean, e.g. SvgfSpecMoments0 whose .z is the reflection history length. .bin holds the decoded
