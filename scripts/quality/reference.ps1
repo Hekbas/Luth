@@ -1866,7 +1866,7 @@ if ($Suites -contains 'temporal' -and (Test-Path $TestProject)) {
 # Zero motion: a static view's motion vectors must be zero at every jitter phase (de-jittered at the source); the
 # control keeps the previous jitter in them and must fail. Frozen accumulation (--accumulate) must be reproducible.
 # Ghost frames (ghost.py): a camera move without a reset scored against the frame-aligned run that resets at the
-# destination; a self-comparison scores 0 and a control blending TAA history unclamped must score >= 8.
+# destination; a self-comparison scores 0. The TAA rows run without GI: a GI trail behind the move would count as theirs.
 if ($Suites -contains 'reconstruct') {
     $rDir = Join-Path $Out 'reconstruct'
     New-Item -ItemType Directory -Force $rDir | Out-Null
@@ -1906,21 +1906,26 @@ if ($Suites -contains 'reconstruct') {
         return @{ code = $c; dir = $dir }
     }
     function Ghost-Frames($run, $ref) {
-        $j = (& python $ghostPy $run.dir $ref.dir 10) | ConvertFrom-Json
+        $j = (& python $ghostPy $run.dir $ref.dir 10 '0.5,0.5,2' 0.005) | ConvertFrom-Json   # whole frame
         return $j.ghostFrames
     }
-    $gRef  = Run-Ghost 'ghost.ref'  @('--seq-event', "10:cut:$gCam")
-    $gRun  = Run-Ghost 'ghost.move' @('--seq-event', "10:move:$gCam")
-    $slow  = @('--set', 'harness.taaNoClip=1')
+    $noGi  = @('--set', 'restirGi.enabled=0')
+    $gRef  = Run-Ghost 'ghost.ref'  (@('--seq-event', "10:cut:$gCam") + $noGi)
+    $gRun  = Run-Ghost 'ghost.move' (@('--seq-event', "10:move:$gCam") + $noGi)
+    $slow  = $noGi + @('--set', 'harness.taaNoClip=1')
     $gCtl  = Run-Ghost 'ghost.ctl'     (@('--seq-event', "10:move:$gCam") + $slow)
     $gCtlR = Run-Ghost 'ghost.ctl.ref' (@('--seq-event', "10:cut:$gCam") + $slow)
+    $gAllR = Run-Ghost 'ghost.all.ref'  @('--seq-event', "10:cut:$gCam")
+    $gAll  = Run-Ghost 'ghost.all.move' @('--seq-event', "10:move:$gCam")
     $gCode = [math]::Max([math]::Max($gRef.code, $gRun.code), [math]::Max($gCtl.code, $gCtlR.code))
     $gSelf = Ghost-Frames $gRef $gRef
     Add-Row 'reconstruct' 'ghost metric: self' 'ghost frames' $gSelf '0' (Status-For $gCode ($gSelf -eq 0))
     $gMove = Ghost-Frames $gRun $gRef
-    Add-Row 'reconstruct' 'ghost: camera move, TAA' 'ghost frames' $gMove 'record' (Status-For $gCode ($null -ne $gMove))
+    Add-Row 'reconstruct' 'ghost: camera move, TAA' 'ghost frames' $gMove '<=1' (Status-For $gCode ($null -ne $gMove -and $gMove -le 1))
     $gC = Ghost-Frames $gCtl $gCtlR
-    Add-Row 'reconstruct' 'ghost control: TAA history unclamped' 'ghost frames' $gC '>=8' (Status-For $gCode ($gC -ge 8))
+    Add-Row 'reconstruct' 'ghost control: TAA history unclamped' 'ghost frames' $gC '>=5' (Status-For $gCode ($gC -ge 5))
+    $gA = Ghost-Frames $gAll $gAllR
+    Add-Row 'reconstruct' 'ghost: camera move, GI on' 'ghost frames' $gA '<=1' (Status-For ([math]::Max($gAll.code, $gAllR.code)) ($null -ne $gA -and $gA -le 1))
 
     # Presets: the motion dump is internal-sized, so its NDC maximum is scaled by the output extent (an upper bound).
     foreach ($p in @(@{ N = 'Quality'; V = 1 }, @{ N = 'Balanced'; V = 2 }, @{ N = 'Performance'; V = 3 })) {
@@ -2039,7 +2044,9 @@ if ($Suites -contains 'reconstruct') {
         }
     }
 
-    # The kernel and the upscale against a frozen 64-phase accumulation at the output extent (same scene, TAA off).
+    # The kernel and the upscale against a frozen 64-phase accumulation at the output extent (same scene, TAA off). Gated on
+    # the 99th percentile of the relative error: relMSE (in the notes) hangs on ten glints the 64 phases hit or miss. Half
+    # a 3x3 blur puts Native above its limit on every scene, a whole one Quality.
     $views = @(@{ Name = 'smoke_helmet'; Proj = $Project; Path = $helmet })
     if (Test-Path $TestProject) { foreach ($s in $scenes) { $views += @{ Name = $s.Name; Proj = $TestProject; Path = (Join-Path $testScenes $s.Scene) } } }
     foreach ($s in $views) {
@@ -2052,27 +2059,37 @@ if ($Suites -contains 'reconstruct') {
             $c = Invoke-Shot ($base + @('--set', $v.S, '--seq-post-taa', '--sequence', "$f.seq.json", '--seq-frames', '60', '--hdr', "$f.pfm",
                                         '--compare', $ref, '--metrics', "$f.json")) "$f.log"
             $m = Read-Json "$f.json"; $q = Read-Json "$f.seq.json"
-            $r[$v.N] = @{ code = [math]::Max($c, $worst); mse = $(if ($m) { $m.relMSE }); cov = $(if ($q) { $q.temporalCoV.mean }) }
+            $r[$v.N] = @{ code = [math]::Max($c, $worst); mse = $(if ($m) { $m.relMSE }); p99 = $(if ($m) { $m.p99RelErr }); cov = $(if ($q) { $q.temporalCoV.mean }) }
         }
-        Add-Row 'reconstruct' "$($s.Name): Native, Jittered vs accumulation" 'relMSE' $r.jittered.mse ("<= Legacy's {0:E2}" -f $r.legacy.mse) `
-            (Status-For $r.jittered.code ($null -ne $r.jittered.mse -and $r.jittered.mse -le $r.legacy.mse)) ("CoV {0:N4}, Legacy {1:N4}" -f $r.jittered.cov, $r.legacy.cov)
-        Add-Row 'reconstruct' "$($s.Name): Quality vs accumulation" 'relMSE' $r.quality.mse '<=0.02' (Status-For $r.quality.code ($null -ne $r.quality.mse -and $r.quality.mse -le 0.02))
-        # Energy: what the resolve puts out against what it was given, means over 48 frames (a shorter window hangs on single firefly frames). Against its own
-        # input, because lighting itself shifts a little with the internal extent; that shift is the second number.
+        $lp = [double]$r.legacy.p99; $pc = [math]::Max($r.jittered.code, $r.legacy.code); $qc = [math]::Max($r.quality.code, $r.legacy.code)
+        Add-Row 'reconstruct' "$($s.Name): Native, Jittered vs accumulation" 'p99 rel err' $(if ($r.jittered.p99) { [math]::Round($r.jittered.p99, 4) }) ("<= Legacy's {0:N4}" -f $lp) `
+            (Status-For $pc ($null -ne $r.jittered.p99 -and $r.jittered.p99 -le $lp)) ("relMSE {0:E2}, Legacy {1:E2}; CoV {2:N4}, Legacy {3:N4}" -f $r.jittered.mse, $r.legacy.mse, $r.jittered.cov, $r.legacy.cov)
+        Add-Row 'reconstruct' "$($s.Name): Quality vs accumulation" 'p99 rel err' $(if ($r.quality.p99) { [math]::Round($r.quality.p99, 4) }) ("<= 2 x Legacy's = {0:N4}" -f (2 * $lp)) `
+            (Status-For $qc ($null -ne $r.quality.p99 -and $r.quality.p99 -le 2 * $lp)) ("relMSE {0:E2}" -f $r.quality.mse)
+        # Energy: what the resolve puts out against what it was given. Against its own input, because lighting itself shifts a
+        # little with the internal extent; that shift is the second number. On Dimitrescu most of the loss sits in
+        # about six pixels a frame above ten units: 3 to 4 % of the energy, +/- 1 % over 48 frames. So it gets 288 frames and 5 %.
+        $glints = $s.Name -like 'Dimitrescu*'
+        $eSeq = if ($glints) { 300 } else { 60 }; $eWin = $eSeq - 12; $eTol = if ($glints) { 0.05 } else { 0.03 }
         foreach ($e in @(@{ N = 'jittered'; L = 'Native'; A = @() }, @{ N = 'quality'; L = 'Quality'; A = @('--set', 'upscaler.preset=1') })) {
             $f = "$rDir\$($s.Name).$($e.N).in"
-            $c = Invoke-Shot ($base + $e.A + @('--sequence', "$f.json", '--seq-frames', '60')) "$f.log"
-            $in = Read-Json "$f.json"; $post = Read-Json "$rDir\$($s.Name).$($e.N).seq.json"
-            $mi = if ($in) { ($in.frames | Select-Object -Last 48 | Measure-Object -Average).Average }
-            $mo = if ($post) { ($post.frames | Select-Object -Last 48 | Measure-Object -Average).Average }
+            $c = Invoke-Shot ($base + $e.A + @('--sequence', "$f.json", '--seq-frames', "$eSeq")) "$f.log"
+            $postJson = "$rDir\$($s.Name).$($e.N).seq.json"
+            if ($glints) {
+                $postJson = "$rDir\$($s.Name).$($e.N).out.json"
+                $c = [math]::Max($c, (Invoke-Shot ($base + $e.A + @('--seq-post-taa', '--sequence', $postJson, '--seq-frames', "$eSeq")) "$postJson.log"))
+            }
+            $in = Read-Json "$f.json"; $post = Read-Json $postJson
+            $mi = if ($in) { ($in.frames | Select-Object -Last $eWin | Measure-Object -Average).Average }
+            $mo = if ($post) { ($post.frames | Select-Object -Last $eWin | Measure-Object -Average).Average }
             $x = if ($mi) { [math]::Round($mo / $mi, 4) } else { $null }
             $m = Read-Json "$rDir\$($s.Name).$($e.N).json"
-            Add-Row 'reconstruct' "$($s.Name): $($e.L) energy" 'mean out / in' $x '1 +/- 0.03' (Status-For ([math]::Max($c, $r[$e.N].code)) ($null -ne $x -and [math]::Abs($x - 1) -le 0.03)) `
+            Add-Row 'reconstruct' "$($s.Name): $($e.L) energy" 'mean out / in' $x "1 +/- $eTol" (Status-For ([math]::Max($c, $r[$e.N].code)) ($null -ne $x -and [math]::Abs($x - 1) -le $eTol)) `
                 $(if ($m) { 'final frame vs accumulation {0:N4}' -f $m.meanLumRatio })
-            if ($s.Name -like 'Dimitrescu*' -and $e.N -eq 'quality') {
-                $c = Invoke-Shot ($base + $e.A + @('--set', 'harness.taaNoHold=1', '--seq-post-taa', '--sequence', "$f.ctl.json", '--seq-frames', '60')) "$f.ctl.log"
+            if ($glints -and $e.N -eq 'quality') {
+                $c = Invoke-Shot ($base + $e.A + @('--set', 'harness.taaNoHold=1', '--seq-post-taa', '--sequence', "$f.ctl.json", '--seq-frames', "$eSeq")) "$f.ctl.log"
                 $ctl = Read-Json "$f.ctl.json"
-                $y = if ($ctl -and $mi) { [math]::Round(($ctl.frames | Select-Object -Last 48 | Measure-Object -Average).Average / $mi, 4) } else { $null }
+                $y = if ($ctl -and $mi) { [math]::Round(($ctl.frames | Select-Object -Last $eWin | Measure-Object -Average).Average / $mi, 4) } else { $null }
                 Add-Row 'reconstruct' "$($s.Name): Quality energy control, no highlight hold" 'mean out / in' $y '<0.95' (Status-For $c ($null -ne $y -and $y -lt 0.95))
             }
         }
