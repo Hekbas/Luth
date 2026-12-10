@@ -9,6 +9,7 @@
 #   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | denoise | history | fog | glass | area | cache | soak | temporal | scenes | geometry | materials | links
 #   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
+#   .\reference.ps1 -LockAs <name>           # take turns on the GPU with other runs on this machine
 #
 # Fixtures come from make_reference_fixtures.py. Exit 3 from any run means Vulkan validation errors; that
 # run's numbers are void and the suite reports it as such. Exit 5 means the scene names assets that do not exist: the
@@ -33,7 +34,11 @@ param(
     # 64-frame mean scatters ~0.74% (sd, 8 salts on qa_di_lights) around the loop, so a single seed misses the 1%
     # gate for ~1 salt in 4 of an unbiased estimator; 8 seeds put the gate at 3.8 standard errors.
     [int]      $DiSeeds     = 8,
-    [int]      $SoakRuns    = 4
+    [int]      $SoakRuns    = 4,
+    # Share the GPU with other runs on this machine: hold .claude/gpu-bench.lock under this name while capturing, and
+    # hand it over for three minutes every $LockMinutes. Empty = no lock.
+    [string]   $LockAs      = "",
+    [double]   $LockMinutes = 8.5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,12 +59,53 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $rows = New-Object System.Collections.ArrayList
 
+# GPU lock (-LockAs). The names are long on purpose: the suites below share this scope. A lock this script left behind is
+# recognised by its dead pid; any other lock is waited for, as are .claude/worker-pause and a fresh .claude/gpu-next.
+$gpuLockSince = $null
+$gpuLockDir = if ($LockAs) { Join-Path (Split-Path -Parent (& git -C $repo rev-parse --path-format=absolute --git-common-dir)) '.claude' }
+function Unlock-Gpu {
+    if (-not $script:gpuLockSince) { return }
+    $script:gpuLockSince = $null
+    $file = Join-Path $gpuLockDir 'gpu-bench.lock'
+    if ((Get-Content $file -Raw -ErrorAction SilentlyContinue) -match "reference\.ps1 pid $PID\b") { Remove-Item $file -ErrorAction SilentlyContinue }
+}
+function Lock-Gpu {
+    if (-not $LockAs) { return }
+    if ($script:gpuLockSince) {
+        if (((Get-Date) - $script:gpuLockSince).TotalMinutes -lt $LockMinutes) { return }
+        Unlock-Gpu
+        Start-Sleep -Seconds 180
+    }
+    $file = Join-Path $gpuLockDir 'gpu-bench.lock'; $next = Join-Path $gpuLockDir 'gpu-next'
+    while ($true) {
+        $holder = Get-Content $file -Raw -ErrorAction SilentlyContinue
+        if ($holder -match 'reference\.ps1 pid (\d+)' -and -not (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) {
+            Remove-Item $file -ErrorAction SilentlyContinue
+        }
+        $turn = Get-Item $next -ErrorAction SilentlyContinue
+        $wait = (Test-Path (Join-Path $gpuLockDir 'worker-pause')) -or
+                ($turn -and ((Get-Date) - $turn.LastWriteTime).TotalMinutes -lt 30 -and (Get-Content $next -Raw) -notmatch [regex]::Escape($LockAs))
+        if (-not $wait) {
+            try {
+                $stream = [IO.File]::Open($file, 'CreateNew')
+                $bytes = [Text.Encoding]::ASCII.GetBytes("$LockAs reference.ps1 pid $PID")
+                $stream.Write($bytes, 0, $bytes.Length); $stream.Close()
+                $script:gpuLockSince = Get-Date
+                return
+            } catch [IO.IOException] { }
+        }
+        Start-Sleep -Milliseconds 700
+    }
+}
+trap { Unlock-Gpu; break }
+
 # LuthShot finds the engine root (and so the shaders it compiles) from its working directory: pin it to this
 # checkout, or a capture from another worktree's shell silently measures that worktree's shaders.
 # The fixture project's saved render settings are local editor state (git-ignored): the closed forms assume the defaults.
 # The test project keeps its own, they are part of what its baselines measure.
 function Invoke-Shot([string[]] $argv, [string] $log) {
     if ($argv[0] -eq $Project) { $argv += '--default-settings' }
+    Lock-Gpu
     $p = Start-Process $exe -ArgumentList $argv -WorkingDirectory $repo -Wait -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     return $p.ExitCode
@@ -1716,6 +1762,7 @@ if ($Suites -contains 'geometry') {
                 $refScene = Join-Path $refScenes $s.Scene
                 # Float references: the reference build may predate PFM --compare, so its own floor is scored here.
                 $ref32 = "$gDir\parity.$($s.Name).ref32.pfm"; $ref33 = "$gDir\parity.$($s.Name).ref33.pfm"
+                Lock-Gpu
                 $null = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '8', '--shot', "$gDir\parity.$($s.Name).refwarm.png") + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
                 $p1 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '32', '--hdr', $ref32) + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
                 $p2 = Start-Process $RefExe -ArgumentList (@($RefProject, '--scene', $refScene, '--frames', '33', '--hdr', $ref33) + $common) -WorkingDirectory $RefRoot -Wait -PassThru -WindowStyle Hidden
@@ -2150,6 +2197,7 @@ if ($Suites -contains 'scenes' -and (Test-Path $TestProject)) {
     }
 }
 
+Unlock-Gpu
 $rows | Format-Table -AutoSize | Out-String -Width 220 | Write-Host
 $rows | Export-Csv (Join-Path $Out 'reference.csv') -NoTypeInformation
 $rows | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $Out 'reference.json')
