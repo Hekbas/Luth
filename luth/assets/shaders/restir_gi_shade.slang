@@ -27,7 +27,7 @@ struct PC
     int      gbufferScale;
     int      dispatchW;
     int      dispatchH;
-    uint2    _padGeomBDA;    // C++ GiPC.geomTableBDA (initial pass only); keeps confidenceNorm at 96
+    uint2    _padGeomBDA;    // C++ GiPC.geomTableBDA (initial pass only); keeps confidenceNorm at offset 32
     float    confidenceNorm; // reservoir M mapping to full denoiser confidence
 };
 [[vk::push_constant]] PC pc;

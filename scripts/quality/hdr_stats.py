@@ -7,6 +7,8 @@
                                                         and diffPct, the share of pixels not bit-equal
   python hdr_stats.py --peak <file> <limit>            brightest channel value, and pixels above the limit (or
                                                         not finite)
+  python hdr_stats.py --negative <dump.bin>            share of pixels whose second channel is negative (a --dump of
+                                                        TaaHighlightA / B: where the resolve saw an object move)
 
 Prints one JSON object: {"width", "height", "rois": [{"roi", "meanLum", "meanRgb", "pixels"}]}. Luminance is
 Rec.709. Used by reference.ps1 where one capture is scored over several regions (grey-patch stripes).
@@ -105,6 +107,12 @@ if __name__ == '__main__':
         finite = np.isfinite(img)
         print(json.dumps({"max": float(img[finite].max()),
                           "over": int(((img > float(sys.argv[3])) | ~finite).any(axis=2).sum())}))
+        sys.exit(0)
+    if sys.argv[1] == '--negative':
+        raw = open(sys.argv[2], 'rb').read()
+        w, h = np.frombuffer(raw, '<u4', 2)
+        px = np.frombuffer(raw, '<f4', int(w) * int(h) * 4, 8).reshape(-1, 4)
+        print(json.dumps({"share": float((px[:, 1] < 0).mean())}))
         sys.exit(0)
     img = read_hdr(sys.argv[1])
     print(json.dumps({"width": img.shape[1], "height": img.shape[0],

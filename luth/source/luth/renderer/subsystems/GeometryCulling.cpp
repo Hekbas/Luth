@@ -30,11 +30,12 @@ namespace Luth
 
         struct GpuCullView
         {
-            Mat4 viewProj;
+            Mat4 viewProjRel;
+            Vec4 cameraPos;
             u32  width, height, hzbLevels, slotCapacity;
             u32  hzbLevel[16][4];
         };
-        static_assert(sizeof(GpuCullView) == 336, "CullView layout must match cull_instances.slang");
+        static_assert(sizeof(GpuCullView) == 352, "CullView layout must match cull_instances.slang");
 
         struct HzbPC
         {
@@ -397,7 +398,8 @@ namespace Luth
         auto& c = vr->cull;
         if (!c.visibility.buffer || !c.flags.buffer || !c.commands.buffer || !c.counts.buffer || !c.hzb.buffer) return h;
 
-        // Per-view constants for this frame: the jittered view-projection the depth is rasterized with.
+        // Per-view constants for this frame: the matrix and camera position the depth is rasterized with, which UpdateUBO
+        // already stored as this view's next "previous" pair.
         auto* jobCtx = JobSystem::GetCurrentJobContext();
         if (!jobCtx) return h;
         const u32 frameAbs = static_cast<u32>(Renderer::GetFrameData()->GetRenderFrameIndex());
@@ -406,7 +408,8 @@ namespace Luth
         Memory::GPUSubRegion viewRegion = heap.Allocate(jobCtx->GpuCache, sizeof(GpuCullView), 16);
         if (!viewRegion.mappedPtr) return h;
         auto* gv = static_cast<GpuCullView*>(viewRegion.mappedPtr);
-        gv->viewProj     = m_Pipeline->GetGlobal().GetCachedViewProj();
+        gv->viewProjRel  = vr->prevViewProjRel;
+        gv->cameraPos    = Vec4(vr->prevCameraPos, 0.0f);
         gv->width        = c.hzbW;
         gv->height       = c.hzbH;
         gv->hzbLevels    = c.hzbLevels;

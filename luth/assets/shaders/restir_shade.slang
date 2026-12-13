@@ -36,7 +36,7 @@ struct PC
     int      dispatchW;
     int      dispatchH;
     float    diSpecClamp;    // luminance cap on the demodulated spec lobe (1/(4*NoV) blows up at grazing)
-    uint2    _padGeomBDA;    // C++ RestirPC.geomTableBDA (initial pass only); keeps confidenceNorm at 96
+    uint2    _padGeomBDA;    // C++ RestirPC.geomTableBDA (initial pass only); keeps confidenceNorm at offset 32
     float    confidenceNorm; // reservoir M mapping to full denoiser confidence
 };
 [[vk::push_constant]] PC pc;

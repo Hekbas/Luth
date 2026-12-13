@@ -39,7 +39,8 @@ struct CullItem
 
 struct CullView
 {
-    float4x4 viewProj;      // the jittered matrix the depth was rasterized with
+    float4x4 viewProjRel;   // the jittered camera-relative matrix the depth was rasterized with
+    float4   cameraPos;
     uint     width;
     uint     height;
     uint     hzbLevels;
@@ -72,9 +73,20 @@ struct PC
 };
 [[vk::push_constant]] PC pc;
 
+// invariant: the same arithmetic as the depth prepass (WorldToClip in common/globals.slang): world, then relative to the
+// camera, then clip. One absolute float32 matrix puts the corner over a thousand ulps off the raster at 250 m.
+float4 CornerToClip(float4x4 model, float3 corner, out float worldStep)
+{
+    float3 world = mul(model, float4(corner, 1.0)).xyz;
+    // Rounding follows the size of the terms, not of the sum: a mesh baked far from its pivot cancels in the product.
+    float3 terms = mul(abs(model), float4(abs(corner), 1.0)).xyz;
+    worldStep = max(terms.x, max(terms.y, terms.z)) * 5.0e-7;   // the float32 term of TexelRayOffset
+    return mul(pc.view.viewProjRel, float4(world - pc.view.cameraPos.xyz, 1.0));
+}
+
 // Nearest depth and the conservative pixel rect of the box; false when it cannot be projected (a corner on or
 // behind the camera plane or in front of the near plane), which the caller treats as visible.
-bool ProjectBox(float4x4 mvp, float3 bmin, float3 bmax, out bool outside, out float zNear, out int4 rect)
+bool ProjectBox(float4x4 model, float3 bmin, float3 bmax, out bool outside, out float zNear, out int4 rect)
 {
     uint outMask = 0x3Fu;
     bool projectable = true;
@@ -83,7 +95,8 @@ bool ProjectBox(float4x4 mvp, float3 bmin, float3 bmax, out bool outside, out fl
     [unroll] for (uint i = 0; i < 8; ++i)
     {
         float3 c = float3((i & 1u) != 0u ? bmax.x : bmin.x, (i & 2u) != 0u ? bmax.y : bmin.y, (i & 4u) != 0u ? bmax.z : bmin.z);
-        float4 p = mul(mvp, float4(c, 1.0));
+        float worldStep;
+        float4 p = CornerToClip(model, c, worldStep);
         uint m = 0u;
         m |= (p.x < -p.w) ? 1u  : 0u;
         m |= (p.x >  p.w) ? 2u  : 0u;
@@ -92,11 +105,14 @@ bool ProjectBox(float4x4 mvp, float3 bmin, float3 bmax, out bool outside, out fl
         m |= (p.z <  0.0) ? 16u : 0u;
         m |= (p.z >  p.w) ? 32u : 0u;
         outMask &= m;
-        if (p.w <= 1e-6 || p.z < 0.0) { projectable = false; continue; }
+        // Pulled towards the camera by the float32 step of a world position, which two instances round differently: up
+        // close it is worth more depth ulps than the HZB test allows.
+        float2 zw = p.zw - worldStep;
+        if (zw.y <= 1e-6 || zw.x < 0.0) { projectable = false; continue; }
         float3 ndc = p.xyz / p.w;
         lo = min(lo, ndc.xy);
         hi = max(hi, ndc.xy);
-        zNear = min(zNear, ndc.z);
+        zNear = min(zNear, zw.x / zw.y);
     }
     outside = outMask != 0u;
     rect = int4(0, 0, 0, 0);
@@ -142,10 +158,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (i >= pc.itemCount) return;
     CullItem item = pc.items[i];
     GPUObjectData obj = pc.objects[item.object];
-    float4x4 mvp = mul(pc.view.viewProj, obj.model);
 
     bool outside; float zNear; int4 rect;
-    bool projectable = ProjectBox(mvp, item.boxMin.xyz, item.boxMax.xyz, outside, zNear, rect);
+    bool projectable = ProjectBox(obj.model, item.boxMin.xyz, item.boxMax.xyz, outside, zNear, rect);
     bool prepass = (item.flags & CULL_ITEM_PREPASS) != 0u;
     bool visValid = (pc.options & OPT_VIS_VALID) != 0u && item.slot < pc.view.slotCapacity;
     bool wasVisible = visValid && pc.visibility[item.slot] != 0u;

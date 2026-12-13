@@ -59,4 +59,14 @@ namespace Luth::TAA
         j[2][1] += jitter.y * 2.0f / static_cast<f32>(h);
         return j;
     }
+
+    // Current clip -> previous clip of a static point, from two camera-relative view-projections (GlobalUniforms).
+    // invariant: relative matrices and doubles. A float32 view holds its translation in steps of 6e-5 m at 1 km, which the
+    // near plane magnifies, and the resolve then reads camera motion as object motion. see arch/rendering-pipeline.md
+    inline Mat4 CameraReprojection(const Mat4& prevRel, const Vec3& prevPos, const Mat4& currRel, const Vec3& currPos)
+    {
+        DMat4 shift(1.0);   // a position relative to the current camera -> relative to the previous one
+        for (int a = 0; a < 3; ++a) shift[3][a] = f64(currPos[a]) - f64(prevPos[a]);
+        return Mat4(DMat4(prevRel) * shift * Math::Inverse(DMat4(currRel)));
+    }
 }

@@ -1000,6 +1000,8 @@ namespace Luth
             if (it->second.restirGiConfidence)   m_NamedTextures["RestirGiConfidence"]   = it->second.restirGiConfidence;
             if (it->second.guideViewZ)           m_NamedTextures["GuideViewZ"]           = it->second.guideViewZ;
             if (it->second.guideNormalRoughness) m_NamedTextures["GuideNormalRoughness"] = it->second.guideNormalRoughness;
+            if (it->second.taaHighlight[0])      m_NamedTextures["TaaHighlightA"]        = it->second.taaHighlight[0];
+            if (it->second.taaHighlight[1])      m_NamedTextures["TaaHighlightB"]        = it->second.taaHighlight[1];
             // Reflection SVGF moments (mu1, mu2, historyLength): the harness reads .z to prove history accumulates.
             if (it->second.svgfSpecMoments[0])  m_NamedTextures["SvgfSpecMoments0"]    = it->second.svgfSpecMoments[0];
             if (it->second.svgfSpecMoments[1])  m_NamedTextures["SvgfSpecMoments1"]    = it->second.svgfSpecMoments[1];
