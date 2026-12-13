@@ -508,6 +508,13 @@ RT reflections, fog, path tracer) evaluates the same surface, BSDF, lights and v
 - **Hit shading** (`common/hit_shading.slang`). GI and reflection hits: full BSDF toward the vertex that sees them,
   one light sample, the sun, and indirect light from the environment sample plus one BSDF ray that reads the sky
   on a miss and the radiance cache on a hit (see "World-space lighting").
+- **Indirect light through glass** (`HitIndirectLighting`, ReSTIR GI only; the reflection pass traces its own leg). When
+  the BSDF ray of a glass hit is a transmission, the path goes on: straight across a thin sheet, through closed glass by
+  a refracted walk (`WalkClosedGlass`, up to 6 legs, one Fresnel choice per face, Beer over each leg, a leftover path
+  leaves whole, other glass inside is passed untinted), then one cache ray behind the glass. A straight crossing of
+  closed glass is wrong beside a block: it passes light that the side walls reflect totally. Faces are smooth on the way
+  out. The GI sample stays at the glass hit, so reuse shifts light by about 5% next to a block. Emitters NEE samples are
+  left out there, ReSTIR DI brings them through the glass. Gates: `qa_glass_gi_*`.
 - **Surface authority.** `FinishShadingNormal` (material.slang) is the one normal finish (a non-finite tangent falls
   back to the vertex normal); the slim G-buffer runs the
   graph decode, vertex colour and `SpecularAA` (Tokuyoshi in alpha^2, 2x kernel, 0.18 cap) and writes `SurfaceF0`
@@ -937,7 +944,9 @@ Normative since `world-space-lighting` (fidelity Phase 4). Numbers: `docs/develo
   view's exposed units.
 - **Update** (primary view only, once per frame, AsyncCompute): one camera path per 5x5 pixels, at most
   `maxUpdatePaths` (32k) per frame (the tile grows with resolution past it), through cache rays
-  (SOLID mask: transmissive and blended surfaces pass, like shadow rays, so the cache never holds glass). Each vertex
+  (SOLID mask: transmissive and blended surfaces pass, like shadow rays, so the cache never holds glass). What such a
+  ray brings back, sky or bounce, takes the tint of the glass it passed (`CacheRayTint`). An on-the-spot
+  estimate and a reflection hit's second bounce leave it out on a surface (1 to 2 ms on Bistro). Each vertex
   estimates its irradiance: direct (one light sample, sun, environment sample) plus pi x the radiance its
   cosine-sampled continuation returns, and records its outgoing radiance; from the second vertex a trusted entry ends
   the path (half the time at the first), which is the feedback that adds one bounce per update. One firefly clamp per sample (`radianceCache.fireflyClamp`, stats

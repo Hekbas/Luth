@@ -39,6 +39,19 @@ one per interface and one per internal reflection all miss the closed form:
 qa_glass_view_block also runs in an absorbing fog (FOG_SIGMA, reference.ps1 sets it): both ROIs then gain
 exp(FOG_SIGMA x the path inside the block), which holds no fog, over the open backdrop.
 
+Indirect light through glass (uniform unit sky or a bounced light, no sun): the floor holds only what a GI ray brings back
+from behind the glass.
+
+  qa_glass_gi_open          the floor alone: what the next two are divided by.
+  qa_glass_gi_pane          the thin pane over the whole floor: T_d / (1 - albedo R_d), T_d and R_d the cosine-weighted means
+                            of the sheet's transmittance and reflectance, the second term the light the floor sends back up.
+  qa_glass_gi_slab          the same for the closed slab: a refracted entry, absorption, internal reflections, an exit.
+  qa_glass_gi_block         a coloured block on the floor, whose side walls reflect totally. No closed form: raster against
+                            the path tracer on the floor in front of it and beside it.
+  qa_glass_gi_ceiling       the pane under a dark ceiling lit from below: a lit surface behind the glass, not the sky.
+                            Raster against the path tracer. Dark, because the radiance cache leaves out
+                            the light a pane reflects back to the ceiling.
+
 White furnace (uniform unit sky, lossless white glass, so every pixel is 1 whatever the IOR and roughness):
 
   qa_glass_furnace_closed   spheres of closed glass, columns IOR 1 / 1.5 / 2, rows roughness 0.05 / 0.5 / 1.
@@ -465,6 +478,50 @@ scene('qa_glass_lamp', 0x51,
       [view_cam(0x510), mesh(0x511, 'Pane', PLANE, frost, [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
        mesh(0x512, 'Panel', PLANE, mats['panel'], [0.0, 4.2, 2.5], [130.0, 0.0, 0.0], [4.0, 2.0, 1.0])])
 rois['qa_glass_lamp'] = {"pane": view_project([0.0, 1.0, 0.0]) + [0.27]}
+
+# Indirect light through glass. Ids in their own range.
+GI_ALBEDO, GI_HALF = 0.2, 200.0
+giFloor = material('qa_glass_gi_floor', 81, [GI_ALBEDO] * 3)
+giBlock = material('qa_glass_gi_block', 82, [1.0, 1.0, 1.0],
+                   glass={"thickness": 0.05, "attenuation": [0.9, 0.5, 0.2, 0.5], "thin": False})
+gi_floor = lambda n, mat=giFloor: mesh(n, 'Floor', PLANE, mat, [0.0, 0.0, 0.0], [-90.0, 0.0, 0.0], [GI_HALF, GI_HALF, 1.0])
+scene('qa_glass_gi_open', 0x52, [camera(0x520), gi_floor(0x521)], sky=1.0)
+scene('qa_glass_gi_pane', 0x53,
+      [camera(0x530), gi_floor(0x531),
+       mesh(0x532, 'Glass', PLANE, mats['pane'], [0.0, GLASS_Y, 0.0], [-90.0, 0.0, 0.0], [GI_HALF, GI_HALF, 1.0])], sky=1.0)
+scene('qa_glass_gi_slab', 0x54,
+      [camera(0x540), gi_floor(0x541),
+       mesh(0x542, 'Glass', CUBE, mats['slab'], [0.0, GLASS_Y, 0.0], [0.0, 0.0, 0.0], [GI_HALF, D_SLAB * 0.5, GI_HALF])],
+      sky=1.0)
+scene('qa_glass_gi_block', 0x55,
+      [camera(0x550), gi_floor(0x551, mats['floor']),
+       mesh(0x552, 'Glass', CUBE, giBlock, [0.0, 0.501, 0.0], [0.0, 0.0, 0.0], [0.5, 0.5, 0.5])], sky=1.0)
+scene('qa_glass_gi_ceiling', 0x56,
+      [camera(0x560), gi_floor(0x561, mats['floor']),
+       mesh(0x562, 'Glass', PLANE, mats['pane'], [0.0, GLASS_Y, 0.0], [-90.0, 0.0, 0.0], [5.0, 5.0, 1.0]),
+       mesh(0x563, 'Ceiling', PLANE, giFloor, [0.0, 6.0, 0.0], [90.0, 0.0, 0.0], [3.0, 3.0, 1.0]),
+       entity(0x564, 'Area', [0.0, 4.5, 0.0], [90.0, 0.0, 0.0], [1.0, 1.0, 1.0], 'areaLight',
+              {"shape": "Rect", "color": [1.0, 1.0, 1.0], "intensity": 10.0, "width": 1.0, "height": 1.0, "radius": 0.5,
+               "range": 1000.0, "castShadows": True, "volumetricScattering": 1.0})])
+for name in 'open', 'pane', 'slab', 'ceiling':
+    rois['qa_glass_gi_' + name] = {"floor": project([0.0, 0.0, 0.0]) + [0.08]}
+rois['qa_glass_gi_block'] = {"front": project([0.0, 0.0, 0.75]) + [0.02], "side": project([0.75, 0.0, 0.3]) + [0.02]}
+
+
+def slab_RT(mu, k, c):   # reflectance and transmittance of a parallel slab, internal reflections summed, tint k
+    F = fresnel(mu, 1.0 / IOR)
+    e = c ** (1.0 / cos_t(mu))
+    d = 1.0 - F * F * e * e
+    return F + (1.0 - F) ** 2 * F * e * e / d, k * (1.0 - F) ** 2 * e / d
+
+
+for name, colour, tint in ('pane', C_PANE, TINT), ('slab', C_SLAB, [1.0, 1.0, 1.0]):
+    n, out = 2000, []
+    for c, k in zip(colour, tint):
+        rt = [(slab_RT((i + 0.5) / n, k, c), 2.0 * (i + 0.5) / n / n) for i in range(n)]
+        Rd, Td = (sum(v[j] * w for v, w in rt) for j in (0, 1))
+        out.append(Td / (1.0 - GI_ALBEDO * Rd))
+    expect['qa_glass_gi_' + name] = out
 
 write(os.path.join(FIXDIR, 'qa_glass_rois.json'), {"rois": rois, "expected": expect})
 print('rois     qa_glass_rois.json')

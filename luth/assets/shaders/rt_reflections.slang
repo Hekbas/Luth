@@ -51,7 +51,7 @@ float3 ShadeHit(float3 xs, float3 V, HitSurface hs, inout uint seed)
 {
     SurfaceBRDF surf = HitSurfaceBRDF(hs, V);
     return hs.emission + HitDirectLighting(g_Lights, pc.geomTable, xs, V, hs, surf, seed)
-                       + HitIndirectLighting(g_Lights, pc.geomTable, xs, V, hs, surf, seed);
+                       + HitIndirectLighting(g_Lights, pc.geomTable, xs, V, hs, surf, false, seed);
 }
 
 [shader("compute")]
