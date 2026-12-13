@@ -1,0 +1,189 @@
+{
+    "entities": [
+        {
+            "active": true,
+            "camera": {
+                "farClip": 1000.0,
+                "nearClip": 0.009999999776482582,
+                "orthographicFar": 1.0,
+                "orthographicNear": -1.0,
+                "orthographicSize": 10.0,
+                "projection": 0,
+                "verticalFOV": 30.0
+            },
+            "parent": "",
+            "tag": "Camera",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.5,
+                    0.0
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "9e000000-0000-4000-9000-000000000001"
+        },
+        {
+            "active": true,
+            "directionalLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 10.0,
+                "rtNormalEpsilon": 0.05000000074505806,
+                "rtOriginEpsilon": 0.0010000000474974513,
+                "volumetricScattering": 1.0
+            },
+            "parent": "",
+            "tag": "Sun",
+            "transform": {
+                "position": [
+                    0.0,
+                    50.0,
+                    0.0
+                ],
+                "rotation": [
+                    -45.0,
+                    -90.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "9e000000-0000-4000-9000-000000000002"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9e000000-0000-4000-8000-000000000001",
+                "meshIndex": 0,
+                "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+            },
+            "parent": "",
+            "tag": "Floor",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    -90.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    10.0,
+                    10.0,
+                    1.0
+                ]
+            },
+            "uuid": "9e000000-0000-4000-9000-000000000003"
+        },
+        {
+            "active": true,
+            "meshRenderer": {
+                "isSkinned": false,
+                "materialUUID": "9e000000-0000-4000-8000-000000000001",
+                "meshIndex": 0,
+                "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+            },
+            "parent": "",
+            "tag": "Curb",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.014999999664723873,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    0.014999999664723873,
+                    0.014999999664723873,
+                    1.0
+                ]
+            },
+            "uuid": "9e000000-0000-4000-9000-000000000004"
+        },
+        {
+            "active": true,
+            "parent": "",
+            "pointLight": {
+                "castShadows": true,
+                "color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "intensity": 80.0,
+                "radius": 0.0,
+                "range": 1000.0,
+                "volumetricScattering": 1.0
+            },
+            "tag": "Point",
+            "transform": {
+                "position": [
+                    -2.0,
+                    2.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            },
+            "uuid": "9e000000-0000-4000-9000-000000000005"
+        }
+    ],
+    "environment": {
+        "exposure": {
+            "ev100": -0.2630344033241272
+        },
+        "fog": {
+            "albedo": [
+                0.8999999761581421,
+                0.8999999761581421,
+                0.8999999761581421
+            ],
+            "anisotropy": 0.6000000238418579,
+            "baseHeight": 0.0,
+            "enabled": false,
+            "extinction": 0.019999999552965164,
+            "falloff": 0.05000000074505806,
+            "height": 100.0
+        },
+        "sky": {
+            "hdri": "00000000-0000-0000-0000-000000000000",
+            "intensity": 0.0,
+            "rotation": 0.0,
+            "sunThreshold": 0.0
+        }
+    },
+    "version": 2
+}

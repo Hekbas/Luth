@@ -10,7 +10,7 @@
   python hdr_stats.py --negative <dump.bin>            share of pixels whose second channel is negative (a --dump of
                                                         TaaHighlightA / B: where the resolve saw an object move)
 
-Prints one JSON object: {"width", "height", "rois": [{"roi", "meanLum", "meanRgb", "pixels"}]}. Luminance is
+Prints one JSON object: {"width", "height", "rois": [{"roi", "meanLum", "minLum", "meanRgb", "pixels"}]}. Luminance is
 Rec.709. Used by reference.ps1 where one capture is scored over several regions (grey-patch stripes).
 """
 import json
@@ -80,7 +80,7 @@ def roi_stats(img, roi):
     mask = ((u - cx) * w / h) ** 2 + (v - cy) ** 2 <= r * r
     px = img[mask]
     lum = px @ np.array([0.2126, 0.7152, 0.0722])
-    return {"roi": roi, "meanLum": float(lum.mean()), "meanRgb": [float(c) for c in px.mean(0)],
+    return {"roi": roi, "meanLum": float(lum.mean()), "minLum": float(lum.min()), "meanRgb": [float(c) for c in px.mean(0)],
             "pixels": int(mask.sum())}
 
 

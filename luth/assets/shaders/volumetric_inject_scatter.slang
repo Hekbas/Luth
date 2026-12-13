@@ -183,7 +183,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             const LightSample ls = ReSampleLight(g_Lights, selIndex, uvShade, x);
             const bool isArea = LightSampleIsArea(g_Lights, selIndex);
             const float3 Tl = LightCastsShadow(g_Lights, selIndex)
-                            ? TransmittanceFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)) : float3(1.0);
+                            ? TransmittanceFrom(alpha, x, ls.L, ShadowTMax(isArea, ls.dist)) : float3(1.0);
             J += ls.Li * Tl * SegmentTransmittance(x, x + ls.L * ls.dist) * scale * PhaseHG(dot(ls.L, v), g)
                * (wSum / selTarget);
         }

@@ -1,0 +1,170 @@
+{
+ "version": 2,
+ "environment": {
+  "sky": {
+   "hdri": "00000000-0000-0000-0000-000000000000",
+   "intensity": 0.0,
+   "rotation": 0.0,
+   "sunThreshold": 0.0
+  },
+  "exposure": {
+   "ev100": -0.2630344058337938
+  }
+ },
+ "entities": [
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Camera",
+   "uuid": "9e000000-0000-4000-9000-000000000001",
+   "transform": {
+    "position": [
+     0.0,
+     0.5,
+     0.0
+    ],
+    "rotation": [
+     -90.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "camera": {
+    "farClip": 1000.0,
+    "nearClip": 0.01,
+    "orthographicFar": 1.0,
+    "orthographicNear": -1.0,
+    "orthographicSize": 10.0,
+    "projection": 0,
+    "verticalFOV": 30.0
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Sun",
+   "uuid": "9e000000-0000-4000-9000-000000000002",
+   "transform": {
+    "position": [
+     0.0,
+     50.0,
+     0.0
+    ],
+    "rotation": [
+     -45.0,
+     -90.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "directionalLight": {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "intensity": 10.0,
+    "castShadows": true
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Floor",
+   "uuid": "9e000000-0000-4000-9000-000000000003",
+   "transform": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation": [
+     -90.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     10.0,
+     10.0,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "9e000000-0000-4000-8000-000000000001",
+    "meshIndex": 0,
+    "modelUUID": "d9399440-9110-4ed9-af43-d9ea2f98fdd3"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Curb",
+   "uuid": "9e000000-0000-4000-9000-000000000004",
+   "transform": {
+    "position": [
+     0.0,
+     0.015,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     0.015,
+     0.015,
+     1.0
+    ]
+   },
+   "meshRenderer": {
+    "isSkinned": false,
+    "materialUUID": "9e000000-0000-4000-8000-000000000001",
+    "meshIndex": 0,
+    "modelUUID": "fd7f6b5d-9d15-4112-9a9f-b682bf62ca40"
+   }
+  },
+  {
+   "active": true,
+   "parent": "",
+   "tag": "Point",
+   "uuid": "9e000000-0000-4000-9000-000000000005",
+   "transform": {
+    "position": [
+     -2.0,
+     2.0,
+     0.0
+    ],
+    "rotation": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "pointLight": {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "intensity": 80.0,
+    "range": 1000.0
+   }
+  }
+ ]
+}

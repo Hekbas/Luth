@@ -109,7 +109,7 @@ bool CrossesNonShadowing(float3 x, float3 ng, float3 dir, float dist)
 {
     float3 origin, toLight; float len;
     HitShadowSegment(x, ng, dir, dist, origin, toLight, len);
-    return CrossesNonShadowingFrom(origin, toLight, ShadowTMaxFromHit(true, len));
+    return CrossesNonShadowingFrom(origin, toLight, ShadowTMax(true, len));
 }
 
 // NEE from a point inside the scene medium: one light from the shared distribution plus the sun, through the phase
@@ -127,7 +127,7 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
         LightSample ls = ReSampleLight(g_Lights, lightIndex, uvPacked, x);
         const bool  isArea = LightSampleIsArea(g_Lights, lightIndex);
         const float3 Tg = (invSourcePdf > 0.0 && any(ls.Li > 0.0) && LightCastsShadow(g_Lights, lightIndex))
-                        ? TransmittanceFrom(alpha, x, ls.L, ShadowTMaxFromHit(isArea, ls.dist)) : float3(1.0);
+                        ? TransmittanceFrom(alpha, x, ls.L, ShadowTMax(isArea, ls.dist)) : float3(1.0);
         if (invSourcePdf > 0.0 && any(ls.Li > 0.0) && any(Tg > 0.0))
         {
             const float ph = PhaseHG(dot(ls.L, v), g);
@@ -137,7 +137,7 @@ float3 MediumDirectLighting(float3 x, float3 v, float g, inout uint seed)
             float3 contrib = ls.Li * Tg * SegmentTransmittance(x, x + ls.L * ls.dist) * ph * invSourcePdf;
             if (isTri)
             {
-                if (cosL > 1.0e-6 && !CrossesNonShadowingFrom(x, ls.L, ShadowTMaxFromHit(true, ls.dist)))
+                if (cosL > 1.0e-6 && !CrossesNonShadowingFrom(x, ls.L, ShadowTMax(true, ls.dist)))
                     contrib *= MisPowerWeight(EmitterNeePdfSolid(Le, ls.dist, cosL), ph);
             }
             Lo += contrib;
@@ -169,7 +169,7 @@ float3 DirectLighting(float3 x, float3 V, HitSurface s, SurfaceBRDF surf, LobePr
         const bool lit = dot(s.ns, ls.L) > 0.0 && invSourcePdf > 0.0
                       && !(insideGlass && (lightIndex & LIGHT_TYPE_TRI) != 0u);
         const float3 Tg = (lit && LightCastsShadow(g_Lights, lightIndex))
-                        ? TransmittanceToLight(alpha, x, s.ng, ls.L, ls.dist, LightSampleIsArea(g_Lights, lightIndex))
+                        ? TransmittanceToLightFromHit(alpha, x, s.ng, ls.L, ls.dist, LightSampleIsArea(g_Lights, lightIndex))
                         : float3(1.0);
         if (lit && any(Tg > 0.0))
         {

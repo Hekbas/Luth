@@ -1,5 +1,5 @@
 // Rays of the ReSTIR GI passes: the bounce that makes a sample, and the rays that test whether a reuse domain could
-// have made it. Both leave from GiRayOrigin.
+// have made it. Both leave from SurfaceRayOrigin.
 // invariant: p is the domain's TexelSurfacePoint, not the de-jittered point the targets use: that one is stable from
 // frame to frame but off the surface. see arch/rendering-pipeline.md
 import globals;
@@ -7,12 +7,7 @@ import restir_common;          // OctDecode
 import restir_gi_common;       // GIReservoir, target, shift
 import material;
 import material_bindings_rt;   // CandidatePasses (Set 3 material, Set 4 bindless)
-import visibility;             // TLAS (Set 0 b6), TexelRayOffset
-
-public float3 GiRayOrigin(float3 p, float3 n, float3 dir)
-{
-    return p + n * TexelRayOffset(p) + dir * ubo.rtShadowParams.y;
-}
+import visibility;             // TLAS (Set 0 b6), SurfaceRayOrigin
 
 // True when the domain at p reaches the sample point (a surface, or the virtual point of a sky sample).
 // invariant: aimed from the offset origin. The direction from p itself runs parallel to the real segment, so on a surface
@@ -21,10 +16,10 @@ public float3 GiRayOrigin(float3 p, float3 n, float3 dir)
 // their coverage already decided which samples exist, and drawing it again every frame fades the history behind them.
 public bool GiDomainSees(GtGeomEntry* geomTable, float3 p, float3 n, float3 samplePos)
 {
-    const float3 origin = GiRayOrigin(p, n, normalize(samplePos - p));
+    const float3 origin = SurfaceRayOrigin(p, n, normalize(samplePos - p));
     const float3 toS    = samplePos - origin;
     const float  dist   = max(length(toS), 1e-5);
-    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = toS / dist; ray.TMax = ShadowTMaxFromHit(true, dist);
+    RayDesc ray; ray.Origin = origin; ray.TMin = 0.0; ray.Direction = toS / dist; ray.TMax = ShadowTMax(true, dist);
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, GT_VIS_ALL, ray);
     while (q.Proceed())

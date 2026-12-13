@@ -116,6 +116,6 @@ namespace Luth
     {
         bool  castShadows     = true;
         float rtOriginEpsilon = 0.001f;   // world-space offset along the ray (avoids self-intersection at the origin)
-        float rtNormalEpsilon = 0.05f;    // normal-offset multiplier scaled by (1 - NdotL) toward grazing
+        float rtNormalEpsilon = 0.05f;    // upper bound of the normal offset (TexelRayOffset, visibility.slang)
     };
 }
