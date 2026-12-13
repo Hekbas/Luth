@@ -12,7 +12,7 @@ Each differing pixel is also classed by the instance A drew there. Culling keeps
 id is per draw item, so a pixel whose A instance appears nowhere in B's frame is geometry B dropped (droppedPixels,
 the false-occlusion count) unless it lost a tie (below); one whose A instance B still drew elsewhere is a seam trade
 between two drawn instances (tradedPixels), an exact-depth tie whose owner can follow draw order, and tradedFar counts
-the trades that do not find B's id within one pixel.
+the trades that do not find B's id within one pixel and, when depth was dumped, changed depth too.
 
 An instance a few pixels large can vanish by losing such a tie. Its depth tells the two apart: geometry that went missing
 uncovers whatever lay behind it, a tie leaves the same depth under another owner. An absent instance counts as tied
@@ -69,7 +69,10 @@ def classify(ia, ib, depths):
     for y in range(3):
         for x in range(3):
             near |= p[y:y + ia.shape[0], x:x + ia.shape[1]] == ib
-    far = int(np.count_nonzero(diff & ~near & np.isin(ia, np.unique(ib))))
+    far = diff & ~near & np.isin(ia, np.unique(ib))
+    if depths is not None and depths[0].shape == depths[1].shape == ia.shape:
+        far &= depths[0] != depths[1]   # the same depth under another owner is a tie wherever the owner's other pixels are
+    far = int(np.count_nonzero(far))
     return dropped, tied, traded, far
 
 

@@ -1762,7 +1762,7 @@ if ($Suites -contains 'geometry') {
             Add-Row 'geometry' "culling: $name occlusion vs frustum-only" 'false-occlusion px (instance dropped)' $on.droppedPixels '0' (Status-For $c ($on.droppedPixels -eq 0)) ("{0} frames, {1} px" -f $on.frames, $on.pixels)
             $tradeMax = [math]::Floor($on.pixels * 1e-6)
             $ties = $on.tradedPixels + $on.tiedPixels
-            Add-Row 'geometry' "culling: $name depth ties vs frustum-only" 'px that changed owner at a tie' $ties "<=$tradeMax, trades within 1 px" (Status-For $c ($ties -le $tradeMax -and $on.tradedFar -eq 0)) ("{0} traded ({1} beyond 1 px), {2} lost by instances gone from the frame" -f $on.tradedPixels, $on.tradedFar, $on.tiedPixels)
+            Add-Row 'geometry' "culling: $name depth ties vs frustum-only" 'px that changed owner at a tie' $ties "<=$tradeMax, trades at one depth" (Status-For $c ($ties -le $tradeMax -and $on.tradedFar -eq 0)) ("{0} traded ({1} at another depth), {2} lost by instances gone from the frame" -f $on.tradedPixels, $on.tradedFar, $on.tiedPixels)
             Add-Row 'geometry' "culling: $name negative control (HZB biased 25 % nearer)" 'false-occlusion px (instance dropped)' $bias.droppedPixels '>0 (caught)' (Status-For $codes['bias'] ($bias.droppedPixels -gt 0)) ("worst frame {0}" -f $bias.worstFramePixels)
             # The GPU path against the per-object path (different code: frustum test, compaction, bucket draws), so a
             # bug both culled runs share cannot cancel. Bucket order can flip exact-depth ties, a few pixels at most;
