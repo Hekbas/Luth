@@ -188,6 +188,7 @@
 | v3.31.5 | `harness-exit-codes` | LuthShot exits 2 on any logged error even without `--log`, captures wait while a model loads instead of giving up after 600 frames | 2026-12-13 |
 | v3.31.6 | `emitter-mean` | Textured emitters light with a mean per triangle over its own UV footprint, the path tracer reads the exact emission at a light sample, shadow rays from hits aim from their offset origin so near emitters no longer hide themselves, closed-form half-black panel gates | 2026-12-13 |
 | v3.31.7 | `denoise-contract` (#203, D) | Denoisers take a group of signals with packed guides, hit distance and separate reservoir confidence (SVGF output unchanged), GTAO history follows moving occluders within 2 frames, upscaler gates no longer measure GI trails or single glints | 2026-12-14 |
+| v3.31.8 | `camera-relative-rest` | Occlusion culling, TAA object motion, editor grid and debug lines use the camera-relative matrices too: thin decals 250 m out are no longer culled, static scenes 1 km out no longer read as moving, far decal gate, `--near` and `--grid` for captures | 2026-12-14 |
 
 ---
 
