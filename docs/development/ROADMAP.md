@@ -191,6 +191,7 @@
 | v3.31.8 | `camera-relative-rest` | Occlusion culling, TAA object motion, editor grid and debug lines use the camera-relative matrices too: thin decals 250 m out are no longer culled, static scenes 1 km out no longer read as moving, far decal gate, `--near` and `--grid` for captures | 2026-12-14 |
 | v3.31.9 | `gi-through-glass` | GI bounce rays carry light through glass: straight across thin panes, a refracted walk with total reflection through closed glass, cache rays take the tint of glass on their way, five closed-form or path-traced scenes, AttenuationTest limit back to 0.10 | 2026-12-14 |
 | v3.31.10 | `shadow-ray-origins` | Sun, local, ReSTIR DI and fog shadow rays start at the rasterized point instead of 5 cm out and aim at their light from there: contact shadows close, light no longer leaks through thin gaps, Sponza sun within 4% of the path tracer, contact, ceiling and acne gates | 2026-12-14 |
+| v3.31.11 | `editor-clean-open` | Opening a project leaves its files alone (writers skip unchanged text and keep line endings), captures no longer depend on what was cooked before (radiance cache cleared at warm-up), DebugASan builds the editor | 2026-12-14 |
 
 ---
 
