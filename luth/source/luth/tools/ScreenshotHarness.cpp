@@ -916,9 +916,9 @@ namespace Luth
         for (size_t e = 0; e < m_Spec.seqEvents.size(); ++e)
         {
             const u32 f0 = m_Spec.seqEvents[e].first;
-            const u32 f1 = (e + 1 < m_Spec.seqEvents.size()) ? m_Spec.seqEvents[e + 1].first
-                                                             : u32(m_SeqFrameLum.size()) - 1;
+            const u32 last = u32(m_SeqFrameLum.size()) - 1;
             if (f0 >= m_SeqFrameLum.size()) continue;
+            const u32 f1 = (e + 1 < m_Spec.seqEvents.size()) ? std::min(m_Spec.seqEvents[e + 1].first, last) : last;
             const f64 before = m_SeqFrameLum[f0];
             // Settled value: mean of the last quarter of the event's window.
             const u32 tail0 = f1 - (f1 - f0) / 4;
