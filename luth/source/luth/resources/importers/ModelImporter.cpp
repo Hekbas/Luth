@@ -1090,9 +1090,10 @@ namespace Luth
             }
             if (hasSpecular)
             {
-                const f32 ior = matJson.value("ior", 1.5f), root = (ior - 1.0f) / (ior + 1.0f);
-                const f32 lum = 0.2126f * sc.r + 0.7152f * sc.g + 0.0722f * sc.b;
-                matJson["specular"] = std::max(specFactor * std::min(lum, 1.0f / std::max(root * root, 1e-4f)), 0.0f);
+                // Double: in float the rounding differs between build configs, and the .mat with it.
+                const f64 ior = matJson.value("ior", 1.5f), root = (ior - 1.0) / (ior + 1.0);
+                const f64 lum = 0.2126 * sc.r + 0.7152 * sc.g + 0.0722 * sc.b;
+                matJson["specular"] = static_cast<f32>(std::max(specFactor * std::min(lum, 1.0 / std::max(root * root, 1e-4)), 0.0));
                 if (sc.r != sc.g || sc.g != sc.b)
                     Degrade("specular colour reduced to its luminance");
             }

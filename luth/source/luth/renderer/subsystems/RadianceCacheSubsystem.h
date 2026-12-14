@@ -64,6 +64,7 @@ namespace Luth
         Vec3 m_Anchor{ 0.0f };           // the primary view's camera at the last update; keys every view this frame
         u64  m_LightingHash = 0;
         u64  m_GeometryHash = 0;
+        u32  m_WarmupEpoch = 0;          // HarnessRenderSettings::accumEpoch the entries belong to
         u32  m_FastFrames = 0;           // updates left on the short window after a lighting or geometry change
         u32  m_ResetUpdates = 0;         // updates left that restart every entry and trust none
     };

@@ -8,10 +8,9 @@
 #include "luth/resources/AssetDatabase.h"
 #include "luth/resources/AssetManager.h"
 #include "luth/resources/AssetSerializer.h"
+#include "luth/resources/FileSystem.h"
 #include "luth/resources/importers/PhysicsMaterialImporter.h"
 #include "luth/core/time/Time.h"
-
-#include <fstream>
 
 namespace Luth
 {
@@ -78,15 +77,7 @@ namespace Luth
         nlohmann::json json;
         material.Serialize(json);
 
-        {
-            std::ofstream out(meta.Path);
-            if (!out.is_open())
-            {
-                LH_LOG(Editor, error, "PhysicsMaterialEditor: cannot open {} for write", meta.Path.string());
-                return;
-            }
-            out << json.dump(4);
-        }
+        if (!FileSystem::WriteTextAtomic(meta.Path, json.dump(4))) return;
 
         PhysicsMaterialAssetData data;
         data.JsonData = std::move(json);
