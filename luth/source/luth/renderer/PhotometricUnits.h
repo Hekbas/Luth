@@ -21,6 +21,10 @@ namespace Luth::Units
     inline f32 ExposureFromEV100(f32 ev100) { return 1.0f / (1.2f * std::exp2(ev100)); }
     inline f32 EV100FromExposure(f32 exposure) { return -std::log2(1.2f * exposure); }
 
+    // Auto exposure: the metered mean luminance maps to this exposed value, 18% grey (the reflected-light meter
+    // constant this implies is K = 100 x 0.18 x 1.2 = 21.6, not the 12.5 that lands a mean at 0.104).
+    inline constexpr f32 kMeterMidGrey = 0.18f;
+
     // Mechanical conversion of pre-photometric content: a unitless emitter value v becomes v * kLegacyUnitScale
     // in the units above, and the scene exposes at kLegacyReferenceEV100, which renders it exactly as before.
     // EV 14 maps the reference scenes' suns and skies to plausible daylight; the artistic re-tune comes later.

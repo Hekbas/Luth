@@ -33,6 +33,7 @@ namespace Luth::Reflect
         OmitInvalid = 1u << 6,   // invalid UUID / entity is not written
         Union       = 1u << 7,   // visibleIf also gates serialization (inactive union member)
         Runtime     = 1u << 8,   // never serialized (read-back state)
+        OmitDefault = 1u << 9,   // a value equal to loadDefault is not written to scene files (editor state has it)
         Default     = Serialize | Edit,
     };
 

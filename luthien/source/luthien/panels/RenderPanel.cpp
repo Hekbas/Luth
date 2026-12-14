@@ -383,8 +383,41 @@ namespace Luth
                             const UI::EditState st = UI::Property(label, value, speed, lo, hi);
                             if (st.committed) commitEnv((std::string("Change ") + label).c_str(), key, UI::ConsumeItemPreEdit<float>(st.itemId));
                         };
+                        {
+                            static const char* const kModes[] = { "Manual", "Auto" };
+                            int mode = static_cast<int>(env.exposure.mode);
+                            const int old = mode;
+                            if (UI::PropertyCombo("Exposure", mode, kModes, 2).changed && mode != old) {
+                                env.exposure.mode = static_cast<SceneEnvironment::Exposure::Mode>(mode);
+                                commitEnv("Change Exposure Mode", "exposure.mode", kModes[old]);
+                            }
+                            Tip("Auto meters the image and adapts to it, per view.");
+                        }
                         envFloat("Exposure (EV100)", "exposure.ev100", env.exposure.ev100, 0.05f, -6.0f, 20.0f);
-                        Tip("Manual camera exposure. EV 14-15 daylight, 8-10 bright interior, 3-6 dim interior.");
+                        Tip(env.exposure.IsAuto() ? "Where the eye starts in a new view or scene."
+                                                  : "Manual camera exposure. EV 14-15 daylight, 8-10 bright interior, 3-6 dim interior.");
+                        if (env.exposure.IsAuto()) {
+                            envFloat("Min EV100", "exposure.minEV100", env.exposure.minEV100, 0.05f, -10.0f, 25.0f);
+                            Tip("How far the eye adapts to the dark.");
+                            envFloat("Max EV100", "exposure.maxEV100", env.exposure.maxEV100, 0.05f, -10.0f, 25.0f);
+                            envFloat("Meter From (%)", "exposure.lowPercent", env.exposure.lowPercent, 0.1f, 0.0f, 100.0f);
+                            Tip("The darkest pixels up to this share of the image are not metered.");
+                            envFloat("Meter To (%)", "exposure.highPercent", env.exposure.highPercent, 0.1f, 0.0f, 100.0f);
+                            Tip("The brightest pixels past this share of the image are not metered.");
+                            envFloat("Speed Up (1/s)", "exposure.speedUp", env.exposure.speedUp, 0.05f, 0.0f, 100.0f);
+                            Tip("Adaptation toward a brighter scene. 90% of a change takes 2.3 / speed seconds.");
+                            envFloat("Speed Down (1/s)", "exposure.speedDown", env.exposure.speedDown, 0.05f, 0.0f, 100.0f);
+                            Tip("Adaptation toward a darker scene.");
+                            envFloat("Exposure Bias (stops)", "exposure.bias", env.exposure.bias, 0.05f, -10.0f, 10.0f);
+                            Tip("Positive brightens. At 0 the metered mean lands on 18% grey.");
+                            if (const ViewResources* vr = m_RS->GetPipeline().GetViewResources(&m_RS->GetSceneTargets())) {
+                                UI::PropertyLabel("Adapted EV100");
+                                const AutoExposure::Readback eye = vr->preExposureStep.last;
+                                if (eye.renderIndex) ImGui::TextDisabled("%.2f (target %.2f)", eye.adaptedEV, eye.targetEV);
+                                else                 ImGui::TextDisabled("-");
+                                ImGui::PopItemWidth();
+                            }
+                        }
                         envFloat("Sky Intensity (nits)", "sky.intensity", env.sky.intensity, 50.0f, 0.0f, 1.0e6f);
                         Tip("Luminance of an HDRI texel of value 1. Lights and shows the sky.");
                         envFloat("Sky Rotation (deg)", "sky.rotation", env.sky.rotationDeg, 0.5f, -180.0f, 180.0f);

@@ -350,8 +350,9 @@ namespace Luth
         PostProcessUBO ubo{};
         ubo.bloomThreshold      = s.bloomThreshold;
         ubo.bloomIntensity      = s.bloomIntensity;
-        // Scene colour arrives pre-exposed; only the compensation (and a future auto-exposure delta) remain.
+        // Scene colour arrives pre-exposed; only the compensation remains. Auto exposure reads the eye's state instead.
         ubo.exposure            = (vr->exposure.preExposure > 0.0f) ? vr->exposure.exposure / vr->exposure.preExposure : 1.0f;
+        ubo.exposureState       = m_Pipeline->GetAutoExposure().StateAddress(*vr);
         ubo.contrast            = s.contrast;
         ubo.saturation          = s.saturation;
         // Data debug modes (normals/IDs/[0,1] channels) must not be tonemapped or graded; a negative
@@ -604,6 +605,8 @@ namespace Luth
                 pc.srcTexel  = { 1.0f / float(srcW), 1.0f / float(srcH) };
                 pc.dstSize   = { (i32)dstW, (i32)dstH };
                 pc.threshold = s.bloomThreshold;
+                // Auto: the threshold is in shown units, and the pre-exposure trails the eye by up to its tolerance.
+                if (vr->autoExposure) pc.threshold *= std::exp2(vr->preExposureStep.eye - vr->exposure.ev100);
                 pc.knee      = 0.5f;
                 pc.prefilter = 1u;
                 pc.inject    = HarnessRenderSettings::Get().inject;
@@ -669,7 +672,8 @@ namespace Luth
         return h[0];
     }
 
-    RG::ResourceHandle PostProcessSubsystem::AddCompositePass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor, RG::ResourceHandle bloomResult)
+    RG::ResourceHandle PostProcessSubsystem::AddCompositePass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor, RG::ResourceHandle bloomResult,
+                                                              RG::BufferHandle exposureState)
     {
         LH_PROFILE_FUNCTION();
         const auto* view = m_Pipeline->GetCurrentView();
@@ -685,7 +689,7 @@ namespace Luth
         auto ldrVk = std::static_pointer_cast<VKTexture>(view->targets->GetLDROutput());
 
         rg.AddPass<PostProcessPassData>("PostProcess",
-            [&, sceneColor, bloomResult, ldrVk](PostProcessPassData& data, RG::RenderPassBuilder& builder)
+            [&, sceneColor, bloomResult, exposureState, ldrVk](PostProcessPassData& data, RG::RenderPassBuilder& builder)
             {
                 const auto* v = m_Pipeline->GetCurrentView();
                 RG::TextureDesc desc;
@@ -702,6 +706,8 @@ namespace Luth
                 data.hdrInput = builder.Read(sceneColor);
                 if (bloomResult.IsValid())
                     data.bloomInput = builder.Read(bloomResult);
+                if (exposureState.IsValid())
+                    builder.ReadBufferFragment(exposureState);
 
                 outputHandle = data.output;
             },

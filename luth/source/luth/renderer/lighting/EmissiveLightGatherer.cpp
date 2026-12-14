@@ -129,7 +129,7 @@ namespace Luth
         }
         mixF(settings.minPowerLum);
         // The power floor is judged in exposed units, so the same triangles survive at any EV and emitter scale.
-        const f32 floorExposure = Units::ExposureFromEV100(snapshot.environment.exposure.ev100
+        const f32 floorExposure = Units::ExposureFromEV100(snapshot.environment.exposure.DarkestEV100()
                                                            + HarnessRenderSettings::Get().evOffset);
         mixF(floorExposure);
         // Static emitters keep their cached tris. So does the one render whose rows predate a model reload (their

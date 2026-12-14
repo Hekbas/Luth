@@ -111,6 +111,7 @@ namespace Luth
         m_Restir.Init(*this);
         m_RestirGi.Init(*this);
         m_RadianceCache.Init(*this);
+        m_AutoExposure.Init(*this);
         m_SlangParity.Init(*this);
         m_PathTrace.Init(*this);
         m_Reflections.Init(*this);
@@ -164,6 +165,7 @@ namespace Luth
                               || m_Restir.OnShaderReloaded(name, spv)
                               || m_RestirGi.OnShaderReloaded(name, spv)
                               || m_RadianceCache.OnShaderReloaded(name, spv)
+                              || m_AutoExposure.OnShaderReloaded(name, spv)
                               || m_PathTrace.OnShaderReloaded(name, spv)
                               || m_Reflections.OnShaderReloaded(name, spv)
                               || m_DenoiseGuides.OnShaderReloaded(name, spv);
@@ -250,6 +252,7 @@ namespace Luth
         m_PathTrace.Shutdown();
         m_SlangParity.Shutdown();
         m_RestirGi.Shutdown();
+        m_AutoExposure.Shutdown();
         m_RadianceCache.Shutdown();
         m_Restir.Shutdown();
         m_Rt.Shutdown();
@@ -603,6 +606,8 @@ namespace Luth
         RG::ResourceHandle hdrForPost  = ptActive ? ptColorHandle : taaColor;
         // Resolve the active shade mode once (PT forces Lit). Hoisted here so the bloom gate and the slim-viz dispatch below share it.
         const ShadeMode shadeMode = (ptActive || (!ViewFull() && m_System.GetShadeMode() == ShadeMode::RestirGiReservoir)) ? ShadeMode::Lit : m_System.GetShadeMode();
+        // Meters the finished radiance; debug views hold the eye instead of exposing for what they show.
+        const RG::BufferHandle exposureState = m_AutoExposure.AddPasses(rg, hdrForPost, shadeMode == ShadeMode::Lit);
         // Bloom is skipped at strength 0 (composite adds bloom x strength; AddCompositePass guards an
         // invalid handle) and for every non-Lit mode: bloom is a radiance effect that smears over data
         // views and clutters radiance debug. Reads PRE-grid color so grid lines don't bloom.
@@ -610,7 +615,7 @@ namespace Luth
                                           && shadeMode == ShadeMode::Lit)
                                          ? m_PostProcess.AddBloomPasses(rg, hdrForPost)
                                          : RG::ResourceHandle{};
-        RG::ResourceHandle ldrOutput = m_PostProcess.AddCompositePass(rg, hdrForPost, bloomResult);
+        RG::ResourceHandle ldrOutput = m_PostProcess.AddCompositePass(rg, hdrForPost, bloomResult, exposureState);
         // Grid composites over the display output, never into hdrForPost: with TAA on that image IS the
         // history, and lines drawn into it would be reprojected into the next frame.
         if (view.drawGrid && !ptActive)

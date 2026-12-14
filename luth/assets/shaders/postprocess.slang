@@ -17,7 +17,7 @@ struct PostProcessUBO
     uint2 viewportSize;
     int   transfer;      // TRANSFER_GAMMA22 | TRANSFER_SRGB
     uint  noScrub;       // harness negative control: scene colour keeps NaN/Inf
-    float _pad2, _pad3;
+    uint2 exposureState; // auto exposure: address (lo, hi) of this frame's adapted state; 0 = `exposure` applies
 };
 [[vk::binding(2, 0)]] ConstantBuffer<PostProcessUBO> pp;
 
@@ -76,7 +76,10 @@ float4 main(FIn i) : SV_Target
                                         : lerp(color, bloom, pp.bloomIntensity);
     }
 
-    color *= pp.exposure;
+    float exposure = pp.exposure;
+    if (any(pp.exposureState != uint2(0u)))
+        exposure = ((float*)((uint64_t(pp.exposureState.y) << 32) | uint64_t(pp.exposureState.x)))[1];   // displayScale
+    color *= exposure;
 
     // Vignette is a lens falloff, so it scales scene radiance before the curve; after it, it would also
     // bend the tone curve's contrast toward the corners.

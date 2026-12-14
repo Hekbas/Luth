@@ -9,6 +9,7 @@
 #include "luth/scene/Entity.h"
 #include "luth/scene/Components.h"
 #include "luth/scene/SceneSerializer.h"
+#include "luth/scene/reflection/ComponentRegistry.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -151,6 +152,9 @@ void BuildAllComponentsScene(Scene& scene)
     SceneEnvironment& env = scene.GetEnvironment();
     env.sky.hdri = Id(15, 15); env.sky.intensity = 30000.0f; env.sky.rotationDeg = 45.0f;
     env.sky.sunThreshold = 32.0f; env.exposure.ev100 = 13.5f;
+    env.exposure.mode = SceneEnvironment::Exposure::Mode::Auto; env.exposure.minEV100 = -2.0f; env.exposure.maxEV100 = 15.0f;
+    env.exposure.lowPercent = 20.0f; env.exposure.highPercent = 95.0f; env.exposure.speedUp = 2.0f;
+    env.exposure.speedDown = 0.5f; env.exposure.bias = 0.25f;
     env.fog.enabled = true; env.fog.extinction = 0.03f; env.fog.baseHeight = -2.0f; env.fog.falloff = 0.1f;
     env.fog.height = 40.0f; env.fog.albedo = { 0.9f, 0.85f, 0.8f }; env.fog.anisotropy = 0.7f;
 }
@@ -166,6 +170,33 @@ TEST_CASE("SceneSerializer: all-components fixture matches its golden [scene]")
     Scene reloaded;
     REQUIRE(SceneSerializer::LoadFromString(reloaded, saved));
     CHECK(SceneSerializer::SaveToString(reloaded) == saved);
+}
+
+// A Manual scene is written as before auto exposure existed; editor state names the mode, or undo could not leave Auto.
+TEST_CASE("SceneSerializer: the exposure mode is omitted only from Manual scene files [scene]")
+{
+    const Reflect::TypeInfo& type = Reflect::EnvironmentType();
+    SceneEnvironment env;
+    env.exposure.speedUp = 9.0f;
+    CHECK_FALSE(type.Save(&env)["exposure"].contains("mode"));
+    CHECK(type.Save(&env)["exposure"]["speedUp"] == 9.0f);   // a Manual scene keeps the Auto tuning it was given
+    CHECK_FALSE(type.Save(&env)["exposure"].contains("speedDown"));
+    const Reflect::json manual = type.Save(&env, Reflect::ComponentInfo::k_EditState);
+    CHECK(manual["exposure"]["mode"] == "Manual");
+
+    env.exposure.mode = SceneEnvironment::Exposure::Mode::Auto;
+    const Reflect::json saved = type.Save(&env);
+    CHECK(saved["exposure"]["mode"] == "Auto");
+    CHECK(saved["exposure"]["speedUp"] == 9.0f);
+    type.Load(&env, manual, /*applyDefaults=*/false, Reflect::ComponentInfo::k_EditState);
+    CHECK_FALSE(env.exposure.IsAuto());
+
+    SceneEnvironment loaded;
+    type.Load(&loaded, saved);
+    CHECK(loaded.exposure.IsAuto());
+    CHECK(loaded.exposure.speedUp == 9.0f);
+    type.Load(&loaded, Reflect::json::object());
+    CHECK_FALSE(loaded.exposure.IsAuto());
 }
 
 // Records that omit keys take the old loader's fallbacks (which differ from struct defaults in places).

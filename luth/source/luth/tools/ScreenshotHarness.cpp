@@ -789,6 +789,9 @@ namespace Luth
         {
             auto* rsH = SystemRegistry::GetSystem<RenderingSystem>();
             const ViewResources* vrH = rsH ? rsH->GetPipeline().GetCurrentViewResources() : nullptr;
+            const auto eye = vrH && vrH->autoExposure ? AutoExposureSubsystem::Newest(*vrH) : AutoExposure::Readback{};
+            const f32  ev  = vrH ? vrH->exposure.ev100 : 0.0f;
+            m_SeqExposure.push_back({ eye.renderIndex ? eye.adaptedEV : ev, eye.renderIndex ? eye.targetEV : ev, ev });
             m_SeqResets.push_back(vrH ? vrH->history.Reasons() : 0u);   // one entry per frame, index == frame
             m_SeqPtSamples.push_back(rsH ? rsH->GetPipeline().GetPathTrace().GetLastSampleCount() : 0u);
         }
@@ -896,6 +899,17 @@ namespace Luth
         j["lightSlots"]  = { { "renames", m_SlotRenames }, { "earlyReuse", m_SlotEarlyReuse } };
         j["resets"]      = m_SeqResets;     // ViewHistory reason bits of the frame scored at that index
         j["sceneProbe"]  = m_SeqProbeRun;   // -1 without harness.sceneProbe
+        // Per frame, EV100: what the display shows (project compensation excluded), what the meter asks for and what the
+        // pre-exposure stands for. Equal in Manual.
+        nlohmann::json exposure = { { "adaptedEV100", nlohmann::json::array() }, { "targetEV100", nlohmann::json::array() },
+                                    { "preExposureEV100", nlohmann::json::array() } };
+        for (const auto& e : m_SeqExposure)
+        {
+            exposure["adaptedEV100"].push_back(e[0]);
+            exposure["targetEV100"].push_back(e[1]);
+            exposure["preExposureEV100"].push_back(e[2]);
+        }
+        j["exposure"]    = std::move(exposure);
         j["ptSamples"]   = m_SeqPtSamples;  // path tracer accumulation per frame (0 in the realtime path)
 
         nlohmann::json events = nlohmann::json::array();

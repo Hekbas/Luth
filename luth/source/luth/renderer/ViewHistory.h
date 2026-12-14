@@ -9,7 +9,7 @@ namespace Luth
     // Every consumer that reads data a view wrote on an earlier render. see arch/rendering-pipeline.md "Persistence"
     enum class HistoryChannel : u8
     {
-        Taa, Fog, RestirDi, RestirGi, SvgfDi, SvgfDiSpec, SvgfGi, SvgfRefl, PathTrace, Gtao,
+        Taa, Fog, RestirDi, RestirGi, SvgfDi, SvgfDiSpec, SvgfGi, SvgfRefl, PathTrace, Gtao, Exposure,
         Count
     };
 
