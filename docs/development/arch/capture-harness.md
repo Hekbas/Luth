@@ -165,7 +165,8 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
   `reset` (cut in place), `reset-scene` (`Scene::RequestHistoryReset`), `resize:<W>x<H>`, `scene:<path>`,
   `set:<assignment>`.
 - **Recorded per frame:** the primary view's `ViewHistory` reset reasons, the scene probe run (with
-  `harness.sceneProbe`), path-tracer sample counts, and a light-slot audit (renames and early reuse inside the
+  `harness.sceneProbe`), path-tracer sample counts, `exposure` (EV100 arrays: adapted, target, and what the
+  pre-exposure stands for; auto adaptation needs `--time-step`), and a light-slot audit (renames and early reuse inside the
   quarantine, which break the identity ReSTIR history keys on).
 - `--seq-dump <dir>` writes each frame as `frame_NNN.pfm` (from `--seq-dump-from`); `--seq-dump-ids <dir>` writes
   each frame's EntityID and depth buffers (`ids_NNN.bin`, `depth_NNN.bin`) for the culling gate.
@@ -176,7 +177,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 
 | Script | Does |
 |---|---|
-| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, links, cache, soak, temporal, scenes, geometry) |
+| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, links, exposure, cache, soak, temporal, scenes, geometry) |
 | `furnace.ps1` | White-furnace raster-vs-path-tracer agreement; unoccluded fixtures gate, the roofed one is reported only |
 | `bench_ab.ps1` | Interleaved A/B frame benchmark of a reference build against this checkout, waiting for an idle GPU per run |
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
@@ -186,6 +187,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 | `ids_compare.py` | Per-pixel EntityID diff between two `--seq-dump-ids` runs (culling gate); depth tells a lost tie from missing geometry |
 | `parity_ab.ps1` | Raster image parity of two builds on float captures, against the base build's own run-to-run floor |
 | `test_gates.py` | Tests the gate scripts without a GPU: depth ties, and every suite on a LuthShot that dies each run |
+| `exposure_meter.py` | The EV100 the auto-exposure meter must report for a capture, from an exact sort of its pixels |
 | `mirror_board.py` | Reflects a scene in x and scores the render against the reflected original (winding gate) |
 | `hdr_stats.py` | ROI statistics, peak value or a comparison of `--hdr` captures |
 | `fit_ltc.py` | Fits the LTC table area lights use to the engine's GGX lobe |

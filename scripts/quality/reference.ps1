@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | denoise | history | fog | glass | area | shadows | cache | soak | temporal | scenes | geometry | materials | links
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | denoise | history | fog | glass | area | shadows | exposure | cache | soak | temporal | scenes | geometry | materials | links
 #   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #   .\reference.ps1 -LockAs <name>           # take turns on the GPU with other runs on this machine
@@ -18,7 +18,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'denoise', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'denoise', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'exposure', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -2320,6 +2320,142 @@ if ($Suites -contains 'reconstruct') {
         }
         Add-Row 'reconstruct' "$($s.Name): Quality flicker" 'post-TAA CoV / Native' $(if ($r.jittered.cov) { [math]::Round($r.quality.cov / $r.jittered.cov, 3) }) '<=1.25' `
             (Status-For $r.quality.code ($r.quality.cov -le 1.25 * $r.jittered.cov))
+    }
+}
+
+# ---- Auto exposure: meter, adaptation, and a pre-exposure that moves under the histories ----
+if ($Suites -contains 'exposure') {
+    $grey = 0.18 * 1.2
+    $card = @($Project, '--scene', (Join-Path $sceneDir 'qa_exposure_card.luth'), '--width', '320', '--height', '240', '--frames', '12')
+    function Last-EV($j) { if ($j) { return [double]$j.exposure.adaptedEV100[-1] } else { return [double]::NaN } }
+    function Fresh-Seq([string[]] $argv, [string] $tag) {
+        Remove-Item "$Out\$tag.json", "$Out\$tag.ldr.json" -ErrorAction SilentlyContinue
+        $c = Invoke-Shot ($argv + @('--sequence', "$Out\$tag.json")) "$Out\$tag.log"
+        return [pscustomobject]@{ Code = $c; Json = (Read-Json "$Out\$tag.json") }
+    }
+
+    # Calibration: a uniform card of luminance L must put the eye at log2(L / 0.216) and show as AgX(0.18).
+    foreach ($L in 1, 10, 100) {
+        $tag  = "exposure_card_$L"
+        $r    = Fresh-Seq ($card + @('--set', "harness.emissive=$L", '--seq-frames', '2', '--ldr-metrics', "$Out\$tag.ldr.json")) $tag
+        $want = [math]::Log($L / $grey, 2)
+        $ev   = Last-EV $r.Json
+        Add-Row 'exposure' "grey card, $L nit" 'adapted EV100 - log2(L / 0.216)' ([math]::Round($ev - $want, 4)) '+/-0.05' (Status-For $r.Code ([math]::Abs($ev - $want) -le 0.05))
+        $ldr  = Read-Json "$Out\$tag.ldr.json"
+        $code = if ($ldr) { [double]$ldr.meanCode[1] } else { [double]::NaN }
+        Add-Row 'exposure' "grey card, $L nit" 'display code' ([math]::Round($code, 2)) '127+/-2' (Status-For $r.Code ([math]::Abs($code - 127) -le 2))
+    }
+    # The meter divides the pre-exposure out, and black or broken pixels do not count.
+    foreach ($v in @(@{ Tag = 'pre-exposure x4'; Set = 'harness.evOffset=-2' }, @{ Tag = 'pre-exposure x1/4'; Set = 'harness.evOffset=2' },
+                     @{ Tag = 'NaN block'; Set = 'harness.injectNonFinite=1' }, @{ Tag = 'Inf block'; Set = 'harness.injectNonFinite=2' },
+                     @{ Tag = 'NaN block, TAA off'; Set = 'harness.injectNonFinite=1'; Extra = @('--set', 'postProcess.taaEnabled=0') })) {
+        $r  = Fresh-Seq ($card + @('--set', $v.Set, '--seq-frames', '2') + @($v.Extra | Where-Object { $_ })) "exposure_card_$($v.Tag -replace '[^a-zA-Z0-9]', '_')"
+        $ev = Last-EV $r.Json
+        $d  = $ev - [math]::Log(1 / $grey, 2)
+        Add-Row 'exposure' "grey card, $($v.Tag)" 'adapted EV100 - log2(L / 0.216)' ([math]::Round($d, 4)) '+/-0.05' (Status-For $r.Code ([math]::Abs($d) -le 0.05))
+    }
+
+    # Percentiles on real images: the meter against an exact sort of the image it read.
+    $metered = @(@{ Name = 'smoke_helmet'; Args = @($Project, '--scene', (Join-Path $sceneDir 'smoke_helmet.luth')) })
+    if (Test-Path $TestProject) {
+        foreach ($s in $scenes) { $metered += @{ Name = $s.Name; Args = @($TestProject, '--scene', (Join-Path $testScenes $s.Scene), '--set', 'renderMode=0') } }
+    }
+    foreach ($m in $metered) {
+        foreach ($p in @(@(10, 90), @(80, 98))) {
+            $tag = "exposure_meter_$($m.Name)_$($p[0])"
+            Remove-Item "$Out\$tag.pfm" -ErrorAction SilentlyContinue
+            $r = Fresh-Seq ($m.Args + @('--width', '640', '--height', '360', '--frames', '32', '--seq-frames', '1', '--seq-post-taa',
+                                        '--hdr', "$Out\$tag.pfm", '--shot', "$Out\$tag.png", '--set', 'scene:environment.exposure.mode=Auto',
+                                        '--set', "scene:environment.exposure.lowPercent=$($p[0])",
+                                        '--set', "scene:environment.exposure.highPercent=$($p[1])")) $tag
+            $x = if (Test-Path "$Out\$tag.pfm") { (& python (Join-Path $PSScriptRoot 'exposure_meter.py') "$Out\$tag.pfm" $p[0] $p[1]) | ConvertFrom-Json } else { $null }
+            $d = if ($r.Json -and $x) { [double]$r.Json.exposure.targetEV100[-1] - $x.targetEV100 } else { [double]::NaN }
+            Add-Row 'exposure' "$($m.Name), $($p[0]) to $($p[1]) %" 'target EV100 - exact percentile mean' ([math]::Round($d, 4)) '+/-0.05' `
+                (Status-For $r.Code ([math]::Abs($d) -le 0.05)) ("EV {0:N2}, untrimmed {1:N2}" -f $x.targetEV100, $x.untrimmedEV100)
+        }
+    }
+
+    # Adaptation speed: the floor drops six stops and comes back. Frames to 90 % of the change, whatever the frame rate.
+    $plain = @('--set', 'restirGi.enabled=0', '--set', 'restirDi.enabled=0', '--set', 'reflections.enabled=0')
+    $step  = @($Project, '--scene', (Join-Path $sceneDir 'qa_exposure_step.luth'), '--width', '320', '--height', '240', '--frames', '24') + $plain
+    foreach ($fps in 60, 30) {
+        $on = 10 + 5 * $fps
+        $r  = Fresh-Seq ($step + @('--time-step', "$(1.0 / $fps)", '--seq-frames', "$($on + 2 * $fps)", '--seq-event', '10:sun-off', '--seq-event', "${on}:sun-on")) "exposure_step_$fps"
+        foreach ($e in @(@{ Tag = 'darker'; From = 10; Speed = 1.0 }, @{ Tag = 'brighter'; From = $on; Speed = 3.0 })) {
+            $n = [double]::NaN
+            if ($r.Json) {
+                $a = $r.Json.exposure.adaptedEV100; $t = $r.Json.exposure.targetEV100
+                $start = [double]$a[$e.From]; $goal = [double]$t[$e.From + 30]
+                for ($f = $e.From + 1; $f -lt $a.Count; $f++) {
+                    $done = ($a[$f] - $start) / ($goal - $start)
+                    if ($done -lt 0.9) { continue }
+                    $before = ($a[$f - 1] - $start) / ($goal - $start)
+                    $n = ($f - 1 - $e.From) + (0.9 - $before) / ($done - $before)
+                    break
+                }
+            }
+            $want = [math]::Log(10) / $e.Speed * $fps
+            Add-Row 'exposure' "step, $($e.Tag), $fps fps" 'frames to 90 %' ([math]::Round($n, 1)) ("{0:N1} +/-10 %" -f $want) (Status-For $r.Code ([math]::Abs($n / $want - 1) -le 0.1))
+        }
+    }
+
+    # A cut snaps the eye to the new view in the frame it resets; the same jump without a cut (control) has to adapt.
+    foreach ($kind in 'cut', 'move') {
+        $r = Fresh-Seq ($step + @('--set', 'harness.sun=0', '--time-step', "$(1.0 / 60)", '--seq-frames', '20', '--seq-event', "10:${kind}:0,4,0,0,4,40,45")) "exposure_$kind"
+        $gap = [double]::NaN; $moved = $false
+        if ($r.Json) {
+            $a = $r.Json.exposure.adaptedEV100; $t = $r.Json.exposure.targetEV100
+            for ($f = 11; $f -lt $t.Count; $f++) { if ([math]::Abs($t[$f] - $t[10]) -gt 3) { $gap = [math]::Abs($a[$f] - $t[$f]); $moved = $true; break } }
+        }
+        if ($kind -eq 'cut') { Add-Row 'exposure' 'camera cut' '|adapted - target| on the new view''s first frame' ([math]::Round($gap, 4)) '<=0.01' (Status-For $r.Code ($moved -and $gap -le 0.01)) }
+        else { Add-Row 'exposure' 'camera jump without a cut (control)' '|adapted - target| on the new view''s first frame' ([math]::Round($gap, 4)) '>=3' (Status-For $r.Code ($moved -and $gap -ge 3)) }
+    }
+
+    # A reset onto a view with nothing to meter holds the eye; it does not fall back to the scene's EV100 (-0.26 here).
+    $r = Fresh-Seq ($step + @('--set', 'harness.sun=0', '--seq-frames', '20', '--seq-event', '10:cut:0,4,0,0,30,1,30')) 'exposure_black'
+    $d = [double]::NaN; $black = $false
+    if ($r.Json) { $d = [math]::Abs((Last-EV $r.Json) - $r.Json.exposure.adaptedEV100[10]); $black = $r.Json.frames[-1] -eq 0 }
+    Add-Row 'exposure' 'cut to a black view' '|adapted EV100 - before|' ([math]::Round($d, 4)) '<=0.01' (Status-For $r.Code ($black -and $d -le 0.01))
+
+    # A resized view starts from the eye it had: its first pre-exposure is the old one, within the half-stop step.
+    $r = Fresh-Seq ($step + @('--seq-frames', '20', '--seq-event', '10:resize:640x480')) 'exposure_resize'
+    $d = [double]::NaN
+    if ($r.Json) {
+        $first = 11 + [array]::IndexOf(@($r.Json.resets | Select-Object -Skip 11 | ForEach-Object { ($_ -band 1) -ne 0 }), $true)
+        if ($first -gt 10) { $d = [math]::Abs($r.Json.exposure.preExposureEV100[$first] - $r.Json.exposure.adaptedEV100[10]) }
+    }
+    Add-Row 'exposure' 'resize' '|first pre-exposure EV100 - eye before|' ([math]::Round($d, 4)) '<=0.5' (Status-For $r.Code ($d -le 0.5))
+
+    # A path traced view must accumulate: its noisy first images meter darker, and every pre-exposure move restarts it.
+    foreach ($v in @(@{ Tag = 'adapting'; Dt = "$(1.0 / 60)" }, @{ Tag = 'frozen clock'; Dt = '0' })) {
+        $r = Fresh-Seq @($Project, '--scene', (Join-Path $sceneDir 'qa_emitters.luth'), '--width', '480', '--height', '270', '--frames', '24',
+                         '--seq-frames', '120', '--time-step', $v.Dt, '--set', 'renderMode=1', '--set', 'scene:environment.exposure.mode=Auto') `
+                       "exposure_pt_$($v.Tag -replace ' ', '_')"
+        $n = -1
+        if ($r.Json) { $n = 0; for ($f = 1; $f -lt 120; $f++) { if ($r.Json.ptSamples[$f] -lt $r.Json.ptSamples[$f - 1]) { $n++ } } }
+        Add-Row 'exposure' "path traced, $($v.Tag)" 'restarts in 120 frames' $n '<=1' (Status-For $r.Code ($n -ge 0 -and $n -le 1))
+    }
+
+    # Adaptation is not a reset: while a biased eye drags the pre-exposure through several steps, the scene's radiance
+    # (TAA, ReSTIR, denoisers, reflections, fog) must match the run that holds still.
+    $emit = @($Project, '--scene', (Join-Path $sceneDir 'qa_emitters.luth'), '--width', '480', '--height', '270', '--frames', '24',
+              '--seq-frames', '70', '--seq-post-taa', '--time-step', "$(1.0 / 60)", '--fog', 'on',
+              '--set', 'scene:environment.fog.enabled=true', '--set', 'scene:environment.fog.extinction=0.05', '--set', 'scene:environment.exposure.mode=Auto',
+              '--set', 'scene:environment.exposure.minEV100=-10', '--set', 'scene:environment.exposure.maxEV100=25',
+              '--set', 'scene:environment.exposure.speedUp=6', '--set', 'scene:environment.exposure.speedDown=6')
+    $hold = Fresh-Seq $emit 'exposure_hold'
+    foreach ($b in 4, -4) {
+        $r = Fresh-Seq ($emit + @('--seq-event', "10:set:scene:environment.exposure.bias=$b")) "exposure_drag_$b"
+        $worst = [double]::NaN; $steps = 0; $resets = -1
+        if ($r.Json -and $hold.Json) {
+            $worst = 0.0; $resets = @($r.Json.resets | Select-Object -Skip 1 | Where-Object { $_ -ne 0 }).Count
+            for ($f = 11; $f -lt 70; $f++) {
+                $worst = [math]::Max($worst, [math]::Abs($r.Json.frames[$f] / $hold.Json.frames[$f] - 1))
+                if ($r.Json.exposure.preExposureEV100[$f] -ne $r.Json.exposure.preExposureEV100[$f - 1]) { $steps++ }
+            }
+        }
+        Add-Row 'exposure' "radiance while the eye moves $b stops" 'max |moving / still - 1|' ([math]::Round($worst, 5)) '<=0.01' `
+            (Status-For ([math]::Max($hold.Code, $r.Code)) ($worst -le 0.01 -and $steps -ge 5 -and $resets -eq 0)) "$steps pre-exposure steps, $resets resets"
     }
 }
 
