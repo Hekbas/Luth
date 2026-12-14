@@ -88,4 +88,13 @@ project "Runtime"
       defines { "LUTH_BUILD_DIST" }
       runtime "Release"
       optimize "on"
-      
+
+   -- DebugASan: as in luth/premake5.lua (Release CRT, no Tracy).
+   filter "configurations:DebugASan"
+      defines { "LUTH_BUILD_DEBUG" }
+      runtime "Release"
+      symbols "on"
+      editandcontinue "Off"
+      buildoptions { "/fsanitize=address" }
+
+   filter {}

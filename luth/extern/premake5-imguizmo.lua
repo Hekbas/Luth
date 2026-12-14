@@ -36,3 +36,8 @@ project "imguizmo"
    filter "configurations:Dist"
       runtime "Release"
       optimize "on"
+
+   -- Not instrumented, only the CRT has to match (see luth/premake5.lua).
+   filter "configurations:DebugASan"
+      runtime "Release"
+      symbols "on"
