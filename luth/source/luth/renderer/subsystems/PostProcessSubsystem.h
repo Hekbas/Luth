@@ -50,7 +50,9 @@ namespace Luth
 
         // Render-graph contributions.
         RG::ResourceHandle AddBloomPasses(RG::RenderGraph& rg, RG::ResourceHandle sceneColor);
-        RG::ResourceHandle AddCompositePass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor, RG::ResourceHandle bloomResult);
+        // exposureState: the auto-exposure state this composite reads (AutoExposureSubsystem); invalid = manual.
+        RG::ResourceHandle AddCompositePass(RG::RenderGraph& rg, RG::ResourceHandle sceneColor, RG::ResourceHandle bloomResult,
+                                            RG::BufferHandle exposureState);
         // TAA Resolve (Karis14 YCoCg-clip recipe). Reads sceneColor + motion + sceneDepth + the
         // parity-picked history-prev (bound by WriteTaaResolvePerFrame); writes the parity-picked
         // history-curr. Returned handle is what downstream bloom + grid + composite consume.

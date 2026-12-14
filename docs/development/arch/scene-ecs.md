@@ -104,7 +104,9 @@ Scene-owned lighting environment; units per `renderer/PhotometricUnits.h`.
 
 - **`sky`**: `hdri` (UUID of an Environment `.hdr` asset; invalid = engine default), `intensity` (nits per HDRI texel
   unit), `rotationDeg` (yaw about +Y), `sunThreshold` (sun extraction; 0 keeps the HDRI as is).
-- **`exposure.ev100`**: manual camera exposure.
+- **`exposure`**: `mode` Manual (default, not written to the file) or Auto; `ev100`, the manual camera exposure and the
+  value an Auto view starts from; Auto only: `minEV100`, `maxEV100`, `lowPercent`, `highPercent`, `speedUp`, `speedDown`,
+  `bias`, each written to the file only where it differs from the default. See rendering-pipeline.md "Auto exposure".
 - **`fog`**: height fog (`enabled`, `extinction`, `baseHeight`, `falloff`, `height`, `albedo`, `anisotropy`), rendered
   by the froxel fog and the path tracer alike.
 - Reflected through `Reflect::EnvironmentType()` (dotted keys); addressable as `scene:environment.<path>`.

@@ -29,6 +29,7 @@
 #include "luth/renderer/subsystems/RtRestirSubsystem.h"
 #include "luth/renderer/subsystems/RtRestirGiSubsystem.h"
 #include "luth/renderer/subsystems/RadianceCacheSubsystem.h"
+#include "luth/renderer/subsystems/AutoExposureSubsystem.h"
 #include "luth/renderer/subsystems/SlangParityGuard.h"
 #include "luth/renderer/subsystems/PathTraceSubsystem.h"
 #include "luth/renderer/subsystems/ReflectionsSubsystem.h"
@@ -218,8 +219,16 @@ namespace Luth
             f32 prevPreExposure = 0.0f;
         } exposure;
 
-        // Clamped-energy stats (common/clamp_stats.slang): one slot per frame in flight (64 B used, strided to the
-        // largest minStorageBufferOffsetAlignment Vulkan allows), reserved tag,
+        // Auto exposure (AutoExposureSubsystem): the CPU's half-stop pre-exposure value and, allocated on first use,
+        // the device-local eye state + histogram (reserved tag). Its readings ride the clampStats ring below.
+        bool                      autoExposure = false;
+        AutoExposure::PreExposure preExposureStep{};
+        Memory::GPUSubRegion      exposureBuffer{};
+        u32                       exposureBufferTag = 0;
+        bool                      exposureStateVoid = true;   // the buffer holds nothing of this view's eye yet
+
+        // Clamped-energy stats (common/clamp_stats.slang) and the auto-exposure reading at +128 B: one slot per frame in
+        // flight (strided to the largest minStorageBufferOffsetAlignment Vulkan allows), reserved tag,
         // host-mapped. A slot is read back when it comes round again, i.e. after its frame retired.
         // Paths: 0 DI specular, 1 GI, 2 reflections, 3 path tracer.
         static constexpr u32 kClampStatsSlotBytes = 256;
@@ -656,6 +665,7 @@ namespace Luth
         RtRestirSubsystem       m_Restir;
         RtRestirGiSubsystem     m_RestirGi;
         RadianceCacheSubsystem  m_RadianceCache;
+        AutoExposureSubsystem   m_AutoExposure;
         SlangParityGuard        m_SlangParity;   // GLSL vs Slang bindless-SPIR-V parity guard (default-OFF)
         PathTraceSubsystem      m_PathTrace;
         ReflectionsSubsystem    m_Reflections;
@@ -676,6 +686,8 @@ namespace Luth
         const RtRestirGiSubsystem&     GetRestirGi()       const { return m_RestirGi; }
         RadianceCacheSubsystem&        GetRadianceCache()        { return m_RadianceCache; }
         const RadianceCacheSubsystem&  GetRadianceCache()  const { return m_RadianceCache; }
+        AutoExposureSubsystem&         GetAutoExposure()         { return m_AutoExposure; }
+        const AutoExposureSubsystem&   GetAutoExposure()   const { return m_AutoExposure; }
         PathTraceSubsystem&            GetPathTrace()            { return m_PathTrace; }
         const PathTraceSubsystem&      GetPathTrace()      const { return m_PathTrace; }
         ReflectionsSubsystem&          GetReflections()          { return m_Reflections; }

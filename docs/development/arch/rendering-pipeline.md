@@ -71,6 +71,7 @@
 > | Set 5, per-object cull, GPU-driven cull / HZB / compaction, `GPUScene`, depth / slim / forward pipelines | `GeometrySubsystem` |
 > | GTAO compute (UpdateUBO writes Set 0 b5 + GTAOMain b2 together) | `GTAOSubsystem` |
 > | Bloom, composite, TAA, slim viz | `PostProcessSubsystem` |
+> | Auto-exposure meter and adaptation | `AutoExposureSubsystem` |
 > | Set 6, sorted and OIT transparents | `TransparencySubsystem` |
 > | Froxel fog | `VolumetricSubsystem` |
 > | TLAS, sun shadows | `RtSubsystem` |
@@ -340,6 +341,7 @@ RefractionBackdropCopy (transparent bucket non-empty)
 Transparent tier: Sorted TransparentPass | OIT: OITClear -> OITStore -> OITResolve
 HarnessNonFiniteInject (harness.injectNonFinite only)
 TaaResolve (taaEnabled; internal in, output out; scrubs NaN/Inf per current tap, as do the bloom prefilter and the composite)
+ExposureClear -> ExposureHistogram (ShadeMode Lit) -> ExposureAdapt (scene exposure mode Auto)
 BloomPrefilter -> BloomDown x5 -> BloomUp x5 (bloomIntensity > 0 and ShadeMode Lit)
 PostProcess (chromatic aberration, bloom lerp, exposure compensation, vignette, DisplayTransform, grain, dither)
 GridPass (view.drawGrid; over the LDR output, never into the TAA history)
@@ -347,8 +349,8 @@ One debug viz by ShadeMode: SlimVizPass | ClusterVizPass | VolumetricVizPass | G
 OutlinePass (view.drawSelectionOutline) -> DebugDrawPass (view.drawDebugShapes) -> ImGuiPass (view.emitImGuiPass)
 ```
 
-PathTrace mode registers only Deform, ClusterBuild / LightAssign, TlasBuild, SceneProbe, PathTrace, the bloom chain,
-PostProcess and ImGuiPass (grid, viz, outline and debug draw are off).
+PathTrace mode registers only Deform, ClusterBuild / LightAssign, TlasBuild, SceneProbe, PathTrace, the exposure and bloom
+chains, PostProcess and ImGuiPass (grid, viz, outline and debug draw are off).
 
 Pass registration lives in `RenderPipeline::Execute` (`RenderPipeline.cpp`). Registration order is execution order
 per queue; the render graph inserts barriers and culls dead passes (a pass with attachments, a side effect, or a
@@ -553,7 +555,8 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
 - **Exposure.** `SceneEnvironment.exposure.ev100` (scene-owned, saved in the `.luth`) plus the project's
   `postProcess.exposureCompensation` in stops. `exposure = 1 / (1.2 * 2^EV100)` (Frostbite, ISO 100).
   Resolved per view into `ViewResources::exposure` by `GlobalSubsystem::UpdateUBO` before any pass records;
-  published as `ubo.exposureParams` (x preExposure, y history rescale, z exposure, w EV100).
+  published as `ubo.exposureParams` (x preExposure, y history rescale, z exposure, w EV100). `exposure.mode` Auto
+  replaces the fixed EV100 with a metered one: see "Auto exposure".
 - **Pre-exposure at the emitters.** `preExposure = exposure(EV100)` (compensation excluded) scales every
   emitter on its way to the GPU: the per-view light SSBO copy (`LightingSubsystem::UploadLightSSBO`, incl.
   triangle `avgLe` and the header's `totalPower`), the sky weight (`ubo.iblIntensity == ubo.skyboxIntensity`), and
@@ -669,6 +672,33 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   path-tracer images, so descriptor sets stay valid; the subsystems' `IsEnabled()` is false for it. The tier never
   follows panel focus, which would reallocate on every click.
 
+### Auto exposure
+
+`SceneEnvironment.exposure.mode` = Auto (Manual is the default and records no pass). Code: `AutoExposureSubsystem`,
+`renderer/AutoExposure.h`, `exposure_histogram.slang`, `exposure_adapt.slang`. Everything is per view.
+
+- **Meter.** After the upscaler, before bloom: 256 bins of log2 luminance in absolute nits (the pre-exposure is divided
+  out, so moving it never moves the meter) over 2^-14 to 2^22 nits. A bin also sums where in it each sample fell, so its
+  mean is exact. Black and non-finite pixels are not metered.
+- **Target.** Mean log2 luminance between `lowPercent` and `highPercent` (10 and 90), placed on exposed 0.18
+  (`Units::kMeterMidGrey`): `log2(L / (0.18 x 1.2)) - bias`, clamped to `minEV100..maxEV100`. A positive bias brightens,
+  like `exposureCompensation`, which stays a separate project-wide grade.
+- **Eye.** `ev += (target - ev)(1 - exp(-dt x speed))` with `speedUp` toward a brighter scene and `speedDown` toward a
+  darker one; 90% of a change takes 2.3 / speed seconds at any frame rate. The state lives in a device-local buffer that
+  this frame's composite reads, so what is shown has no readback lag. With nothing to meter the eye holds; debug shade
+  modes hold it too.
+- **Pre-exposure** follows on the CPU. The adapted EV comes back in the clamp-stats ring slot `MAX_FRAMES_IN_FLIGHT`
+  renders later, and the pre-exposure's EV moves to it in half stops, once it is half a stop away. Each move is an
+  ordinary pre-exposure change: histories rescale, nothing resets. The path tracer restarts on one, so its views
+  tolerate four stops: the first noisy samples meter darker than the converged image.
+- **Reset.** Channel `Exposure`. The eye snaps to its target on a reset render and on each one after it until a reading
+  taken under the current pre-exposure agrees with that pre-exposure, because an image exposed for other content can clip
+  before the meter reads it. A new view or scene starts from `ev100`; a cut keeps the running pre-exposure.
+- **Frozen clock.** A capture with a fixed time step of 0 snaps every frame, so it shows the settled exposure.
+- **Emitter floor.** `EmissiveLightGatherer` judges its power floor at `minEV100` in Auto: lights a dark-adapted eye would
+  see stay in the list, and the list does not change as the eye moves.
+- **Gates:** `reference.ps1 -Suites exposure`; numbers in `docs/development/quality/auto-exposure.md`.
+
 ### Persistence: scene-global resources and history validity
 
 Two lifetime classes beyond the per-frame tagged heap, both needed by the radiance cache (`world-space-lighting`).
@@ -711,7 +741,7 @@ explicit, as in UE's `bCameraCut`.
 
 - **Validity.** `Valid(channel)` is true when no reset happened this render and the channel wrote its history on the
   view's previous render; `Written(channel)` records this render's write. Both run while the graph is set up.
-  Channels: TAA, fog, ReSTIR DI, ReSTIR GI, SVGF DI / DI specular / GI / reflections, path tracer. `End` reports a
+  Channels: TAA, fog, ReSTIR DI, ReSTIR GI, SVGF DI / DI specular / GI / reflections, path tracer, GTAO, exposure. `End` reports a
   channel that wrote without asking (logged once): the contract is checked, not hoped for.
 - **Ping-pong.** History pairs select by the view's render parity (`history.Parity()`), not the global frame index,
   so a view the frame debugger renders every sixth frame reads its own last render.

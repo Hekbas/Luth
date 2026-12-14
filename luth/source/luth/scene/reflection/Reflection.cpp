@@ -97,7 +97,7 @@ namespace Luth::Reflect
         {
             if (!f.Included(obj, include)) continue;
             json v = f.Get(obj);
-            if (v.is_null()) continue;
+            if (v.is_null() || (include == Serialize && f.Has(OmitDefault) && v == f.loadDefault)) continue;
             SetPath(j, f.key, std::move(v));
         }
         return j;
@@ -128,6 +128,11 @@ namespace Luth::Reflect
 
     const TypeInfo& EnvironmentType()
     {
+        using Exposure = SceneEnvironment::Exposure;
+        // Written only where they differ from the defaults, whatever the mode: a Manual scene keeps its Auto tuning.
+        constexpr u32 k_Auto = Default | OmitDefault;
+        static const Exposure k_Defaults;
+        static const auto isAuto = [](const SceneEnvironment& e) { return e.exposure.IsAuto(); };
         static const TypeInfo info = [] {
             TypeInfo t;
             t.name = "Environment";
@@ -152,6 +157,38 @@ namespace Luth::Reflect
                     [](const SceneEnvironment& e) { return e.exposure.ev100; },
                     [](SceneEnvironment& e, f32 v) { e.exposure.ev100 = v; })
                 .Range(0.05f, -10.0f, 25.0f)
+             .Property<Exposure::Mode>("exposure.mode", "Exposure",
+                    [](const SceneEnvironment& e) { return e.exposure.mode; },
+                    [](SceneEnvironment& e, Exposure::Mode v) { e.exposure.mode = v; }, Default | EnumString | OmitDefault)
+                .Enum({ { "Manual", 0 }, { "Auto", 1 } }).LoadDefault("Manual")
+             .Property<f32>("exposure.minEV100", "Min EV100",
+                    [](const SceneEnvironment& e) { return e.exposure.minEV100; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.minEV100 = v; }, k_Auto)
+                .Range(0.05f, -10.0f, 25.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.minEV100)
+             .Property<f32>("exposure.maxEV100", "Max EV100",
+                    [](const SceneEnvironment& e) { return e.exposure.maxEV100; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.maxEV100 = v; }, k_Auto)
+                .Range(0.05f, -10.0f, 25.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.maxEV100)
+             .Property<f32>("exposure.lowPercent", "Meter From (%)",
+                    [](const SceneEnvironment& e) { return e.exposure.lowPercent; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.lowPercent = v; }, k_Auto)
+                .Range(0.1f, 0.0f, 100.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.lowPercent)
+             .Property<f32>("exposure.highPercent", "Meter To (%)",
+                    [](const SceneEnvironment& e) { return e.exposure.highPercent; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.highPercent = v; }, k_Auto)
+                .Range(0.1f, 0.0f, 100.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.highPercent)
+             .Property<f32>("exposure.speedUp", "Speed Up (1/s)",
+                    [](const SceneEnvironment& e) { return e.exposure.speedUp; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.speedUp = v; }, k_Auto)
+                .Range(0.05f, 0.0f, 100.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.speedUp)
+             .Property<f32>("exposure.speedDown", "Speed Down (1/s)",
+                    [](const SceneEnvironment& e) { return e.exposure.speedDown; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.speedDown = v; }, k_Auto)
+                .Range(0.05f, 0.0f, 100.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.speedDown)
+             .Property<f32>("exposure.bias", "Exposure Bias (stops)",
+                    [](const SceneEnvironment& e) { return e.exposure.bias; },
+                    [](SceneEnvironment& e, f32 v) { e.exposure.bias = v; }, k_Auto)
+                .Range(0.05f, -10.0f, 10.0f).VisibleIf(isAuto).LoadDefault(k_Defaults.bias)
              .Property<bool>("fog.enabled", "Fog",
                     [](const SceneEnvironment& e) { return e.fog.enabled; },
                     [](SceneEnvironment& e, bool v) { e.fog.enabled = v; })

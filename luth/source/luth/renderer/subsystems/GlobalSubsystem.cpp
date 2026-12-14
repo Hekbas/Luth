@@ -176,7 +176,8 @@ namespace Luth
         const RenderSnapshot& snap = Renderer::GetFrameData()->RenderFrame().Snapshot;
         const HarnessRenderSettings& iso = HarnessRenderSettings::Get();
         ViewResources::ExposureState es{};
-        es.ev100       = snap.environment.exposure.ev100 + iso.evOffset;
+        es.ev100       = (vr ? m_Pipeline->GetAutoExposure().Resolve(*vr, snap.environment.exposure)
+                             : snap.environment.exposure.ev100) + iso.evOffset;
         es.preExposure = Units::ExposureFromEV100(es.ev100);
         es.exposure    = es.preExposure * std::exp2(pps.exposureCompensation);
         // A fresh view (allocation, resize) has preExposure 0: no history to rescale.

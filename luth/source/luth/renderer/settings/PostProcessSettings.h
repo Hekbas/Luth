@@ -74,7 +74,7 @@ namespace Luth
         u32   viewportSize[2];      // 56
         i32   transfer;             // 64  DisplayTransfer
         u32   noScrub;              // 68  harness finite-scrub negative control
-        float _pad1[2];             // 72
+        u64   exposureState;        // 72  auto exposure: address of the view's ExposureState; 0 = `exposure` applies
         // Total: 80 bytes
     };
 }

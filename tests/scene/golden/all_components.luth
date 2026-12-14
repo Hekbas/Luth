@@ -403,7 +403,15 @@
     ],
     "environment": {
         "exposure": {
-            "ev100": 13.5
+            "bias": 0.25,
+            "ev100": 13.5,
+            "highPercent": 95.0,
+            "lowPercent": 20.0,
+            "maxEV100": 15.0,
+            "minEV100": -2.0,
+            "mode": "Auto",
+            "speedDown": 0.5,
+            "speedUp": 2.0
         },
         "fog": {
             "albedo": [

@@ -78,6 +78,7 @@ namespace Luth
             // HasViewResources(t,id) check detects FrameTargets-pointer reuse after a panel close.
             static std::atomic<u64> s_NextId{ 1 };
             vr.id = s_NextId.fetch_add(1, std::memory_order_relaxed);
+            m_AutoExposure.Recall(&targets, vr);
             AllocateViewResources(vr, targets);
         }
         else if (vr.width != newW || vr.height != newH ||
@@ -108,6 +109,7 @@ namespace Luth
     {
         auto it = m_ViewResources.find(&targets);
         if (it == m_ViewResources.end()) return;
+        m_AutoExposure.Remember(&targets, it->second);
         DestroyViewResources(it->second);
         if (m_CurrentViewResources == &it->second) m_CurrentViewResources = nullptr;
         m_ViewResources.erase(it);
@@ -795,6 +797,7 @@ namespace Luth
     void RenderPipeline::DestroyViewResources(ViewResources& vr)
     {
         m_Geometry.ReleaseCullView(vr);
+        m_AutoExposure.ReleaseView(vr);
         // Pool destruction frees every descriptor set allocated from it.
         for (auto& mip : vr.bloomMip) mip.reset();
         vr.gtaoLinearDepth.reset();
