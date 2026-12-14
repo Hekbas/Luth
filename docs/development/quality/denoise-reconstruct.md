@@ -1,6 +1,6 @@
 # Denoise and reconstruct
 
-Measured 2026-12-11 on `feat/denoise-reconstruct` (#203), Debug build, validation layers on, RTX 3080. Regenerate
+Measured 2026-12-11 on `feat/denoise-reconstruct` (#226), Debug build, validation layers on, RTX 3080. Regenerate
 with `scripts/quality/reference.ps1 -Suites reconstruct,temporal`. Every gate can fail; the controls show that it does.
 
 ## Harness metrics

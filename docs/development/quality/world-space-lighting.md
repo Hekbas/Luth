@@ -1,6 +1,6 @@
 # World-space lighting
 
-Measured 2026-12-11 on `feat/world-space-lighting` (#187, v3.30.0) rebased on v3.29.3, Release build, RTX 3080.
+Measured 2026-12-11 on `feat/world-space-lighting` (#225, v3.30.0) rebased on v3.29.3, Release build, RTX 3080.
 Regenerate with `scripts/quality/reference.ps1 -Config Release -Suites fixtures,cache,history,contracts` (fixtures
 from `make_reference_fixtures.py`). Every gate fails if its approach is wrong; the controls show that it does.
 

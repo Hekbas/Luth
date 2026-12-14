@@ -1,6 +1,6 @@
 # Volumetrics
 
-Measured 2026-12-10 on `feat/volumetrics` (#188), Debug build, validation layers on, RTX 3080. Regenerate with
+Measured 2026-12-10 on `feat/volumetrics` (#211), Debug build, validation layers on, RTX 3080. Regenerate with
 `scripts/quality/reference.ps1 -Suites fog` (fixtures and closed-form expected images from `make_fog_fixtures.py`).
 Every gate can fail; the controls show that it does.
 

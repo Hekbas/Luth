@@ -1,6 +1,6 @@
 # Single-path contracts
 
-Measured 2026-12-10 on `refactor/single-path-contracts` (#183), Debug build, validation layers on, RTX 3080.
+Measured 2026-12-10 on `refactor/single-path-contracts` (#209), Debug build, validation layers on, RTX 3080.
 Regenerate with `scripts/quality/reference.ps1` (the `contracts` suite is new; fixtures from
 `make_reference_fixtures.py`). Every gate fails if its approach is wrong; the controls show that it can.
 

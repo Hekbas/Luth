@@ -1,6 +1,6 @@
 # Geometry scale
 
-Measured 2026-12-10 on `feat/geometry-scale` (#189) rebased on v3.21.0 (gates re-run on v3.25.0), RTX 3080. Gates:
+Measured 2026-12-10 on `feat/geometry-scale` (#217) rebased on v3.21.0 (gates re-run on v3.25.0), RTX 3080. Gates:
 `scripts/quality/reference.ps1 -Suites geometry` (Release; add `-RefExe/-RefRoot/-RefProject` for the parity rows),
 contracts / history / fog in Debug with validation layers on; benchmarks `scripts/quality/bench_ab.ps1`. Every gate
 has a control that must fail, and each control does. Test content: a private copy of `Test_v3.7.3` per build (the

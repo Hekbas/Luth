@@ -1,6 +1,6 @@
 # Glass shadows
 
-Measured 2026-12-10 on `feat/glass-shadows` (#194), Debug build, validation layers on, RTX 3080. Regenerate with
+Measured 2026-12-10 on `feat/glass-shadows` (#219), Debug build, validation layers on, RTX 3080. Regenerate with
 `scripts/quality/reference.ps1 -Suites glass` (fixtures from `make_glass_fixtures.py`). Every gate can fail; the
 negative control shows that the pane gate does.
 

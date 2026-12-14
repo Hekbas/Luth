@@ -1,6 +1,6 @@
 # Area lights
 
-Measured 2026-12-10 on `feat/area-lights` (#196), Debug build, validation layers on, RTX 3080. Regenerate with
+Measured 2026-12-10 on `feat/area-lights` (#221), Debug build, validation layers on, RTX 3080. Regenerate with
 `scripts/quality/reference.ps1 -Suites area` (fixtures from `make_area_fixtures.py`, LTC table from `fit_ltc.py`).
 
 ## Closed forms

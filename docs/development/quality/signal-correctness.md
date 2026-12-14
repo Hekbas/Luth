@@ -1,6 +1,6 @@
 # Signal correctness
 
-Measured 2026-12-09 on `feat/signal-correctness` (#182), Debug build, validation layers on, RTX 3080.
+Measured 2026-12-09 on `feat/signal-correctness` (#206), Debug build, validation layers on, RTX 3080.
 Regenerate with `scripts/quality/reference.ps1 -Suites signal` (fixtures from `make_reference_fixtures.py`).
 Every gate below fails if its approach is wrong; the negative controls show that it can.
 

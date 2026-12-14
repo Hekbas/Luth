@@ -1,6 +1,6 @@
 # Fidelity baseline
 
-Measured 2026-12-09 on `fix/fidelity-baseline` (#181), Debug build, validation layers on. Regenerate with
+Measured 2026-12-09 on `fix/fidelity-baseline` (#205), Debug build, validation layers on. Regenerate with
 `scripts/quality/reference.ps1` (default suites; `-Out <dir>` writes `reference.json` / `.csv` plus every
 capture, error map and metrics file). Every capture exited 0 or 2 (Sponza logs pre-existing missing-UUID
 errors); none exited 3, so no run is void.

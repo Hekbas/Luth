@@ -1,6 +1,6 @@
 # Persistence slice
 
-Measured 2026-12-10 on `feat/persistence-slice` (#186), Debug build, validation layers on, RTX 3080.
+Measured 2026-12-10 on `feat/persistence-slice` (#210), Debug build, validation layers on, RTX 3080.
 Regenerate with `scripts/quality/reference.ps1 -Suites history,contracts` (fixtures from `make_reference_fixtures.py`).
 Every gate fails if its approach is wrong; the controls show that it does.
 

@@ -1,6 +1,6 @@
 # DI temporal drift (SVGF energy)
 
-Measured 2026-12-10 on `fix/di-temporal-drift` (#192), Debug build, validation layers on, RTX 3080. Regenerate with
+Measured 2026-12-10 on `fix/di-temporal-drift` (#212), Debug build, validation layers on, RTX 3080. Regenerate with
 `scripts/quality/reference.ps1 -Suites contracts` (the long-horizon and energy rows) plus `fixtures, history,
 temporal, scenes` for the unchanged checks.
 

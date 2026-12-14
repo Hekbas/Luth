@@ -1,6 +1,6 @@
 # Glass refraction
 
-Measured 2026-12-10 on `feat/glass-refraction` (#198), Debug build, validation layers on, RTX 3080. Regenerate with
+Measured 2026-12-10 on `feat/glass-refraction` (#220), Debug build, validation layers on, RTX 3080. Regenerate with
 `scripts/quality/reference.ps1 -Suites glass` (the `qa_glass_view_*` rows; fixtures from `make_glass_fixtures.py`).
 
 ## Closed forms (seen through glass)
