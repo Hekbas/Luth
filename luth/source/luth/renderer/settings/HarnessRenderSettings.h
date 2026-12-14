@@ -25,7 +25,8 @@ namespace Luth
         f32 evOffset = 0.0f;   // added to the scene's EV100
 
         // Bumped when the capture warmup (re)starts, i.e. once streaming has settled: part of the path tracer's
-        // reset hash, so a reference never averages in frames rendered before its textures or sky existed.
+        // reset hash, so a reference never averages in frames rendered before its textures or sky existed. It also
+        // clears the radiance cache.
         // Not a --set field.
         u32 accumEpoch = 0;
 

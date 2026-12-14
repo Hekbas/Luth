@@ -210,7 +210,9 @@ out. `test_gates.py` runs every suite against a stub that always dies; run it af
 
 ### Repeatability
 
-Warm-up start resets the seeds and every view history, so two runs of one build normally agree to a few pixels. What is
+Warm-up start resets the seeds and every view history and clears the radiance cache, so two runs of one build normally
+agree to a few pixels. (The cache kept what it traced while assets loaded: with sample models left to cook, captures of
+`qa_history_a` differed by 7e-5 relMSE.) What is
 left, measured on Bistro at 1280x720 (RTX 3080, driver 621.24):
 
 - **Depth ties.** One to three pixels change owner between runs. The depth buffer is bit-identical.

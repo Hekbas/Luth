@@ -192,6 +192,14 @@ namespace Luth
             resources.RequestClear(m_Keys); resources.RequestClear(m_Accum); resources.RequestClear(m_Resolved);
             m_Capacity = capacity;
         }
+        // Capture warm-up starts: drop what the load frames traced, their number differs from run to run.
+        if (const u32 warmup = HarnessRenderSettings::Get().accumEpoch; warmup != m_WarmupEpoch)
+        {
+            m_WarmupEpoch = warmup;
+            resources.RequestClear(m_Keys); resources.RequestClear(m_Accum); resources.RequestClear(m_Resolved);
+            m_FastFrames = std::max(s.accumulationFrames, 1u);
+            m_ResetUpdates = 2;
+        }
     }
 
     void RadianceCacheSubsystem::FillUniforms(GlobalUniforms& ubo) const
