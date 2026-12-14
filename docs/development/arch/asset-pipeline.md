@@ -78,7 +78,10 @@ Per frame (project loaded, main thread, before stage dispatch):
 ```
 - Named `<source>.meta` (e.g. `rock.png.meta`); persists the UUID across renames/moves
 - An existing sidecar always owns the UUID. A corrupt one is rewritten with its recovered UUID, or kept as
-  `.meta.bad` (and a new UUID minted) when none is recoverable. Writes are tmp + rename.
+  `.meta.bad` (and a new UUID minted) when none is recoverable.
+- Source files the engine writes (sidecars, `.mat`, `.physmat`, scenes) go through `FileSystem::WriteTextAtomic`: tmp +
+  rename, line endings and final newline kept as they are on disk, and no write at all when the text is the same. Opening
+  a project without an edit must leave the repository clean. MaterialEditor writes on the IO thread and keeps the line endings.
 - `type_settings` drives importer behavior. Per-type default keys live in `MetaFile::SetDefaultTypeSettings`
   (texture: `generate_mipmaps`, `compression`, `compression_quality`, `wrap_mode`, `filter_min`, `filter_mag`; a
   source sampler adds `wrap_mode_v` (V wrap when it differs from U) and `sampler_imported`;
@@ -315,7 +318,7 @@ creation is main thread only.
 - **Bakes.** `TextureBaker` packs separate roughness + metalness maps into one metal-rough map, or converts
   specular-glossiness to metal-rough. Each bake writes a real PNG beside the model and its recipe (`bake`) into the
   `.meta`; `Rebake` redoes it under `RunSourceWrite` (see Identity and bakes).
-- **Side outputs** beside the model: `.mat` files (create-once unless `RefreshMaterialsOnReimport`), extracted
+- **Side outputs** beside the model: `.mat` files (create-once unless `RefreshMaterialsOnReimport`, which rewrites only files whose text changes), extracted
   textures, and `<stem>_Animations/*.anim` (skipped when `ExtractClipsAsSeparateAssets` is off).
 - **Settings.** `ModelImportSettings` (`.meta` keys): scale, up axis, axis bake, skin mesh transform, recalculate
   normals, wind-deformable, cameras / lights, clip extraction, role detection, convention auto-bind, material refresh,

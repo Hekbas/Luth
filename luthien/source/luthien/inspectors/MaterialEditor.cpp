@@ -799,7 +799,7 @@ namespace Luth
         if (!sourcePath.empty())
         {
             AssetDatabase::SuppressNextReimport(material.Handle);
-            std::string jsonStr = json.dump(4);
+            std::string jsonStr = FileSystem::KeepLineEndings(sourcePath, json.dump(4));
             std::vector<u8> buf(jsonStr.begin(), jsonStr.end());
             IOThread::WriteFile(sourcePath.string(), std::move(buf));
         }

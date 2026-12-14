@@ -284,6 +284,41 @@ namespace
     }
 }
 
+TEST_CASE("Asset links: a refresh that changes nothing leaves the files alone [smoke]")
+{
+    TempDir dir("luth_links_same_text"), out("luth_links_same_text_out");
+    const fs::path src = WriteObj(dir.path, "Kd 0.8 0.8 0.8", "Kd 0.5 0.5 0.5");
+    const fs::path rock = dir.path / "scene_Materials" / "Rock.mat", plaster = dir.path / "scene_Materials" / "Plaster.mat";
+    Import(src, out.path / "a.luth");
+    SetImportSetting(src, "refresh_materials_on_reimport", true);
+
+    // A git checkout on Windows: CRLF, and a hand-made file ends in a newline.
+    auto Crlf = [](std::string s) {
+        for (size_t i = 0; (i = s.find('\n', i)) != std::string::npos; i += 2) s.replace(i, 1, "\r\n");
+        return s;
+    };
+    const std::string plain = Bytes(rock);
+    REQUIRE(plain.find('\r') == std::string::npos);
+    WriteBytes(rock, Crlf(plain));
+    WriteBytes(plaster, Crlf(Bytes(plaster)) + "\r\n");
+    const auto before = Snapshot(dir.path);
+    Import(src, out.path / "b.luth");
+    CHECK(Snapshot(dir.path) == before);   // bytes and write times
+
+    // A real change is written, in the line endings the file had.
+    nlohmann::json edited = ReadJson(rock);
+    edited["color"] = { 0.1, 0.2, 0.3, 1.0 };
+    WriteBytes(rock, Crlf(edited.dump(4)));
+    Import(src, out.path / "c.luth");
+    CHECK(Bytes(rock) == Crlf(plain));
+
+    MetaFile meta{ UUID{} };
+    REQUIRE(meta.Load(rock.string() + ".meta"));
+    const auto sidecar = Snapshot(dir.path);
+    CHECK(meta.Save(rock.string() + ".meta"));
+    CHECK(Snapshot(dir.path) == sidecar);
+}
+
 TEST_CASE("Asset links: outside textures that share a file name each keep their own image [smoke]")
 {
     TempDir dir("luth_links_same"), author("luth_links_same_author"), out("luth_links_same_out");
@@ -492,6 +527,7 @@ TEST_CASE("Asset links: a material that cannot be written is reported, not lost 
 {
     TempDir dir("luth_links_lock"), out("luth_links_lock_out");
     const fs::path src = WriteObj(dir.path, "Kd 0.8 0.8 0.8", "Kd 0.5 0.5 0.5");
+    SetImportSetting(src, "convention_auto_bind", false);   // other tests registered Rock maps, which hide the colour
     const fs::path rock = dir.path / "scene_Materials" / "Rock.mat";
     Import(src, out.path / "a.luth");
     const UUID id = AssetDatabase::GetUUID(rock);

@@ -59,14 +59,52 @@ namespace Luth
         return true;
     }
 
+    static bool ReadBytes(const fs::path& path, std::string& bytes)
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return true;
+    }
+
+    static std::string MatchLineEndings(const std::string& disk, const std::string& text)
+    {
+        const size_t newline = disk.find('\n');
+        const bool crlf = newline != std::string::npos && newline > 0 && disk[newline - 1] == '\r';
+        std::string out;
+        out.reserve(text.size() + (crlf ? text.size() / 16 : 0) + 2);
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            if (text[i] == '\n' && crlf && (i == 0 || text[i - 1] != '\r')) out += '\r';
+            out += text[i];
+        }
+        if (disk.ends_with('\n') && !out.ends_with('\n')) out += crlf ? "\r\n" : "\n";
+        return out;
+    }
+
+    std::string FileSystem::KeepLineEndings(const fs::path& path, const std::string& text)
+    {
+        std::string disk;
+        return ReadBytes(path, disk) ? MatchLineEndings(disk, text) : text;
+    }
+
     bool FileSystem::WriteTextAtomic(const fs::path& path, const std::string& text)
     {
+        std::string disk, bytes = text;
+        if (ReadBytes(path, disk))
+        {
+            bytes = MatchLineEndings(disk, text);
+            if (bytes == disk) return true;
+        }
+
+        // Two importers can write one sidecar at once, so each write gets its own tmp name.
+        static std::atomic<u32> s_TmpCounter{ 0 };
         fs::path tmp = path;
-        tmp += ".tmp";
+        tmp += ".tmp" + std::to_string(s_TmpCounter.fetch_add(1, std::memory_order_relaxed));
         bool ok = false;
         {
             std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            ok = out && out.write(text.data(), static_cast<std::streamsize>(text.size())) && out.flush();
+            ok = out && out.write(bytes.data(), static_cast<std::streamsize>(bytes.size())) && out.flush();
         }
         std::error_code ec;
         // A reader (the watcher, a scanner) can hold the target for a moment. No sleep: this runs on worker fibers.

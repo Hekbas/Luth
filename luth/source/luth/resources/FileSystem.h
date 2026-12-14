@@ -27,7 +27,10 @@ namespace Luth
 
         // Same bytes. False when either file cannot be read.
         static bool SameContent(const fs::path& a, const fs::path& b);
-        // tmp + rename: a reader, or a crash mid-write, never sees a truncated file.
+        // `text` (LF) with the line endings and final newline of the file at `path`; unchanged when there is none.
+        static std::string KeepLineEndings(const fs::path& path, const std::string& text);
+        // tmp + rename: a reader, or a crash mid-write, never sees a truncated file. Line endings stay as they are on
+        // disk, and a file that already says the same is not touched (its time is part of the import key).
         static bool WriteTextAtomic(const fs::path& path, const std::string& text);
 
         // Engine-only init: pin the engine root. Call at startup before any project is loaded.

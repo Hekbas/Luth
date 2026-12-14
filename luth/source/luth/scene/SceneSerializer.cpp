@@ -4,6 +4,7 @@
 #include "luth/scene/Entity.h"
 #include "luth/scene/Components.h"
 #include "luth/scene/reflection/ComponentRegistry.h"
+#include "luth/resources/FileSystem.h"
 
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -98,14 +99,7 @@ namespace Luth
 
     bool SceneSerializer::Save(const Scene& scene, const fs::path& path)
     {
-        std::ofstream file(path);
-        if (!file.is_open()) {
-            LH_LOG(Scene, error, "SceneSerializer::Save - failed to open '{}'", path.string());
-            return false;
-        }
-
-        file << SaveToString(scene);
-        file.close();
+        if (!FileSystem::WriteTextAtomic(path, SaveToString(scene))) return false;   // it logs the failure
 
         LH_LOG(Scene, info, "Scene saved to '{}'", path.string());
         return true;

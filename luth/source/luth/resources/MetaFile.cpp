@@ -1,6 +1,7 @@
 #include "luthpch.h"
 #include "luth/resources/MetaFile.h"
 #include "luth/resources/AssetDatabase.h"
+#include "luth/resources/FileSystem.h"
 
 namespace Luth
 {
@@ -174,36 +175,7 @@ namespace Luth
         // Type-specific settings
         json["type_settings"] = m_TypeSettings;
 
-        // tmp + rename: a reader racing the write (file watcher, concurrent import) never sees a torn sidecar. Two
-        // importers can write one sidecar at once (texture role inference vs a baker), so each write gets its own
-        // tmp name, and the replace retries while the other writer holds the target. No sleep: this runs on worker
-        // fibers, which must never block on the OS (arch/fiber-system.md).
-        static std::atomic<u32> s_TmpCounter{ 0 };
-        fs::path tmpPath = metaPath;
-        tmpPath += ".tmp" + std::to_string(s_TmpCounter.fetch_add(1, std::memory_order_relaxed));
-        {
-            std::ofstream file(tmpPath);
-            if (!file.is_open())
-            {
-                LH_LOG(Assets, error, "MetaFile::Save: Cannot open file for writing: {0}", tmpPath.string());
-                return false;
-            }
-            file << json.dump(4);
-        }
-        std::error_code ec;
-        for (int attempt = 0; attempt < 64; ++attempt)
-        {
-            fs::rename(tmpPath, metaPath, ec);
-            if (!ec) break;
-        }
-        if (ec)
-        {
-            std::error_code ignored;
-            fs::remove(tmpPath, ignored);
-            LH_LOG(Assets, error, "MetaFile::Save: rename to '{0}' failed: {1}", metaPath.string(), ec.message());
-            return false;
-        }
-        return true;
+        return FileSystem::WriteTextAtomic(metaPath, json.dump(4));
     }
 
     void MetaFile::AddDependency(const UUID& dependency) 
