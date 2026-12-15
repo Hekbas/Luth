@@ -192,6 +192,8 @@
 | v3.31.9 | `gi-through-glass` | GI bounce rays carry light through glass: straight across thin panes, a refracted walk with total reflection through closed glass, cache rays take the tint of glass on their way, five closed-form or path-traced scenes, AttenuationTest limit back to 0.10 | 2026-12-14 |
 | v3.31.10 | `shadow-ray-origins` | Sun, local, ReSTIR DI and fog shadow rays start at the rasterized point instead of 5 cm out and aim at their light from there: contact shadows close, light no longer leaks through thin gaps, Sponza sun within 4% of the path tracer, contact, ceiling and acne gates | 2026-12-14 |
 | v3.31.11 | `editor-clean-open` | Opening a project leaves its files alone (writers skip unchanged text and keep line endings), captures no longer depend on what was cooked before (radiance cache cleared at warm-up), DebugASan builds the editor | 2026-12-14 |
+| v3.32.0 | `auto-exposure` | Per-scene Auto exposure (Manual stays the default): GPU histogram meter, eye adaptation per view, snap on cuts, pre-exposure in half-stop steps from the read-back value, grey card within 0.003 EV, `exposure` suite (#226) | 2026-12-14 |
+| v3.32.1 | `texture-detail` | Raster textures sample half a mip sharper while the view jitters, also at Native (Unreal uses -0.3, DLSS and FSR -1), per-material Stable Mips opt-out, `detail` suite scoring kept detail and crawl against the path tracer: Sponza 1-2 px detail 0.30 to 0.40 | 2026-12-15 |
 
 ---
 
