@@ -63,6 +63,7 @@ public FOut PbrShadeSurface(MaterialInputs mi, GPUMaterialData m, VIn i, bool fr
     FOut o;
     o.entityID = i.entityID;   // always written for picking
     RasterFetch rf;
+    rf.mipBias = RasterMipBias(m);
 
     // Vertex color modulates the decoded base color (RGBA), so cutout + shade-modes + alpha all see it.
     // Meshes without a color channel import as neutral white, making this a no-op there.

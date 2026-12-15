@@ -6,7 +6,7 @@
 # targets the later fidelity work closes, recorded so progress is a number rather than an impression.
 #
 #   .\reference.ps1                          # everything, results in .\reference
-#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | denoise | history | fog | glass | area | shadows | exposure | cache | soak | temporal | scenes | geometry | materials | links
+#   .\reference.ps1 -Suites fixtures,display # subset: fixtures | display | signal | contracts | denoise | history | fog | glass | area | shadows | exposure | detail | cache | soak | temporal | scenes | geometry | materials | links
 #   .\reference.ps1 -Suites soak -Config Release   # GPU-bound soak; opt-in, as are the geometry rows
 #   .\reference.ps1 -TestProject <path>      # project holding the reference scenes (Sponza, Dimitrescu, Bistro)
 #   .\reference.ps1 -LockAs <name>           # take turns on the GPU with other runs on this machine
@@ -18,7 +18,7 @@
 param(
     [string]   $Project     = "",
     [string]   $TestProject = "",
-    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'denoise', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'exposure', 'scenes'),
+    [string[]] $Suites      = @('fixtures', 'display', 'signal', 'contracts', 'denoise', 'history', 'fog', 'glass', 'area', 'shadows', 'materials', 'links', 'cache', 'temporal', 'reconstruct', 'exposure', 'detail', 'scenes'),
     [int]      $Spp         = 256,
     [int]      $SceneSpp    = 512,
     [int]      $SceneWidth  = 960,
@@ -2456,6 +2456,82 @@ if ($Suites -contains 'exposure') {
         }
         Add-Row 'exposure' "radiance while the eye moves $b stops" 'max |moving / still - 1|' ([math]::Round($worst, 5)) '<=0.01' `
             (Status-For ([math]::Max($hold.Code, $r.Code)) ($worst -le 0.01 -and $steps -ge 5 -and $resets -eq 0)) "$steps pre-exposure steps, $resets resets"
+    }
+}
+
+# ---- Texture detail: how much of a fine texture reaches the image, and how much of it flickers in a slow pan ----
+# detail.py scores 1 to 2 px detail against two path-traced references of different sample counts, so neither noise nor
+# ringing counts as detail. shimmer.py follows surface points through a 0.4 px per frame turn. Both at 1080p after TAA, since
+# the result depends on the footprint. The controls are the mip bias itself: none must lose the detail, two mips must flicker.
+if ($Suites -contains 'detail') {
+    $dDir = Join-Path $Out 'detail'
+    New-Item -ItemType Directory -Force $dDir | Out-Null
+    $inv = [cultureinfo]::InvariantCulture
+    # A run without its image prints nothing: the caller sees $null, which passes no gate.
+    function Detail-Score([string] $name, [string[]] $rois) {
+        $f = @("$dDir\$name.ref0.pfm", "$dDir\$name.ref1.pfm")
+        $imgs = @('on', 'off') | ForEach-Object { "$dDir\$name.$_.pfm" }
+        foreach ($p in $f + $imgs) { if (-not (Test-Path $p)) { return $null } }
+        return (& python (Join-Path $PSScriptRoot 'detail.py') @f @imgs @($rois | ForEach-Object { '--roi'; $_ })) | ConvertFrom-Json
+    }
+    $fixtureCam = @{ Eye = @(0.0, 2.25, 4.2); Fwd = @(-0.139173101, 0.0, -0.990268069); Fov = 50.0 }
+    $sponzaCam  = @{ Eye = @(-6.5954857, 10.8791218, -0.6290613); Fwd = @(0.962776, -0.2697347, 0.0174446); Fov = 46.307045 }
+    $cases = @(@{ N = 'fixture'; Base = @($Project, '--scene', (Join-Path $sceneDir 'qa_detail.luth')); Cam = $fixtureCam; Spp = @(1024, 256)
+                  Rois = @(@{ N = 'sun'; R = '0.1,0.05,0.45,0.95'; Min = 0.5 }, @{ N = 'shade'; R = '0.55,0.05,0.95,0.95'; Min = 0.45 }); Turn = 0.022; Crawl = 0.25 })
+    if (Test-Path $TestProject) {
+        $cases += @{ N = 'Sponza'; Base = @($TestProject, '--scene', (Join-Path $testScenes 'Sponza.luth')); Cam = $sponzaCam; Spp = @(2048, 512)
+                     Rois = @(@{ N = 'whole image'; R = '0,0,1,1'; Min = 0.36 }); Turn = 0.018 }
+    } else { Add-Row 'detail' 'reference-scene project' 'path' $null $TestProject 'VOID(no test project)' }
+    foreach ($s in $cases) {
+        $base = $s.Base + @('--width', '1920', '--height', '1080') + $sceneCommon
+        $code = 0
+        for ($i = 0; $i -lt 2; $i++) {
+            $f = "$dDir\$($s.N).ref$i.pfm"; Remove-Item $f -ErrorAction SilentlyContinue
+            $code = [math]::Max($code, (Invoke-Shot ($base + @('--reference', '--frames', '8', '--spp', "$($s.Spp[$i])", '--hdr', $f)) "$f.log"))
+        }
+        foreach ($v in @(@{ N = 'on'; A = @() }, @{ N = 'off'; A = @('--set', 'upscaler.mipOffset=0') })) {
+            $f = "$dDir\$($s.N).$($v.N)"; Remove-Item "$f.pfm" -ErrorAction SilentlyContinue
+            $code = [math]::Max($code, (Invoke-Shot ($base + $rasterOnly + @('--frames', '96', '--seq-post-taa', '--seq-frames', '2', '--sequence', "$f.json",
+                                                                             '--hdr', "$f.pfm", '--shot', "$f.png") + $v.A) "$f.log"))
+        }
+        $d = Detail-Score $s.N ($s.Rois | ForEach-Object { $_.R })
+        for ($i = 0; $i -lt $s.Rois.Count; $i++) {
+            $r = $s.Rois[$i]
+            $on  = if ($d) { $d.images[0].fine[$i] }; $off = if ($d) { $d.images[1].fine[$i] }
+            Add-Row 'detail' "$($s.N), $($r.N): detail at 1 to 2 px" 'share of the path tracer' $(if ($on) { [math]::Round($on, 3) }) ">=$($r.Min)" `
+                (Status-For $code ($null -ne $on -and $on -ge $r.Min)) $(if ($d) { '2 to 6 px {0:N2}, without the mip bias {1:N2}' -f $d.images[0].mid[$i], $d.images[1].mid[$i] })
+            Add-Row 'detail' "$($s.N), $($r.N): control, no mip bias" 'share of the path tracer' $(if ($off) { [math]::Round($off, 3) }) "<$($r.Min)" `
+                (Status-For $code ($null -ne $off -and $off -lt $r.Min))
+        }
+
+        function Turn-Camera([int] $i) {
+            $a = $s.Turn * $i * [math]::PI / 180; $f = $s.Cam.Fwd; $e = $s.Cam.Eye
+            $g = @(($f[0] * [math]::Cos($a) + $f[2] * [math]::Sin($a)), $f[1], (-$f[0] * [math]::Sin($a) + $f[2] * [math]::Cos($a)))
+            return (@($e[0], $e[1], $e[2], ($e[0] + 10 * $g[0]), ($e[1] + 10 * $g[1]), ($e[2] + 10 * $g[2]), $s.Cam.Fov) | ForEach-Object { $_.ToString('0.#######', $inv) }) -join ','
+        }
+        $walk = @(); for ($i = 1; $i -le 43; $i++) { $walk += @('--seq-event', "${i}:move:$(Turn-Camera $i)") }
+        $e = @{}
+        foreach ($v in @(@{ N = 'on'; A = @() }, @{ N = 'off'; A = @('--set', 'upscaler.mipOffset=0') }, @{ N = 'two mips'; A = @('--set', 'upscaler.mipOffset=-2') })) {
+            $dir = "$dDir\$($s.N).turn.$($v.N)"
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $c = Invoke-Shot ($base + $rasterOnly + @('--camera', (Turn-Camera 0), '--frames', '64', '--seq-post-taa', '--seq-frames', '44', '--seq-dump', "`"$dir`"",
+                                                      '--seq-dump-from', '20', '--sequence', "`"$dir\seq.json`"") + $walk + $v.A) "$dir\run.log"
+            $j = if (Test-Path "$dir\frame_043.pfm") {
+                (& python (Join-Path $PSScriptRoot 'shimmer.py') $dir $s.Turn.ToString($inv) (($s.Cam.Fwd | ForEach-Object { $_.ToString($inv) }) -join ',') $s.Cam.Fov.ToString($inv)) | ConvertFrom-Json
+            }
+            $e[$v.N] = @{ code = $c; crawl = $(if ($j) { $j.crawl }) }
+        }
+        # The fixture is noise free, so its flicker is the texture's own: it is scored in code values (one is invisible). On
+        # Sponza the denoiser's noise leads, so there it is the rise over no bias.
+        foreach ($n in 'on', 'two mips') {
+            $ctl = $n -ne 'on'
+            $max = if ($s.Crawl) { $s.Crawl } else { 1.1 }
+            $x = if ($e.off.crawl -and $e[$n].crawl) { [math]::Round($(if ($s.Crawl) { $e[$n].crawl } else { $e[$n].crawl / $e.off.crawl }), 3) }
+            Add-Row 'detail' "$($s.N): flicker in a slow turn$(if ($ctl) { ', control: two mips' })" $(if ($s.Crawl) { 'code values' } else { 'ratio to no mip bias' }) `
+                $x $(if ($ctl) { ">$max" } else { "<=$max" }) (Status-For ([math]::Max($e.off.code, $e[$n].code)) ($null -ne $x -and $(if ($ctl) { $x -gt $max } else { $x -le $max }))) `
+                $(if ($e.off.crawl) { '{0:N3} code values without' -f $e.off.crawl })
+        }
     }
 }
 

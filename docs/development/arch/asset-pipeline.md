@@ -262,6 +262,9 @@ creation is main thread only.
 - **Compression.** `auto` = BC7, normals BC5 (`TextureCompressor`: bc7enc / rgbcx, mip chain built at import). BC1 and
   BC4 only by explicit override. `none` keeps RGBA8 (RGBA8_Srgb for Color) with runtime blit mips.
 - **sRGB by role.** Color stores an `_Srgb` format with mips built in linear light; every other role is UNORM.
+- **Mip filter.** Each level is the previous one through stb's default downsampling filter, Mitchell: 0.63 of a wave at three
+  quarters of the new level's limit survives, a Kaiser filter keeps 0.88. Normal maps are averaged per channel, without
+  renormalising. Why that stays: [texture-detail.md](../quality/texture-detail.md).
 - **Budget.** At finalize, `TextureBudget::Reserve` may skip the top mips of a BCn chain (an offset into the stored
   chain) to stay under the VRAM texture budget.
 

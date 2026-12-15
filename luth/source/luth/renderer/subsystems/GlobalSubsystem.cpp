@@ -197,7 +197,8 @@ namespace Luth
         const bool ptMode   = m_Pipeline->ViewPathTraced();
         const bool jittered = m_Pipeline->ViewJitteredKernel();
         Vec2 thisFrameJitter{ 0.0f, 0.0f };
-        if (vr && (pps.taaEnabled || iso.jitterPhases > 0) && iso.jitter != 0 && !ptMode && vr->width > 0 && vr->height > 0)
+        const bool viewJitters = vr && (pps.taaEnabled || iso.jitterPhases > 0) && iso.jitter != 0 && !ptMode && vr->width > 0 && vr->height > 0;
+        if (viewJitters)
         {
             const u64 seedFrame = Renderer::GetFrameData()->GetSeedFrameIndex();
             const u32 phases    = iso.jitterPhases > 0 ? iso.jitterPhases
@@ -255,9 +256,11 @@ namespace Luth
             const Vec2 out(static_cast<f32>(vr->outputWidth), static_cast<f32>(vr->outputHeight));
             ubo.internalSize  = Vec4(in, 1.0f / in);
             ubo.outputSize    = Vec4(out, 1.0f / out);
-            // Texture footprints follow the output pixel, or an upscaled image keeps the internal extent's blur.
-            const f32 bias    = vr->width < vr->outputWidth ? std::log2(in.x / out.x) + m_Pipeline->GetSystem().GetUpscalerSettings().mipOffset : 0.0f;
-            ubo.upscaleParams = Vec4(bias, 0.0f, 0.0f, 0.0f);
+            // Texture footprints follow the output pixel, or an upscaled image keeps the internal extent's blur. The jitter
+            // then samples a finer mip at several points per pixel, so mipOffset is safe only while the view jitters.
+            const f32 extentBias = vr->width < vr->outputWidth ? std::log2(in.x / out.x) : 0.0f;
+            const f32 offset     = viewJitters ? m_Pipeline->GetSystem().GetUpscalerSettings().mipOffset : 0.0f;
+            ubo.upscaleParams = Vec4(extentBias + offset, extentBias, 0.0f, 0.0f);
         }
         ubo.nearZ = camera.nearZ;
         ubo.farZ  = camera.farZ;

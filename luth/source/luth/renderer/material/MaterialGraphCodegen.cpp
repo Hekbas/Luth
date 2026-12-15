@@ -467,6 +467,7 @@ namespace Luth
             ss << "FOut main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Position)\n{\n";
             ss << "    GPUMaterialData m = GetMaterial(i.materialIndex);\n";
             ss << "    RasterFetch rf;\n";
+            ss << "    rf.mipBias   = RasterMipBias(m);\n";
             ss << "    rf.paramBase = i.materialIndex * MAT_GRAPH_STRIDE;\n";
             ss << "    rf.texBase   = i.materialIndex * MAT_TEX_STRIDE;\n";
             ss << "    rf.worldPos  = i.worldPos;\n";

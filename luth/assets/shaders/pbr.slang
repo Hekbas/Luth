@@ -11,6 +11,7 @@ FOut main(VIn i, bool frontFacing : SV_IsFrontFace, float4 fragCoord : SV_Positi
 {
     GPUMaterialData m = GetMaterial(i.materialIndex);
     RasterFetch rf;
+    rf.mipBias = RasterMipBias(m);
     MaterialInputs mi = EvalMaterialChannels<RasterFetch>(m, i.uv0, i.uv1, rf);
     return PbrShadeSurface(mi, m, i, frontFacing, fragCoord);
 }

@@ -173,6 +173,27 @@ TEST_CASE("Material import: legacy metal-rough maps keep their look, new files m
     CHECK(back.GetMetalness() == doctest::Approx(0.3f));
 }
 
+TEST_CASE("Material: stable mips is off by default, round-trips and reaches the shader flags [smoke]")
+{
+    Material plain;
+    nlohmann::json j;
+    plain.Serialize(j);
+    CHECK_FALSE(j.contains("stableMips"));   // files of materials that do not use it stay byte-stable
+    plain.UpdateGPUData();
+    CHECK((plain.UploadData().flags & (1u << 28)) == 0u);
+
+    plain.SetStableMips(true);
+    plain.Serialize(j);
+    Material back;
+    back.Deserialize(j);
+    CHECK(back.GetStableMips());
+    back.UpdateGPUData();
+    CHECK((back.UploadData().flags & (1u << 28)) != 0u);
+    j.erase("stableMips");
+    back.Deserialize(j);
+    CHECK_FALSE(back.GetStableMips());       // a reused Material does not inherit it
+}
+
 TEST_CASE("Material import: glTF extensions, normal scale, occlusion strength and samplers reach the .mat [smoke]")
 {
     TempDir dir("luth_material_contract_gltf");

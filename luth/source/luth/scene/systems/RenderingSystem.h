@@ -115,7 +115,7 @@ namespace Luth
         Vec4 cacheAnchor{ 0.0f };
         // Environment importance table (env_sampling.slang) address (lo, hi) and its equirect size; 0 when absent.
         u32  envTableLo = 0, envTableHi = 0, envTableW = 0, envTableH = 0;
-        // Internal extent (= viewportSize), output extent (both xy, zw = reciprocal); x = raster mip bias.
+        // Internal extent (= viewportSize), output extent (both xy, zw = reciprocal); raster mip bias: x = default, y = materials without sharp mips.
         Vec4 internalSize{ 0.0f };
         Vec4 outputSize{ 0.0f };
         Vec4 upscaleParams{ 0.0f };

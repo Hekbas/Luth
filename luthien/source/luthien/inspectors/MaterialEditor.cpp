@@ -197,6 +197,12 @@ namespace Luth
                 material.SetCullMode(static_cast<Material::CullMode>(cullIndex));
                 material.MarkDirty();
             }
+            if (UI::BeginProperties("SurfaceProps")) {
+                bool stable = material.GetStableMips();
+                if (UI::Property("Stable Mips", stable)) { material.SetStableMips(stable); material.MarkDirty(); }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Skip the sharpening mip bias. For grids, screens and print that shimmer.");
+                UI::EndProperties();
+            }
             UI::EndCollapsingHeader();
         }
 

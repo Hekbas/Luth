@@ -34,6 +34,8 @@ public static const uint FLAG_HAS_THICKNESS  = (1u << 7);
 public static const uint FLAG_ALPHA_BLEND    = (1u << 24);
 // Thin-walled transmission: a sheet crossed straight (no refraction, no medium), tinted by the base colour.
 public static const uint FLAG_THIN_WALLED    = (1u << 25);
+// The material keeps the extent's own mip bias: dense grids and screens would shimmer with the sharper default.
+public static const uint FLAG_STABLE_MIPS    = (1u << 28);
 public static const uint UV_SHIFT_DIFFUSE    = 16u;
 public static const uint UV_SHIFT_NORMAL     = 18u;
 public static const uint UV_SHIFT_METALROUGH = 20u;
