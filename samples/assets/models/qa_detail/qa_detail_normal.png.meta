@@ -1,0 +1,11 @@
+{
+    "dependencies": [],
+    "type_settings": {
+        "generate_mipmaps": true,
+        "compression": "auto",
+        "compression_quality": 1,
+        "role": 1
+    },
+    "uuid": "9b000000-0000-4000-7000-000000000001",
+    "version": 1
+}

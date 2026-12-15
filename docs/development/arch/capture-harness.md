@@ -177,7 +177,7 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 
 | Script | Does |
 |---|---|
-| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, links, exposure, cache, soak, temporal, scenes, geometry) |
+| `reference.ps1` | Baseline suite: closed-form and `--reference` path-tracer gates, by suite (fixtures, display, signal, contracts, history, fog, glass, area, materials, links, exposure, detail, cache, soak, temporal, scenes, geometry) |
 | `furnace.ps1` | White-furnace raster-vs-path-tracer agreement; unoccluded fixtures gate, the roofed one is reported only |
 | `bench_ab.ps1` | Interleaved A/B frame benchmark of a reference build against this checkout, waiting for an idle GPU per run |
 | `sweep.ps1` | Ranks one render knob's values against a path-traced reference of the same scene |
@@ -188,6 +188,8 @@ events. `--seq-post-taa` scores the image after TAA instead of scene colour.
 | `parity_ab.ps1` | Raster image parity of two builds on float captures, against the base build's own run-to-run floor |
 | `test_gates.py` | Tests the gate scripts without a GPU: depth ties, and every suite on a LuthShot that dies each run |
 | `exposure_meter.py` | The EV100 the auto-exposure meter must report for a capture, from an exact sort of its pixels |
+| `detail.py` | Share of two path-traced references' fine texture detail that an image keeps |
+| `shimmer.py` | Flicker of surface points through a slow camera turn (`--seq-dump`) |
 | `mirror_board.py` | Reflects a scene in x and scores the render against the reflected original (winding gate) |
 | `hdr_stats.py` | ROI statistics, peak value or a comparison of `--hdr` captures |
 | `fit_ltc.py` | Fits the LTC table area lights use to the engine's GGX lobe |
