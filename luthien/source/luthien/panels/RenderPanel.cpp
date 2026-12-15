@@ -592,6 +592,8 @@ namespace Luth
                     Tip("Extent the scene is lit at, per axis, before the temporal upscaler.\nReallocates on change. Path tracing is always native.");
                     if (UI::PropertyCombo("Resolve Kernel", kernel, kKernels, 2)) up.kernel = static_cast<UpscalerKernel>(kernel);
                     Tip("Jittered weights samples by their sub-pixel position and is always used when upscaling.");
+                    UI::Property("Texture Sharpness", up.mipOffset, 0.05f, -2.0f, 0.0f);
+                    Tip("Mip bias on top of the preset's own, while TAA jitters the view.\nLower = sharper textures, more shimmer. Materials opt out with Stable Mips.");
                     UI::Property("Reactive Mask", up.reactiveMask);
                     Tip("Moving glass and other transparents keep less history.");
                     UI::Property("TAA", pp.taaEnabled);

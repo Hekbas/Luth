@@ -174,6 +174,7 @@ public float4 EvalTransparentSurfaceColor(uint materialIndex, uint shadeMode, fl
     // exactly as the RT hit does (material_bindings_rt twin); variant 0 = stock channel decode.
     GPUMaterialData m = GetMaterial(materialIndex);
     RasterFetch rf;
+    rf.mipBias   = RasterMipBias(m);
     rf.paramBase = materialIndex * MAT_GRAPH_STRIDE;
     rf.texBase   = materialIndex * MAT_TEX_STRIDE;
     rf.worldPos  = worldPos;

@@ -44,6 +44,7 @@ FOut main(FIn i, bool frontFacing : SV_IsFrontFace)
     FOut o;
     GPUMaterialData m = GetMaterial(i.materialIndex);
     RasterFetch rf;
+    rf.mipBias     = RasterMipBias(m);
     rf.paramBase   = i.materialIndex * MAT_GRAPH_STRIDE;
     rf.texBase     = i.materialIndex * MAT_TEX_STRIDE;
     float3 viewDir = normalize(ubo.cameraPos - i.worldPos);

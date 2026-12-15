@@ -664,8 +664,13 @@ sampler (`*_SRGB` formats); data roles stay UNORM.
   coverage and emission, since the view straight through it moves as they say. The sheet's node holds no
   background, so the emission share is taken of its colour plus the opaque scene seen through it. Where the surface moves or the clip fires,
   TAAU drops that share of the history (cap 0.9).
-- **Mip bias.** `RasterFetch.Sample` adds `ubo.upscaleParams.x = log2(in / out) + mipOffset`; 0 at Native. Ray-traced
-  fetches pick their own LOD and are unaffected.
+- **Mip bias.** `RasterFetch.Sample` adds `ubo.upscaleParams.x = log2(in / out) + mipOffset`. The offset (-0.5) applies at
+  every preset, Native included, but only while the view jitters: the sub-pixel samples then integrate the finer mip, and
+  without them it would alias. `Material::stableMips` (flag bit 28) keeps a material at `log2(in / out)`
+  (`upscaleParams.y`), for dense grids, screens and print. Ray-traced fetches pick their own LOD and are unaffected. Every
+  stage that samples a material in raster takes its bias from `RasterMipBias(m)`, or the G-buffer normal and the shaded one
+  differ. `SpecularAA` reads the finished normal, so it follows the sharper mip by itself. Measurements and the
+  trade against flicker: [texture-detail.md](../quality/texture-detail.md).
 - **One full-feature view.** `ViewTier::Full` goes to the scene view, or to the game view while it is on screen and either
   the game is playing or the scene panel is hidden. The others are `Reduced`: raster, IBL, cluster lights, sun shadows,
   fog and native TAA. Reduced allocates 1x1 placeholders for the ReSTIR, reflection, denoiser, AO-history and

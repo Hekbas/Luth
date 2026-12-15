@@ -16,7 +16,7 @@ namespace Luth
     {
         UpscalerPreset preset = UpscalerPreset::Native;
         UpscalerKernel kernel = UpscalerKernel::Jittered;
-        f32  mipOffset    = 0.0f;   // added to log2(internal / output); ignored at Native and by the Legacy kernel
+        f32  mipOffset    = -0.5f;  // raster mip bias on top of log2(internal / output), at every preset while the view jitters
         bool reactiveMask = true;   // transparents shorten the history they cover (Jittered only)
 
         f32 Scale() const

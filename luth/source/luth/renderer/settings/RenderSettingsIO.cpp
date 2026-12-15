@@ -199,7 +199,8 @@ namespace Luth
         constexpr const char* k_Harness     = "harness";   // never saved; see HarnessRenderSettings
         constexpr const char* k_Schema      = "schema";
         // 2: DI reuse with 2 spatial neighbours and no DI denoiser firefly clamp (both measured biased before).
-        constexpr i32         k_SchemaVersion = 2;
+        // 3: the texture mip bias has a default and applies at Native too.
+        constexpr i32         k_SchemaVersion = 3;
 
         json ToJson(const RenderingSystem& rs)
         {
@@ -291,6 +292,9 @@ namespace Luth
                 rs.GetSvgfSettings().antiFireflySigma = 0.0f;
                 rs.GetSvgfDiSpecSettings().antiFireflySigma = 0.0f;
             }
+            // A pre-3 zero is the old default; any other value was typed in and stays.
+            if (j.value(k_Schema, 1) < 3 && rs.GetUpscalerSettings().mipOffset == 0.0f)
+                rs.GetUpscalerSettings().mipOffset = UpscalerSettings{}.mipOffset;
         }
     }
 

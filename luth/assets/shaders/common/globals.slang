@@ -47,7 +47,7 @@ public struct GlobalUniforms
     public uint4    envTable;                  // xy = environment importance table address, zw = its equirect size
     public float4   internalSize;              // xy = render extent (= viewportSize), zw = 1 / xy
     public float4   outputSize;                // xy = display extent (post chain, overlays), zw = 1 / xy
-    public float4   upscaleParams;             // x = raster texture mip bias (RasterFetch.Sample)
+    public float4   upscaleParams;             // raster texture mip bias: x = default, y = materials without sharp mips (RasterMipBias)
 }
 
 [[vk::binding(0, 0)]] public ConstantBuffer<GlobalUniforms> ubo;

@@ -20,8 +20,9 @@ public struct RasterFetch : ITexFetch
     public float  ndotv;
     public float3 worldNormal;   // Triplanar blend weights; filled where a graph decodes, else __init identity
     public float3 tangentViewDir; // tangent-space view dir (parallax); __init straight-on = zero parallax
-    public __init() { paramBase = 0; texBase = 0; worldPos = float3(0.0); viewDir = float3(0.0, 0.0, 1.0); time = 0.0; ndotv = 1.0; worldNormal = float3(0.0, 0.0, 1.0); tangentViewDir = float3(0.0, 0.0, 1.0); }
-    public float4 Sample(uint index, float2 uv) { return gTextures[NonUniformResourceIndex(index)].SampleBias(uv, ubo.upscaleParams.x); }
+    public float  mipBias;       // __init takes the view's default; sites set RasterMipBias(m) for the opt-out
+    public __init() { mipBias = ubo.upscaleParams.x; paramBase = 0; texBase = 0; worldPos = float3(0.0); viewDir = float3(0.0, 0.0, 1.0); time = 0.0; ndotv = 1.0; worldNormal = float3(0.0, 0.0, 1.0); tangentViewDir = float3(0.0, 0.0, 1.0); }
+    public float4 Sample(uint index, float2 uv) { return gTextures[NonUniformResourceIndex(index)].SampleBias(uv, mipBias); }
     public float4 SampleLod(uint index, float2 uv, float lod) { return gTextures[NonUniformResourceIndex(index)].SampleLevel(uv, lod); }
     public float4 Param(uint slot) { return gMatParams[paramBase + slot]; }
     public uint TexIndex(uint slot) { return gMatTexParams[texBase + slot]; }
@@ -32,6 +33,8 @@ public struct RasterFetch : ITexFetch
     public float3 WorldNormal() { return worldNormal; }
     public float3 TangentViewDir() { return tangentViewDir; }
 }
+
+public float RasterMipBias(GPUMaterialData m) { return (m.flags & FLAG_STABLE_MIPS) != 0u ? ubo.upscaleParams.y : ubo.upscaleParams.x; }
 
 // Material SSBO accessor; the buffer stays module-internal, the fragment reads its material through this.
 public GPUMaterialData GetMaterial(uint index) { return gMaterials[index]; }

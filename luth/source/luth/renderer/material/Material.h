@@ -56,7 +56,8 @@ namespace Luth
     //   bit  24    : ALPHA_BLEND (Transparent/Fade: stochastic ray coverage)
     //   bit  25    : THIN_WALLED transmission
     //   bits 26-27 : UV index of EMISSIVE
-    //   bits 28-31 : reserved
+    //   bit  28    : STABLE_MIPS (no sharpening mip bias)
+    //   bits 29-31 : reserved
     struct GPUMaterialData
     {
         Vec4 color = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -311,6 +312,9 @@ namespace Luth
         // light crosses it straight and tinted by the base colour instead of refracting into a closed volume.
         bool GetThinWalled() const { return m_ThinWalled; }
         void SetThinWalled(bool v) { m_ThinWalled = v; }
+        // Stable mips: raster fetches skip UpscalerSettings::mipOffset. For dense grids, screens and print that shimmer with it.
+        bool GetStableMips() const { return m_StableMips; }
+        void SetStableMips(bool v) { m_StableMips = v; }
         Vec3 GetAttenuationColor() const { return Vec3(m_GPUData.attenuation); }
         void SetAttenuationColor(const Vec3& c) { m_GPUData.attenuation.x = c.x; m_GPUData.attenuation.y = c.y; m_GPUData.attenuation.z = c.z; }
         f32  GetAttenuationDistance() const { return m_GPUData.attenuation.w; }
@@ -378,6 +382,7 @@ namespace Luth
         UUID m_GraphPreviewShaderUUID = UUID::Invalid();  // editor preview consumer; invalid = stock Lambert
         MaterialGraph m_Graph;                      // authoring source; empty = plain material
         u32 m_GraphVariant = 0;                     // RT eval-variant (0 = stock); packed into flags 8-15
+        bool m_StableMips = false;                  // flags bit 28
         bool m_ThinWalled = true;                   // flags bit 25 while transmissive; closed-volume glass opts out
         std::vector<Vec4> m_GraphParams;            // codegen-ordered graph constants (gMatParams upload source)
         std::vector<u32>  m_GraphTexSlots;          // canonical slot -> declared-texture property id (structure-derived)
