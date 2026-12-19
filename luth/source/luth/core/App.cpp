@@ -823,6 +823,7 @@ namespace Luth
         IOThread::Shutdown();
         JobSystem::Quiesce();   // IO callbacks the IO thread dispatched while it drained
         JobSystem::Shutdown();
+        EventBus::FlushAll();
         Memory::TaggedPageAllocator::Get().Shutdown();
         Memory::MemoryTracker::Shutdown();
     }
